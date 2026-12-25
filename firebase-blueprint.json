@@ -270,6 +270,8 @@
         "defaultPlanId": { "type": "string", "maxLength": 64 },
         "welcomeCredits": { "type": "number" },
         "rateLimitPerMinute": { "type": "number" },
+        "supportWhatsapp": { "type": "string", "maxLength": 32 },
+        "supportHours": { "type": "string", "maxLength": 100 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["platformName", "allowRegistration", "maintenanceMode", "defaultPlanId", "welcomeCredits", "rateLimitPerMinute", "updatedAt"]

@@ -43,6 +43,7 @@ export interface ChatMessage {
   elementContext?: SelectedElement;
   errorContext?: string;
   changedFiles?: string[];
+  suggestions?: string[];
   versionId?: string;
   durationMs?: number;
   providerId?: string;
@@ -98,6 +99,7 @@ export interface StreamBuildEvent {
   title?: string;
   files?: ProjectFileMap;
   changedFiles?: string[];
+  suggestions?: string[];
   providerId?: 'bankai' | 'gemini';
   modelId?: string;
   latencyMs?: number;
@@ -236,6 +238,8 @@ export interface SystemSettings {
   defaultPlanId: string;
   welcomeCredits: number;
   rateLimitPerMinute: number;
+  supportWhatsapp?: string;
+  supportHours?: string;
   updatedAt: number;
 }
 
@@ -433,4 +437,32 @@ export function formatRupiah(amount: number): string {
     minimumFractionDigits: 0,
     maximumFractionDigits: 0,
   }).format(Math.max(0, Number(amount) || 0));
+}
+
+export function normalizeWhatsappNumber(raw?: string): string {
+  const digits = String(raw || '').replace(/[^\d]/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('0')) return `62${digits.slice(1)}`;
+  if (digits.startsWith('8')) return `62${digits}`;
+  return digits;
+}
+
+export function formatWhatsappDisplay(raw?: string): string {
+  const normalized = normalizeWhatsappNumber(raw);
+  if (!normalized) return '';
+  if (normalized.startsWith('62') && normalized.length >= 10) {
+    const rest = normalized.slice(2);
+    const p1 = rest.slice(0, 3);
+    const p2 = rest.slice(3, 7);
+    const p3 = rest.slice(7);
+    return `+62 ${[p1, p2, p3].filter(Boolean).join('-')}`;
+  }
+  return `+${normalized}`;
+}
+
+export function buildWhatsappUrl(raw?: string, message?: string): string | null {
+  const normalized = normalizeWhatsappNumber(raw);
+  if (normalized.length < 9 || normalized.length > 16) return null;
+  const text = (message || 'Halo CS NgeeVibe, saya butuh bantuan.').trim();
+  return `https://wa.me/${normalized}?text=${encodeURIComponent(text)}`;
 }

@@ -30,6 +30,7 @@ import {
   fetchAiCatalog,
   fetchCustomDomain,
   fetchProjectFiles,
+  fetchPublicSupportSettings,
   recordAiUsageAndDeductCredits,
   safeIdToken,
   syncProjectToFirestore,
@@ -63,6 +64,7 @@ import { UserDashboard } from './components/UserDashboard';
 import { AdminDashboard } from './components/AdminDashboard';
 import { PlaygroundView } from './components/PlaygroundView';
 import { LegalPage } from './components/LegalPage';
+import { CustomerSupportWidget } from './components/CustomerSupportWidget';
 import {
   createEmptyProject,
   createId,
@@ -152,6 +154,8 @@ function BuilderApp() {
   const [models, setModels] = useState<AiModel[]>([]);
   const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
   const [selectedModelDocId, setSelectedModelDocId] = useState<string>('');
+  const [supportWhatsapp, setSupportWhatsapp] = useState<string>('');
+  const [supportHours, setSupportHours] = useState<string>('');
 
   // Workspace UI state
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('preview');
@@ -203,6 +207,10 @@ function BuilderApp() {
       const catalog = await fetchAiCatalog();
       setModels(catalog.models);
       setPlans(catalog.plans);
+      if (catalog.settings) {
+        setSupportWhatsapp(catalog.settings.supportWhatsapp || '');
+        setSupportHours(catalog.settings.supportHours || '');
+      }
       const def = catalog.models.find((m) => m.enabled && m.isDefault) || catalog.models.find((m) => m.enabled);
       if (def) {
         setSelectedModelDocId((cur) => (cur && catalog.models.some((m) => m.id === cur && m.enabled) ? cur : def.id));
@@ -212,9 +220,13 @@ function BuilderApp() {
     }
   }, []);
 
-  // Boot Firestore connection check & Auth listener
+  // Boot Firestore connection check, public CS settings & Auth listener
   useEffect(() => {
     void testFirestoreConnection();
+    void fetchPublicSupportSettings().then((cfg) => {
+      if (cfg.supportWhatsapp) setSupportWhatsapp(cfg.supportWhatsapp);
+      if (cfg.supportHours) setSupportHours(cfg.supportHours);
+    });
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       if (user) {
@@ -525,6 +537,10 @@ function BuilderApp() {
                   content: event.summary || `Updated ${changed.join(', ')}.`,
                   timestamp: Date.now(),
                   changedFiles: changed,
+                  suggestions:
+                    Array.isArray(event.suggestions) && event.suggestions.length > 0
+                      ? event.suggestions
+                      : undefined,
                   versionId: snapshot.id,
                   durationMs: Date.now() - startedAt,
                   providerId: usedProviderId,
@@ -1161,60 +1177,76 @@ function BuilderApp() {
   // LEGAL PAGES
   if (appView === 'legal') {
     return (
-      <LegalPage
-        activeSection={legalSection}
-        theme={theme}
-        onSelectSection={setLegalSection}
-        onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-        onBackHome={() => {
-          setAppView('home');
-          window.scrollTo({ top: 0 });
-        }}
-      />
+      <>
+        <LegalPage
+          activeSection={legalSection}
+          theme={theme}
+          onSelectSection={setLegalSection}
+          onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+          onBackHome={() => {
+            setAppView('home');
+            window.scrollTo({ top: 0 });
+          }}
+        />
+        <CustomerSupportWidget
+          whatsappNumber={supportWhatsapp}
+          supportHours={supportHours}
+          isAdmin={userProfile?.role === 'super_admin' || userProfile?.role === 'admin'}
+          onOpenAdmin={() => setAppView('admin_dashboard')}
+        />
+      </>
     );
   }
 
   // USER DASHBOARD
   if (appView === 'user_dashboard' && userProfile && creditBalance) {
     return (
-      <UserDashboard
-        firebaseUser={firebaseUser}
-        profile={userProfile}
-        balance={creditBalance}
-        models={models}
-        plans={plans}
-        localProjects={projects}
-        onBackHome={() => setAppView('home')}
-        onOpenBuilder={(proj) => {
-          if (proj) {
-            handleOpenProject(proj);
-          } else {
-            setActiveProjectId(null);
-            setAppView('home');
+      <>
+        <UserDashboard
+          firebaseUser={firebaseUser}
+          profile={userProfile}
+          balance={creditBalance}
+          models={models}
+          plans={plans}
+          localProjects={projects}
+          onBackHome={() => setAppView('home')}
+          onOpenBuilder={(proj) => {
+            if (proj) {
+              handleOpenProject(proj);
+            } else {
+              setActiveProjectId(null);
+              setAppView('home');
+            }
+          }}
+          onOpenPlayground={() => setAppView('playground')}
+          onOpenCloudProject={(id, name, desc, slug) =>
+            void handleOpenCloudProject(id, name, desc, slug)
           }
-        }}
-        onOpenPlayground={() => setAppView('playground')}
-        onOpenCloudProject={(id, name, desc, slug) =>
-          void handleOpenCloudProject(id, name, desc, slug)
-        }
-        onOpenAdmin={
-          userProfile.role === 'super_admin' || userProfile.role === 'admin'
-            ? () => setAppView('admin_dashboard')
-            : undefined
-        }
-        onSignOut={() => void handleSignOut()}
-        onProfileUpdated={(nextName) =>
-          setUserProfile((p) => (p ? { ...p, displayName: nextName } : p))
-        }
-        onAccountRefreshed={() => {
-          if (firebaseUser) {
-            void ensureUserAccount(firebaseUser).then(({ profile, balance }) => {
-              setUserProfile(profile);
-              setCreditBalance(balance);
-            });
+          onOpenAdmin={
+            userProfile.role === 'super_admin' || userProfile.role === 'admin'
+              ? () => setAppView('admin_dashboard')
+              : undefined
           }
-        }}
-      />
+          onSignOut={() => void handleSignOut()}
+          onProfileUpdated={(nextName) =>
+            setUserProfile((p) => (p ? { ...p, displayName: nextName } : p))
+          }
+          onAccountRefreshed={() => {
+            if (firebaseUser) {
+              void ensureUserAccount(firebaseUser).then(({ profile, balance }) => {
+                setUserProfile(profile);
+                setCreditBalance(balance);
+              });
+            }
+          }}
+        />
+        <CustomerSupportWidget
+          whatsappNumber={supportWhatsapp}
+          supportHours={supportHours}
+          isAdmin={userProfile.role === 'super_admin' || userProfile.role === 'admin'}
+          onOpenAdmin={() => setAppView('admin_dashboard')}
+        />
+      </>
     );
   }
 
@@ -1227,6 +1259,8 @@ function BuilderApp() {
           theme={theme}
           userProfile={userProfile}
           creditBalance={creditBalance}
+          supportWhatsapp={supportWhatsapp}
+          supportHours={supportHours}
           onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
           onSignIn={() => void handleSignIn()}
           onOpenUserDashboard={() => setAppView('user_dashboard')}
@@ -1244,6 +1278,12 @@ function BuilderApp() {
           onOpenTemplate={handleOpenTemplate}
           onOpenProject={handleOpenProject}
           onDeleteProject={handleDeleteProject}
+        />
+        <CustomerSupportWidget
+          whatsappNumber={supportWhatsapp}
+          supportHours={supportHours}
+          isAdmin={userProfile?.role === 'super_admin' || userProfile?.role === 'admin'}
+          onOpenAdmin={() => setAppView('admin_dashboard')}
         />
         {toast && (
           <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg bg-[#111110] dark:bg-slate-800 text-white text-xs font-medium shadow-lg">

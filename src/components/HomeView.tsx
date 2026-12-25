@@ -5,6 +5,7 @@ import {
   Check,
   Copy,
   ImagePlus,
+  MessageCircle,
   MessageSquareText,
   Moon,
   Sun,
@@ -18,11 +19,12 @@ import type {
   LegalSection,
   UserProfile,
 } from '../types';
+import { buildWhatsappUrl, formatWhatsappDisplay } from '../types';
 import { PROMPT_SUGGESTIONS, STARTER_TEMPLATES, type StarterTemplate } from '../templates';
 import { formatRelativeTime } from '../utils/storage';
 import { BrandLogo } from './BrandLogo';
 
-const NEON_TS_STUDIO_IMG = '/src/assets/images/ngeevibe_neon_ts_studio_1798211566400.jpg';
+const NEON_TS_STUDIO_IMG = '/src/assets/images/ngeevibe_modern_studio_1798223438528.jpg';
 
 const PLAYGROUND_STARTERS: readonly string[] = [
   'Spill 5 ide game arcade seru yang bisa dimainin di HP',
@@ -218,6 +220,8 @@ interface HomeViewProps {
   theme: 'light' | 'dark';
   userProfile: UserProfile | null;
   creditBalance: CreditBalance | null;
+  supportWhatsapp?: string;
+  supportHours?: string;
   onToggleTheme: () => void;
   onSignIn: () => void;
   onOpenUserDashboard: () => void;
@@ -235,6 +239,8 @@ export function HomeView({
   theme,
   userProfile,
   creditBalance,
+  supportWhatsapp = '',
+  supportHours = '',
   onToggleTheme,
   onSignIn,
   onOpenUserDashboard,
@@ -829,7 +835,7 @@ export function HomeView({
                 {!studioImgFailed ? (
                   <img
                     src={NEON_TS_STUDIO_IMG}
-                    alt="Ruang kerja pengembangan perangkat lunak gelap dengan panel kode bercahaya biru dan cyan"
+                    alt="Ilustrasi arsitektur 3D lapisan kaca dan titanium gelap dengan aksen cahaya biru dan cyan"
                     referrerPolicy="no-referrer"
                     onError={() => setStudioImgFailed(true)}
                     className="w-full h-full object-cover object-center"
@@ -1001,7 +1007,7 @@ export function HomeView({
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-12">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-8 lg:gap-10">
             {/* Brand column */}
-            <div className="lg:col-span-5 space-y-3">
+            <div className="lg:col-span-4 space-y-3">
               <button
                 type="button"
                 onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
@@ -1016,7 +1022,7 @@ export function HomeView({
             </div>
 
             {/* Product links */}
-            <div className="lg:col-span-3 space-y-3">
+            <div className="lg:col-span-2 space-y-3">
               <p className="text-xs font-mono font-bold uppercase tracking-wider text-[#0f172a] dark:text-white">
                 Produk
               </p>
@@ -1061,7 +1067,7 @@ export function HomeView({
             </div>
 
             {/* Legal links */}
-            <div className="lg:col-span-4 space-y-3">
+            <div className="lg:col-span-3 space-y-3">
               <p className="text-xs font-mono font-bold uppercase tracking-wider text-[#0f172a] dark:text-white">
                 Legal
               </p>
@@ -1104,10 +1110,56 @@ export function HomeView({
                 </li>
               </ul>
             </div>
+
+            {/* Support / CS column */}
+            <div className="lg:col-span-3 space-y-3">
+              <p className="text-xs font-mono font-bold uppercase tracking-wider text-[#0f172a] dark:text-white">
+                Bantuan &amp; CS
+              </p>
+              <div className="space-y-2.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
+                <p className="leading-relaxed">
+                  Butuh bantuan cepat? Hubungi Customer Service kami lewat WhatsApp.
+                </p>
+                {(() => {
+                  const waUrl = buildWhatsappUrl(
+                    supportWhatsapp,
+                    'Halo CS NgeeVibe, saya ingin bertanya seputar layanan NgeeVibe.'
+                  );
+                  const displayWa = formatWhatsappDisplay(supportWhatsapp);
+                  if (waUrl && displayWa) {
+                    return (
+                      <a
+                        href={waUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 font-mono text-xs font-semibold transition-colors"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                        <span className="tabular-nums">{displayWa}</span>
+                      </a>
+                    );
+                  }
+                  return (
+                    <p className="text-xs font-mono text-slate-500 dark:text-slate-500">
+                      WhatsApp CS belum diatur
+                    </p>
+                  );
+                })()}
+                {supportHours && (
+                  <p className="text-xs text-slate-500 dark:text-slate-400">{supportHours}</p>
+                )}
+              </div>
+            </div>
           </div>
 
           <div className="mt-8 pt-6 border-t border-slate-900/10 dark:border-white/10 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs font-mono text-slate-500 dark:text-slate-400">
             <span>© 2026 NgeeVibe. Hak cipta dilindungi.</span>
+            <span>
+              Powered by{' '}
+              <span className="font-semibold text-slate-700 dark:text-slate-200">
+                Ezzaisme Engineering
+              </span>
+            </span>
             <span>Simpan lokal &amp; auto sinkron pas login</span>
           </div>
         </div>

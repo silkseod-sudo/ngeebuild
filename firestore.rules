@@ -313,13 +313,15 @@ service cloud.firestore {
 
     function isValidSystemSettings(data) {
       return data.keys().hasAll(['platformName', 'allowRegistration', 'maintenanceMode', 'defaultPlanId', 'welcomeCredits', 'rateLimitPerMinute', 'updatedAt']) &&
-        data.keys().hasOnly(['platformName', 'allowRegistration', 'maintenanceMode', 'defaultPlanId', 'welcomeCredits', 'rateLimitPerMinute', 'updatedAt']) &&
+        data.keys().hasOnly(['platformName', 'allowRegistration', 'maintenanceMode', 'defaultPlanId', 'welcomeCredits', 'rateLimitPerMinute', 'supportWhatsapp', 'supportHours', 'updatedAt']) &&
         isBoundedString(data.platformName, 1, 80) &&
         data.allowRegistration is bool &&
         data.maintenanceMode is bool &&
         isBoundedString(data.defaultPlanId, 1, 64) &&
         isNonNegativeNumber(data.welcomeCredits) &&
         isNonNegativeNumber(data.rateLimitPerMinute) &&
+        isOptionalBoundedString(data, 'supportWhatsapp', 32) &&
+        isOptionalBoundedString(data, 'supportHours', 100) &&
         data.updatedAt is timestamp;
     }
 
@@ -586,9 +588,9 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // System Settings
+    // System Settings (single global doc readable publicly for non-secret branding & CS WhatsApp contact)
     match /system_settings/{settingId} {
-      allow get: if isValidId(settingId) && isSignedIn();
+      allow get: if isValidId(settingId) && (settingId == 'global' || isSignedIn());
       allow list: if isSignedIn();
       allow create, update: if isValidId(settingId) && isSuperAdmin() && isValidSystemSettings(incoming()) && incoming().updatedAt == request.time;
       allow delete: if isValidId(settingId) && isSuperAdmin();

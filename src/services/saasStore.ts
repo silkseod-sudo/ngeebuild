@@ -208,6 +208,8 @@ export async function bootstrapPlatformDefaultsIfNeeded(actor: UserProfile): Pro
       defaultPlanId: 'free',
       welcomeCredits: 100,
       rateLimitPerMinute: 20,
+      supportWhatsapp: '',
+      supportHours: 'Senin–Minggu, 09.00–21.00 WIB',
       updatedAt: serverTimestamp(),
     });
 
@@ -404,6 +406,25 @@ export async function fetchAiCatalog(): Promise<{
       ? { ...(setSnap.data() as SystemSettings), updatedAt: toMillis(setSnap.data().updatedAt) }
       : null,
   };
+}
+
+export async function fetchPublicSupportSettings(): Promise<{
+  supportWhatsapp: string;
+  supportHours: string;
+}> {
+  try {
+    const snap = await getDoc(doc(db, 'system_settings', 'global'));
+    if (!snap.exists()) {
+      return { supportWhatsapp: '', supportHours: '' };
+    }
+    const data = snap.data();
+    return {
+      supportWhatsapp: typeof data.supportWhatsapp === 'string' ? data.supportWhatsapp.trim() : '',
+      supportHours: typeof data.supportHours === 'string' ? data.supportHours.trim() : '',
+    };
+  } catch {
+    return { supportWhatsapp: '', supportHours: '' };
+  }
 }
 
 export async function fetchApiConfigurations(): Promise<ApiConfiguration[]> {
@@ -1268,7 +1289,14 @@ export async function adminSaveSystemSettings(
 ): Promise<void> {
   try {
     await setDoc(doc(db, 'system_settings', 'global'), {
-      ...settings,
+      platformName: settings.platformName.trim().slice(0, 80) || 'NgeeVibe',
+      allowRegistration: Boolean(settings.allowRegistration),
+      maintenanceMode: Boolean(settings.maintenanceMode),
+      defaultPlanId: (settings.defaultPlanId || 'free').slice(0, 64),
+      welcomeCredits: Math.max(0, Number(settings.welcomeCredits) || 0),
+      rateLimitPerMinute: Math.max(1, Number(settings.rateLimitPerMinute) || 20),
+      supportWhatsapp: (settings.supportWhatsapp || '').replace(/[^\d+]/g, '').slice(0, 32),
+      supportHours: (settings.supportHours || '').trim().slice(0, 100),
       updatedAt: serverTimestamp(),
     });
     await logAdminActivity(
@@ -1276,7 +1304,7 @@ export async function adminSaveSystemSettings(
       'settings.update',
       'system_settings',
       'global',
-      `Updated settings (name=${settings.platformName}, welcomeCredits=${settings.welcomeCredits}, rateLimit=${settings.rateLimitPerMinute})`
+      `Updated settings (name=${settings.platformName}, welcomeCredits=${settings.welcomeCredits}, rateLimit=${settings.rateLimitPerMinute}, wa=${settings.supportWhatsapp ? 'set' : 'empty'})`
     );
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'system_settings/global');

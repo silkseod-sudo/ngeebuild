@@ -78,6 +78,11 @@ OUTPUT FORMAT (STRICT — follow exactly, no markdown code fences around the tag
 <file path="app.js">
 ...complete valid JavaScript file...
 </file>
+<suggestions>
+- Saran lanjutan singkat 1 yang spesifik untuk aplikasi ini
+- Saran lanjutan singkat 2 yang spesifik untuk aplikasi ini
+- Saran lanjutan singkat 3 yang spesifik untuk aplikasi ini
+</suggestions>
 
 Rules:
 1. Always include complete file contents for any file you emit. Never write placeholders like "// ... rest of code".
@@ -89,7 +94,8 @@ Rules:
 7. Do NOT use external broken image URLs (like source.unsplash.com). Prefer clean CSS gradients, crisp inline SVG illustrations/charts, or typographic layouts.
 8. Ensure zero JavaScript runtime errors: guard DOM queries, handle empty localStorage safely with try/catch, and avoid undefined variables.
 9. Default all generated UI text, <html lang="id">, labels, placeholders, and <summary> responses to Bahasa Indonesia, and use Indonesian Rupiah (Rp / IDR, formatted with id-ID locale) for any prices or monetary values unless the user explicitly asks for another language or currency.
-10. Do NOT wrap your response in \`\`\` code fences. Output the raw <title>, <summary>, and <file path="...">...</file> blocks directly.`;
+10. Do NOT wrap your response in \`\`\` code fences. Output the raw <title>, <summary>, <file path="...">...</file>, and <suggestions> blocks directly.
+11. Always end your response with <suggestions> containing exactly 3 short, specific, actionable follow-up feature or improvement ideas (max 12 words each) tailored to the app you just built or updated, written in Bahasa Indonesia, one per line starting with "- ".`;
 
 function extractTag(raw: string, tag: string): string {
   const regex = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'i');
@@ -111,6 +117,61 @@ function parseGeneratedFiles(raw: string): Record<string, string> {
     files[filePath] = content;
   }
   return files;
+}
+
+function parseSuggestions(
+  raw: string,
+  context: { errorContext?: string; files: Record<string, string> }
+): string[] {
+  const block = extractTag(raw, 'suggestions');
+  const parsed: string[] = [];
+  if (block) {
+    const seen = new Set<string>();
+    for (const line of block.split(/\r?\n/)) {
+      const cleaned = line
+        .trim()
+        .replace(/^(?:[-*•]|\d+[.)])\s+/, '')
+        .replace(/^["'`]+|["'`]+$/g, '')
+        .trim();
+      if (cleaned.length < 8 || cleaned.length > 160) continue;
+      const key = cleaned.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      parsed.push(cleaned);
+      if (parsed.length >= 4) break;
+    }
+  }
+  if (parsed.length > 0) return parsed;
+
+  if (context.errorContext) {
+    return [
+      'Tambahkan validasi form dan pesan error yang jelas',
+      'Tingkatkan tampilan responsif untuk layar ponsel',
+      'Tambahkan tombol reset dan konfirmasi sebelum hapus data',
+    ];
+  }
+
+  const allSource = Object.values(context.files).join('\n').toLowerCase();
+  const fallback: string[] = [];
+  if (!allSource.includes('localstorage')) {
+    fallback.push('Simpan data otomatis ke localStorage agar tidak hilang saat refresh');
+  }
+  if (!allSource.includes('dark') && !allSource.includes('prefers-color-scheme')) {
+    fallback.push('Tambahkan mode gelap dengan tombol toggle di header');
+  }
+  if (!allSource.includes('placeholder="cari') && !allSource.includes('filter')) {
+    fallback.push('Tambahkan fitur pencarian dan filter data interaktif');
+  }
+  if (fallback.length < 3) {
+    fallback.push('Rapikan animasi transisi dan interaksi hover agar lebih halus');
+  }
+  if (fallback.length < 3) {
+    fallback.push('Optimalkan tata letak untuk layar tablet dan ponsel');
+  }
+  if (fallback.length < 3) {
+    fallback.push('Tambahkan fitur ekspor data atau cetak laporan ringkas');
+  }
+  return fallback.slice(0, 3);
 }
 
 function writeSse(res: express.Response, payload: Record<string, unknown>) {
@@ -674,6 +735,10 @@ async function startServer() {
           : `Updated ${changedFiles.join(', ')}.`);
 
       const mergedFiles = { ...currentFiles, ...generatedFiles };
+      const suggestions = parseSuggestions(fullText, {
+        errorContext,
+        files: mergedFiles,
+      });
 
       writeSse(res, {
         type: 'done',
@@ -681,6 +746,7 @@ async function startServer() {
         summary,
         files: mergedFiles,
         changedFiles,
+        suggestions,
         providerId,
         modelId,
         latencyMs: Date.now() - startedAt,

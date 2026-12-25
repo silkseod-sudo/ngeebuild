@@ -1,7 +1,7 @@
 import type { BuilderProject, ProjectFileMap, ProjectVersion } from '../types';
 
 const PROJECTS_KEY = 'builder_projects_v1';
-const THEME_KEY = 'builder_theme_v1';
+const THEME_KEY = 'builder_theme_v2';
 
 export function createId(prefix = 'id'): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -29,9 +29,9 @@ export function saveProjects(projects: BuilderProject[]): void {
 export function loadTheme(): 'light' | 'dark' {
   try {
     const raw = localStorage.getItem(THEME_KEY);
-    return raw === 'dark' ? 'dark' : 'light';
+    return raw === 'light' ? 'light' : 'dark';
   } catch {
-    return 'light';
+    return 'dark';
   }
 }
 

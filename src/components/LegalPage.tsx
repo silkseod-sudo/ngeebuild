@@ -327,7 +327,12 @@ export function LegalPage({
       <footer className="border-t border-slate-900/10 dark:border-[#38bdf8]/15 py-6 bg-[#f4f8fc] dark:bg-[#07090d]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
           <BrandLogo size="sm" />
-          <p className="font-mono">© 2026 NgeeVibe. Hak cipta dilindungi.</p>
+          <p className="font-mono">
+            © 2026 NgeeVibe. Hak cipta dilindungi. · Powered by{' '}
+            <span className="font-semibold text-slate-700 dark:text-slate-200">
+              Ezzaisme Engineering
+            </span>
+          </p>
         </div>
       </footer>
     </div>
