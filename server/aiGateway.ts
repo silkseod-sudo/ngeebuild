@@ -1,0 +1,526 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { initializeApp, getApps, getApp } from 'firebase-admin/app';
+import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
+import { GoogleGenAI } from '@google/genai';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// Read projectId from firebase-applet-config.json (no IAM required for verifyIdToken)
+let firebaseProjectId = process.env.FIREBASE_PROJECT_ID || '';
+try {
+  const cfgPath = path.resolve(__dirname, '../firebase-applet-config.json');
+  if (fs.existsSync(cfgPath)) {
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+    if (typeof parsed.projectId === 'string' && parsed.projectId !== 'remixed-project-id') {
+      firebaseProjectId = parsed.projectId;
+    }
+  }
+} catch {
+  // Ignore config read errors gracefully
+}
+
+const adminApp = getApps().length
+  ? getApp()
+  : initializeApp(firebaseProjectId ? { projectId: firebaseProjectId } : {});
+const adminAuth = getAuth(adminApp);
+
+export const geminiClient = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+});
+
+export function getDefaultBankAiBaseUrl(): string {
+  const envUrl = (process.env.BANKAI_BASE_URL || '').trim().replace(/\/+$/, '');
+  return envUrl || 'https://bankai.web.id/api';
+}
+
+export function isBankAiConfigured(): boolean {
+  const key = (process.env.BANKAI_API_KEY || '').trim();
+  return key.length > 0 && key !== 'MY_BANKAI_API_KEY' && key !== 'MASUKKAN_API_KEY';
+}
+
+export function isGeminiConfigured(): boolean {
+  const key = (process.env.GEMINI_API_KEY || '').trim();
+  return key.length > 0 && key !== 'MY_GEMINI_API_KEY';
+}
+
+export async function verifyBearerToken(authHeader?: string): Promise<DecodedIdToken | null> {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  if (!token) return null;
+  try {
+    return await adminAuth.verifyIdToken(token);
+  } catch {
+    return null;
+  }
+}
+
+// Per-user sliding-window rate limiter
+const rateBuckets = new Map<string, number[]>();
+
+export function checkRateLimit(userId: string, maxPerMinute = 20): { allowed: boolean; retryAfterSec: number } {
+  const now = Date.now();
+  const windowMs = 60_000;
+  const history = (rateBuckets.get(userId) ?? []).filter((ts) => now - ts < windowMs);
+  if (history.length >= maxPerMinute) {
+    const oldest = history[0] ?? now;
+    const retryAfterSec = Math.max(1, Math.ceil((windowMs - (now - oldest)) / 1000));
+    return { allowed: false, retryAfterSec };
+  }
+  history.push(now);
+  rateBuckets.set(userId, history);
+  return { allowed: true, retryAfterSec: 0 };
+}
+
+// SSRF guard: only allow public HTTPS URLs
+export function validateSafeBaseUrl(rawUrl: string): { valid: boolean; normalized?: string; error?: string } {
+  const trimmed = (rawUrl || '').trim().replace(/\/+$/, '');
+  if (!trimmed) {
+    return { valid: true, normalized: getDefaultBankAiBaseUrl() };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { valid: false, error: 'Invalid base URL format.' };
+  }
+  if (parsed.protocol !== 'https:') {
+    return { valid: false, error: 'Provider base URL must use HTTPS.' };
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '::1' ||
+    host === '0.0.0.0' ||
+    host === '169.254.169.254' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+  ) {
+    return { valid: false, error: 'Private or loopback hosts are not allowed.' };
+  }
+  return { valid: true, normalized: trimmed };
+}
+
+export function sanitizeErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  // Never echo keys matching sk-... or AIza...
+  return raw
+    .replace(/sk-[a-zA-Z0-9_-]{8,}/g, '[REDACTED_KEY]')
+    .replace(/AIza[a-zA-Z0-9_-]{12,}/g, '[REDACTED_KEY]')
+    .replace(/Bearer\s+[^\s"']+/gi, 'Bearer [REDACTED]')
+    .slice(0, 320);
+}
+
+export function estimateTokens(text: string): number {
+  return Math.max(1, Math.ceil((text || '').length / 4));
+}
+
+export interface GatewayStatusPayload {
+  bankaiKeyConfigured: boolean;
+  bankaiBaseUrl: string;
+  geminiKeyConfigured: boolean;
+  supportedProviders: Array<{
+    id: string;
+    name: string;
+    configured: boolean;
+    baseUrl: string;
+  }>;
+}
+
+export function getGatewayStatus(): GatewayStatusPayload {
+  const bankaiBaseUrl = getDefaultBankAiBaseUrl();
+  const bankaiOk = isBankAiConfigured();
+  const geminiOk = isGeminiConfigured();
+  return {
+    bankaiKeyConfigured: bankaiOk,
+    bankaiBaseUrl,
+    geminiKeyConfigured: geminiOk,
+    supportedProviders: [
+      {
+        id: 'bankai',
+        name: 'BankAI Gateway',
+        configured: bankaiOk,
+        baseUrl: bankaiBaseUrl,
+      },
+      {
+        id: 'gemini',
+        name: 'Google Gemini',
+        configured: geminiOk,
+        baseUrl: 'https://generativelanguage.googleapis.com',
+      },
+    ],
+  };
+}
+
+export async function fetchWithRetry(
+  url: string,
+  init: RequestInit,
+  retryAttempts = 2,
+  timeoutMs = 60_000
+): Promise<Response> {
+  let attempt = 0;
+  let lastError: unknown = null;
+  const maxAttempts = Math.min(Math.max(0, retryAttempts), 3) + 1;
+
+  while (attempt < maxAttempts) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetch(url, { ...init, signal: controller.signal });
+      clearTimeout(timeout);
+      if ([429, 502, 503, 504].includes(response.status) && attempt < maxAttempts - 1) {
+        attempt += 1;
+        await new Promise((r) => setTimeout(r, 450 * Math.pow(2, attempt)));
+        continue;
+      }
+      return response;
+    } catch (err) {
+      clearTimeout(timeout);
+      lastError = err;
+      if (attempt < maxAttempts - 1) {
+        attempt += 1;
+        await new Promise((r) => setTimeout(r, 450 * Math.pow(2, attempt)));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastError ?? new Error('Upstream request failed.');
+}
+
+export interface DiscoveredModel {
+  id: string;
+  providerId: string;
+  displayName: string;
+  ownedBy?: string;
+}
+
+export async function discoverModelsFromProvider(
+  providerId: string,
+  baseUrlOverride?: string
+): Promise<{ ok: boolean; models: DiscoveredModel[]; message: string }> {
+  if (providerId === 'gemini') {
+    if (!isGeminiConfigured()) {
+      return { ok: false, models: [], message: 'GEMINI_API_KEY is not configured in Settings > Secrets.' };
+    }
+    return {
+      ok: true,
+      models: [
+        { id: 'gemini-helium', providerId: 'gemini', displayName: 'Gemini Helium' },
+      ],
+      message: 'Verified server-side Gemini model.',
+    };
+  }
+
+  if (!isBankAiConfigured()) {
+    return {
+      ok: false,
+      models: [],
+      message: 'BANKAI_API_KEY is not set in Settings > Secrets yet. Add it to query BankAI live.',
+    };
+  }
+
+  const checkUrl = validateSafeBaseUrl(baseUrlOverride || getDefaultBankAiBaseUrl());
+  if (!checkUrl.valid || !checkUrl.normalized) {
+    return { ok: false, models: [], message: checkUrl.error || 'Invalid BankAI base URL.' };
+  }
+
+  try {
+    const res = await fetchWithRetry(
+      `${checkUrl.normalized}/models`,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${process.env.BANKAI_API_KEY}`,
+          Accept: 'application/json',
+        },
+      },
+      1,
+      15_000
+    );
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        models: [
+          { id: 'auto', providerId: 'bankai', displayName: 'BankAI Auto Router' },
+        ],
+        message: `BankAI /models returned HTTP ${res.status}. You can still configure model IDs manually (e.g. "auto").`,
+      };
+    }
+
+    const payload = (await res.json()) as { data?: Array<{ id?: string; owned_by?: string }> };
+    const list = Array.isArray(payload.data)
+      ? payload.data
+          .filter((item) => typeof item.id === 'string' && item.id.trim().length > 0)
+          .map((item) => ({
+            id: item.id!.trim(),
+            providerId: 'bankai',
+            displayName: item.id!.trim(),
+            ownedBy: item.owned_by,
+          }))
+      : [];
+
+    if (list.length === 0) {
+      return {
+        ok: true,
+        models: [{ id: 'auto', providerId: 'bankai', displayName: 'BankAI Auto Router' }],
+        message: 'Connected to BankAI. No model list returned; default "auto" is ready.',
+      };
+    }
+
+    return {
+      ok: true,
+      models: list,
+      message: `Discovered ${list.length} live model(s) from BankAI.`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      models: [],
+      message: sanitizeErrorMessage(err),
+    };
+  }
+}
+
+export async function testProviderConnection(
+  providerId: string,
+  modelId: string,
+  baseUrlOverride?: string
+): Promise<{ ok: boolean; latencyMs: number; status: string; message: string }> {
+  const started = Date.now();
+  try {
+    if (providerId === 'gemini') {
+      if (!isGeminiConfigured()) {
+        return {
+          ok: false,
+          latencyMs: 0,
+          status: 'error',
+          message: 'GEMINI_API_KEY is not configured in Settings > Secrets.',
+        };
+      }
+      const interaction = await geminiClient.interactions.create({
+        model: modelId || 'gemini-helium',
+        input: 'Reply with exactly: OK',
+        store: false,
+      });
+      const latencyMs = Date.now() - started;
+      return {
+        ok: true,
+        latencyMs,
+        status: 'ok',
+        message: `Connected (${interaction.output_text?.trim().slice(0, 40) || 'OK'}) in ${latencyMs}ms.`,
+      };
+    }
+
+    if (!isBankAiConfigured()) {
+      return {
+        ok: false,
+        latencyMs: 0,
+        status: 'error',
+        message: 'BANKAI_API_KEY is not configured in Settings > Secrets.',
+      };
+    }
+
+    const checkUrl = validateSafeBaseUrl(baseUrlOverride || getDefaultBankAiBaseUrl());
+    if (!checkUrl.valid || !checkUrl.normalized) {
+      return { ok: false, latencyMs: 0, status: 'error', message: checkUrl.error || 'Invalid URL.' };
+    }
+
+    const res = await fetchWithRetry(
+      `${checkUrl.normalized}/chat/completions`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${process.env.BANKAI_API_KEY}`,
+        },
+        body: JSON.stringify({
+          model: modelId || 'auto',
+          messages: [{ role: 'user', content: 'Reply with OK' }],
+          max_tokens: 16,
+          stream: false,
+        }),
+      },
+      1,
+      20_000
+    );
+
+    const latencyMs = Date.now() - started;
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => '');
+      return {
+        ok: false,
+        latencyMs,
+        status: 'error',
+        message: `HTTP ${res.status}: ${sanitizeErrorMessage(errBody || res.statusText)}`,
+      };
+    }
+    return {
+      ok: true,
+      latencyMs,
+      status: 'ok',
+      message: `Connected to BankAI (${modelId || 'auto'}) in ${latencyMs}ms.`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      latencyMs: Date.now() - started,
+      status: 'error',
+      message: sanitizeErrorMessage(err),
+    };
+  }
+}
+
+export interface StreamUsageResult {
+  fullText: string;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  estimatedUsage: boolean;
+}
+
+export async function streamBankAiChat(params: {
+  baseUrl?: string;
+  modelId: string;
+  systemInstruction: string;
+  userText: string;
+  attachmentDataUrl?: string | null;
+  retryAttempts?: number;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  onDelta: (chunk: string, fullText: string) => void;
+}): Promise<StreamUsageResult> {
+  if (!isBankAiConfigured()) {
+    throw new Error(
+      'BANKAI_API_KEY is not configured yet. Please add BANKAI_API_KEY in Settings > Secrets, or switch to the Gemini provider in Super Admin > AI Engine.'
+    );
+  }
+
+  const checkUrl = validateSafeBaseUrl(params.baseUrl || getDefaultBankAiBaseUrl());
+  if (!checkUrl.valid || !checkUrl.normalized) {
+    throw new Error(checkUrl.error || 'Invalid BankAI base URL.');
+  }
+
+  const userContent = params.attachmentDataUrl
+    ? [
+        { type: 'text', text: params.userText },
+        { type: 'image_url', image_url: { url: params.attachmentDataUrl } },
+      ]
+    : params.userText;
+
+  const response = await fetchWithRetry(
+    `${checkUrl.normalized}/chat/completions`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${process.env.BANKAI_API_KEY}`,
+      },
+      signal: params.signal,
+      body: JSON.stringify({
+        model: params.modelId || 'auto',
+        stream: true,
+        messages: [
+          { role: 'system', content: params.systemInstruction },
+          { role: 'user', content: userContent },
+        ],
+      }),
+    },
+    params.retryAttempts ?? 2,
+    params.timeoutMs ?? 90_000
+  );
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    if (response.status === 401 || response.status === 403) {
+      throw new Error('BankAI authentication failed. Verify BANKAI_API_KEY in Settings > Secrets.');
+    }
+    throw new Error(`BankAI error (${response.status}): ${sanitizeErrorMessage(errText || response.statusText)}`);
+  }
+
+  const contentType = response.headers.get('content-type') || '';
+  if (!contentType.includes('text/event-stream') || !response.body) {
+    // Non-streaming JSON response fallback
+    const json = (await response.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+      usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+    };
+    const text = json.choices?.[0]?.message?.content ?? '';
+    if (text) params.onDelta(text, text);
+    const promptTokens = json.usage?.prompt_tokens ?? estimateTokens(params.systemInstruction + params.userText);
+    const completionTokens = json.usage?.completion_tokens ?? estimateTokens(text);
+    const totalTokens = json.usage?.total_tokens ?? promptTokens + completionTokens;
+    return {
+      fullText: text,
+      promptTokens,
+      completionTokens,
+      totalTokens,
+      estimatedUsage: !json.usage,
+    };
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let fullText = '';
+  let promptTokens = 0;
+  let completionTokens = 0;
+  let totalTokens = 0;
+  let hasRealUsage = false;
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop() ?? '';
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line.startsWith('data:')) continue;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === '[DONE]') continue;
+      try {
+        const parsed = JSON.parse(payload) as {
+          choices?: Array<{ delta?: { content?: string } }>;
+          usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+        };
+        const deltaText = parsed.choices?.[0]?.delta?.content;
+        if (typeof deltaText === 'string' && deltaText.length > 0) {
+          fullText += deltaText;
+          params.onDelta(deltaText, fullText);
+        }
+        if (parsed.usage) {
+          hasRealUsage = true;
+          promptTokens = parsed.usage.prompt_tokens ?? promptTokens;
+          completionTokens = parsed.usage.completion_tokens ?? completionTokens;
+          totalTokens = parsed.usage.total_tokens ?? promptTokens + completionTokens;
+        }
+      } catch {
+        // Ignore malformed keepalive chunks
+      }
+    }
+  }
+
+  if (!hasRealUsage) {
+    promptTokens = estimateTokens(params.systemInstruction + params.userText);
+    completionTokens = estimateTokens(fullText);
+    totalTokens = promptTokens + completionTokens;
+  }
+
+  return {
+    fullText,
+    promptTokens,
+    completionTokens,
+    totalTokens,
+    estimatedUsage: !hasRealUsage,
+  };
+}

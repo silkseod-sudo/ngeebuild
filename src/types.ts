@@ -1,0 +1,289 @@
+export type ProjectFileMap = Record<string, string>;
+
+export interface SelectedElement {
+  selector: string;
+  tagName: string;
+  id?: string;
+  className?: string;
+  textSnippet: string;
+  outerHtmlSnippet: string;
+}
+
+export interface RuntimeLogEntry {
+  id: string;
+  level: 'log' | 'warn' | 'error' | 'info';
+  message: string;
+  source?: string;
+  line?: number;
+  column?: number;
+  timestamp: number;
+}
+
+export interface ChatAttachment {
+  name: string;
+  mimeType: string;
+  dataUrl: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  timestamp: number;
+  attachment?: ChatAttachment;
+  elementContext?: SelectedElement;
+  errorContext?: string;
+  changedFiles?: string[];
+  versionId?: string;
+  durationMs?: number;
+  providerId?: string;
+  modelId?: string;
+  creditsUsed?: number;
+  totalTokens?: number;
+  status?: 'streaming' | 'done' | 'error';
+}
+
+export interface ProjectVersion {
+  id: string;
+  number: number;
+  label: string;
+  timestamp: number;
+  files: ProjectFileMap;
+  changedFiles: string[];
+}
+
+export interface BuilderProject {
+  id: string;
+  ownerId?: string;
+  name: string;
+  description: string;
+  createdAt: number;
+  updatedAt: number;
+  files: ProjectFileMap;
+  messages: ChatMessage[];
+  versions: ProjectVersion[];
+  activeVersionId: string;
+  lastModelId?: string;
+  publishedSlug?: string;
+}
+
+export type ViewportMode = 'desktop' | 'tablet' | 'mobile';
+export type WorkspaceTab = 'preview' | 'code';
+
+export interface StreamUsageStats {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  estimatedUsage: boolean;
+}
+
+export interface StreamBuildEvent {
+  type: 'status' | 'delta' | 'file_start' | 'file_end' | 'done' | 'error';
+  message?: string;
+  text?: string;
+  path?: string;
+  summary?: string;
+  title?: string;
+  files?: ProjectFileMap;
+  changedFiles?: string[];
+  providerId?: 'bankai' | 'gemini';
+  modelId?: string;
+  latencyMs?: number;
+  usage?: StreamUsageStats;
+  error?: string;
+}
+
+// --- SaaS Platform Entities ---
+export type UserRole = 'super_admin' | 'admin' | 'premium' | 'pro' | 'free';
+export type UserStatus = 'active' | 'inactive' | 'suspended';
+export type PlanTier = 'free' | 'pro' | 'premium';
+
+export interface UserProfile {
+  uid: string;
+  displayName: string;
+  photoUrl?: string;
+  email?: string;
+  phone?: string;
+  role: UserRole;
+  status: UserStatus;
+  planId: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface RoleDefinition {
+  id: string;
+  name: string;
+  description: string;
+  permissions: string[];
+  updatedAt: number;
+}
+
+export interface SubscriptionPlan {
+  id: string;
+  name: string;
+  description?: string;
+  priceMonthlyUsd: number;
+  monthlyCredits: number;
+  maxProjects: number;
+  minRole: PlanTier;
+  active: boolean;
+  updatedAt: number;
+}
+
+export interface AiProvider {
+  id: string;
+  name: string;
+  baseUrl: string;
+  enabled: boolean;
+  isPrimary: boolean;
+  updatedAt: number;
+}
+
+export interface AiModel {
+  id: string;
+  modelId: string;
+  providerId: string;
+  displayName: string;
+  description?: string;
+  enabled: boolean;
+  isDefault: boolean;
+  creditCostPerRequest: number;
+  creditPer1kTokens: number;
+  minTier: PlanTier;
+  maxTokens: number;
+  updatedAt: number;
+}
+
+export interface ApiConfiguration {
+  id: string;
+  providerId: string;
+  baseUrl: string;
+  defaultModelId: string;
+  streamingEnabled: boolean;
+  retryAttempts: number;
+  timeoutMs: number;
+  lastTestStatus: 'untested' | 'ok' | 'error';
+  lastTestMessage?: string;
+  lastTestLatencyMs?: number;
+  updatedAt: number;
+}
+
+export interface CreditBalance {
+  userId: string;
+  balance: number;
+  totalGranted: number;
+  totalSpent: number;
+  updatedAt: number;
+}
+
+export interface CreditTransaction {
+  id: string;
+  userId: string;
+  type: 'grant' | 'deduct' | 'usage' | 'refund' | 'plan_bonus';
+  amount: number;
+  balanceAfter: number;
+  requestId?: string;
+  modelId?: string;
+  note: string;
+  actorId: string;
+  createdAt: number;
+}
+
+export interface AiUsageLog {
+  id: string;
+  userId: string;
+  projectId?: string;
+  providerId: string;
+  modelId: string;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  creditsCharged: number;
+  latencyMs: number;
+  status: 'success' | 'error';
+  errorMessage?: string;
+  createdAt: number;
+}
+
+export interface ActivityLog {
+  id: string;
+  actorId: string;
+  actorEmail?: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  details: string;
+  createdAt: number;
+}
+
+export interface SystemSettings {
+  platformName: string;
+  allowRegistration: boolean;
+  maintenanceMode: boolean;
+  defaultPlanId: string;
+  welcomeCredits: number;
+  rateLimitPerMinute: number;
+  updatedAt: number;
+}
+
+export interface GatewayStatusResponse {
+  bankaiKeyConfigured: boolean;
+  bankaiBaseUrl: string;
+  geminiKeyConfigured: boolean;
+  supportedProviders: Array<{
+    id: string;
+    name: string;
+    configured: boolean;
+    baseUrl: string;
+  }>;
+}
+
+export interface PublishedSite {
+  slug: string;
+  projectId: string;
+  ownerId: string;
+  title: string;
+  html: string;
+  versionNumber: number;
+  publishedAt: number;
+  updatedAt: number;
+}
+
+export type AppView = 'home' | 'builder' | 'user_dashboard' | 'admin_dashboard';
+
+export const TIER_RANK: Record<string, number> = {
+  free: 0,
+  pro: 1,
+  premium: 2,
+  admin: 3,
+  super_admin: 4,
+};
+
+export function canUserAccessModel(userRole: UserRole, minTier: PlanTier): boolean {
+  return (TIER_RANK[userRole] ?? 0) >= (TIER_RANK[minTier] ?? 0);
+}
+
+export function calculateCreditCost(model: AiModel, totalTokens: number): number {
+  const tokenCost = (Math.max(0, totalTokens) / 1000) * Math.max(0, model.creditPer1kTokens);
+  const raw = Math.max(0, model.creditCostPerRequest) + tokenCost;
+  return Math.max(0.1, Math.round(raw * 100) / 100);
+}
+
+export function getPlanPriceIdr(plan: Pick<SubscriptionPlan, 'id' | 'priceMonthlyUsd'>): number {
+  const raw = Number(plan.priceMonthlyUsd ?? 0);
+  if (raw <= 0) return 0;
+  // Convert legacy bootstrap USD values (19 / 49) into IDR display if not yet updated by admin
+  if (plan.id === 'pro' && raw === 19) return 299000;
+  if (plan.id === 'premium' && raw === 49) return 799000;
+  return raw;
+}
+
+export function formatRupiah(amount: number): string {
+  return new Intl.NumberFormat('id-ID', {
+    style: 'currency',
+    currency: 'IDR',
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0,
+  }).format(Math.max(0, Number(amount) || 0));
+}

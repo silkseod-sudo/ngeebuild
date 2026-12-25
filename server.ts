@@ -1,0 +1,440 @@
+import 'dotenv/config';
+import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  checkRateLimit,
+  discoverModelsFromProvider,
+  estimateTokens,
+  geminiClient,
+  getGatewayStatus,
+  isGeminiConfigured,
+  sanitizeErrorMessage,
+  streamBankAiChat,
+  testProviderConnection,
+  verifyBearerToken,
+} from './server/aiGateway.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+const isProduction = process.env.NODE_ENV === 'production';
+
+interface IncomingElementContext {
+  selector: string;
+  tagName: string;
+  id?: string;
+  className?: string;
+  textSnippet: string;
+  outerHtmlSnippet: string;
+}
+
+interface IncomingAttachment {
+  name: string;
+  mimeType: string;
+  dataUrl: string;
+}
+
+interface BuildRequestBody {
+  prompt?: string;
+  providerId?: 'bankai' | 'gemini';
+  modelId?: string;
+  baseUrl?: string;
+  retryAttempts?: number;
+  timeoutMs?: number;
+  currentFiles?: Record<string, string>;
+  selectedElement?: IncomingElementContext | null;
+  errorContext?: string | null;
+  attachment?: IncomingAttachment | null;
+  history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+}
+
+const SYSTEM_INSTRUCTION = `You are Builder, an expert frontend engineer and UI designer inside a multi-model AI SaaS Website & App Builder.
+You turn natural language descriptions, sketches/screenshots, targeted element edits, and runtime error reports into complete, polished, interactive client-side web applications using clean HTML, CSS, and vanilla JavaScript.
+
+OUTPUT FORMAT (STRICT — follow exactly, no markdown code fences around the tags):
+<title>Short 2-4 word project title in Indonesian</title>
+<summary>A concise 1-2 sentence plain-Indonesian summary of what you created or changed.</summary>
+<file path="index.html">
+...complete valid HTML file...
+</file>
+<file path="styles.css">
+...complete valid CSS file...
+</file>
+<file path="app.js">
+...complete valid JavaScript file...
+</file>
+
+Rules:
+1. Always include complete file contents for any file you emit. Never write placeholders like "// ... rest of code".
+2. For a brand new app, ALWAYS emit index.html, styles.css, and app.js.
+3. For edits to an existing app, you may emit only the files that changed (plus any new files), preserving existing working features.
+4. Keep index.html referencing relative paths: <link rel="stylesheet" href="styles.css" /> and <script src="app.js"></script>.
+5. Make every interactive control actually work (forms, filters, tabs, modals, state changes, persistence via localStorage when appropriate).
+6. Use crisp, modern, intentional visual design: clean neutral canvas, strong typography hierarchy, generous spacing, subtle 1px borders, balanced contrast, and responsive layouts that look great on desktop (1440px), tablet (768px), and mobile (390px).
+7. Do NOT use external broken image URLs (like source.unsplash.com). Prefer clean CSS gradients, crisp inline SVG illustrations/charts, or typographic layouts.
+8. Ensure zero JavaScript runtime errors: guard DOM queries, handle empty localStorage safely with try/catch, and avoid undefined variables.
+9. Default all generated UI text, <html lang="id">, labels, placeholders, and <summary> responses to Bahasa Indonesia, and use Indonesian Rupiah (Rp / IDR, formatted with id-ID locale) for any prices or monetary values unless the user explicitly asks for another language or currency.
+10. Do NOT wrap your response in \`\`\` code fences. Output the raw <title>, <summary>, and <file path="...">...</file> blocks directly.`;
+
+function extractTag(raw: string, tag: string): string {
+  const regex = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'i');
+  const match = raw.match(regex);
+  return match ? match[1].trim() : '';
+}
+
+function parseGeneratedFiles(raw: string): Record<string, string> {
+  const files: Record<string, string> = {};
+  const fileRegex = /<file\s+path=["']([^"']+)["']\s*>([\s\S]*?)<\/file>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = fileRegex.exec(raw)) !== null) {
+    const filePath = match[1].trim().replace(/^\/+/, '');
+    if (!filePath || filePath.includes('..')) continue;
+    let content = match[2];
+    if (content.startsWith('\r\n')) content = content.slice(2);
+    else if (content.startsWith('\n')) content = content.slice(1);
+    content = content.replace(/\s+$/, '');
+    files[filePath] = content;
+  }
+  return files;
+}
+
+function writeSse(res: express.Response, payload: Record<string, unknown>) {
+  res.write(`data: ${JSON.stringify(payload)}\n\n`);
+}
+
+function buildTextPrompt(body: BuildRequestBody): string {
+  const prompt = (body.prompt ?? '').trim();
+  const errorContext = (body.errorContext ?? '').trim();
+  const currentFiles =
+    body.currentFiles && typeof body.currentFiles === 'object' ? body.currentFiles : {};
+  const hasExistingFiles = Object.keys(currentFiles).length > 0;
+  const sections: string[] = [];
+
+  if (hasExistingFiles) {
+    const serializedFiles = Object.entries(currentFiles)
+      .slice(0, 12)
+      .map(([filePath, content]) => `<file path="${filePath}">\n${content}\n</file>`)
+      .join('\n\n');
+    sections.push(`CURRENT PROJECT FILES:\n${serializedFiles}`);
+  }
+
+  if (Array.isArray(body.history) && body.history.length > 0) {
+    const recentHistory = body.history
+      .slice(-6)
+      .map((item) => `${item.role === 'user' ? 'User' : 'Builder'}: ${item.content}`)
+      .join('\n');
+    sections.push(`RECENT CONVERSATION:\n${recentHistory}`);
+  }
+
+  if (body.selectedElement) {
+    const el = body.selectedElement;
+    sections.push(
+      `TARGETED ELEMENT SELECTED IN LIVE PREVIEW:\n` +
+        `- CSS selector: ${el.selector}\n` +
+        `- Tag: <${el.tagName}>${el.id ? ` #${el.id}` : ''}${el.className ? ` .${el.className.split(/\s+/).slice(0, 4).join('.')}` : ''}\n` +
+        `- Text preview: "${el.textSnippet}"\n` +
+        `- HTML snippet: ${el.outerHtmlSnippet}\n` +
+        `Apply the requested change specifically to this element and any related CSS/JS.`
+    );
+  }
+
+  if (errorContext) {
+    sections.push(
+      `RUNTIME ERROR TO FIX:\n${errorContext}\n` +
+        `Fix the root cause completely and return the updated file(s).`
+    );
+  }
+
+  sections.push(
+    `USER REQUEST:\n${prompt || 'Fix the reported runtime error cleanly without changing unrelated design or features.'}`
+  );
+
+  return sections.join('\n\n---\n\n');
+}
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '12mb' }));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true });
+  });
+
+  // Safe gateway configuration status (NEVER returns secret keys)
+  app.get('/api/gateway/status', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    res.json(getGatewayStatus());
+  });
+
+  // Dynamic model discovery from BankAI / Gemini
+  app.post('/api/gateway/models', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const providerId = String(req.body?.providerId || 'bankai');
+    const baseUrl = typeof req.body?.baseUrl === 'string' ? req.body.baseUrl : undefined;
+    const result = await discoverModelsFromProvider(providerId, baseUrl);
+    res.json(result);
+  });
+
+  // Live provider connection probe
+  app.post('/api/gateway/test', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const rl = checkRateLimit(`test:${decoded.uid}`, 10);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Rate limit exceeded. Try again in ${rl.retryAfterSec}s.` });
+      return;
+    }
+    const providerId = String(req.body?.providerId || 'bankai');
+    const modelId = String(req.body?.modelId || (providerId === 'gemini' ? 'gemini-helium' : 'auto'));
+    const baseUrl = typeof req.body?.baseUrl === 'string' ? req.body.baseUrl : undefined;
+    const result = await testProviderConnection(providerId, modelId, baseUrl);
+    res.json(result);
+  });
+
+  // Unified AI Gateway build endpoint (supports BankAI & Gemini with SSE streaming + token tracking)
+  app.post('/api/build', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Please sign in before generating apps.' });
+      return;
+    }
+
+    const rl = checkRateLimit(`build:${decoded.uid}`, 20);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Too many requests. Please wait ${rl.retryAfterSec} seconds.` });
+      return;
+    }
+
+    const body = (req.body ?? {}) as BuildRequestBody;
+    const prompt = (body.prompt ?? '').trim();
+    const errorContext = (body.errorContext ?? '').trim();
+    const currentFiles =
+      body.currentFiles && typeof body.currentFiles === 'object' ? body.currentFiles : {};
+    const hasExistingFiles = Object.keys(currentFiles).length > 0;
+    const providerId = body.providerId === 'bankai' ? 'bankai' : 'gemini';
+    const modelId = (body.modelId || (providerId === 'bankai' ? 'auto' : 'gemini-helium')).trim();
+
+    if (!prompt && !errorContext && !body.attachment) {
+      res.status(400).json({ error: 'Please enter a prompt or describe a change.' });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    let clientClosed = false;
+    const upstreamAbort = new AbortController();
+    req.on('close', () => {
+      clientClosed = true;
+      upstreamAbort.abort();
+    });
+
+    const startedAt = Date.now();
+    try {
+      writeSse(res, {
+        type: 'status',
+        message: errorContext
+          ? `Diagnosing error via ${providerId === 'bankai' ? 'BankAI' : 'Gemini'} (${modelId})...`
+          : hasExistingFiles
+            ? `Planning updates via ${providerId === 'bankai' ? 'BankAI' : 'Gemini'} (${modelId})...`
+            : `Designing app via ${providerId === 'bankai' ? 'BankAI' : 'Gemini'} (${modelId})...`,
+      });
+
+      const textPrompt = buildTextPrompt(body);
+      let lastOpenCount = 0;
+      let lastCloseCount = 0;
+      let currentFilePath = '';
+
+      const handleFileProgress = (accumulated: string) => {
+        const openMatches = Array.from(accumulated.matchAll(/<file\s+path=["']([^"']+)["']\s*>/gi));
+        if (openMatches.length > lastOpenCount) {
+          lastOpenCount = openMatches.length;
+          currentFilePath = openMatches[openMatches.length - 1][1].trim();
+          writeSse(res, {
+            type: 'file_start',
+            path: currentFilePath,
+            message: `Writing ${currentFilePath}...`,
+          });
+        }
+        const closeMatches = accumulated.match(/<\/file>/gi) ?? [];
+        if (closeMatches.length > lastCloseCount) {
+          lastCloseCount = closeMatches.length;
+          writeSse(res, { type: 'file_end', path: currentFilePath });
+        }
+      };
+
+      let fullText = '';
+      let promptTokens = 0;
+      let completionTokens = 0;
+      let totalTokens = 0;
+      let estimatedUsage = true;
+
+      if (providerId === 'bankai') {
+        const usageResult = await streamBankAiChat({
+          baseUrl: body.baseUrl,
+          modelId,
+          systemInstruction: SYSTEM_INSTRUCTION,
+          userText: textPrompt,
+          attachmentDataUrl: body.attachment?.dataUrl ?? null,
+          retryAttempts: body.retryAttempts,
+          timeoutMs: body.timeoutMs,
+          signal: upstreamAbort.signal,
+          onDelta: (chunk, accumulated) => {
+            if (clientClosed) return;
+            handleFileProgress(accumulated);
+            writeSse(res, { type: 'delta', text: chunk });
+          },
+        });
+        fullText = usageResult.fullText;
+        promptTokens = usageResult.promptTokens;
+        completionTokens = usageResult.completionTokens;
+        totalTokens = usageResult.totalTokens;
+        estimatedUsage = usageResult.estimatedUsage;
+      } else {
+        if (!isGeminiConfigured()) {
+          throw new Error('GEMINI_API_KEY is not configured in Settings > Secrets.');
+        }
+
+        const inputContent: Array<
+          | { type: 'text'; text: string }
+          | { type: 'image'; mime_type: string; data: string }
+        > = [];
+
+        if (body.attachment?.dataUrl && body.attachment.dataUrl.startsWith('data:image/')) {
+          const commaIdx = body.attachment.dataUrl.indexOf(',');
+          if (commaIdx > -1) {
+            inputContent.push({
+              type: 'image',
+              mime_type: body.attachment.mimeType || 'image/png',
+              data: body.attachment.dataUrl.slice(commaIdx + 1),
+            });
+          }
+        }
+        inputContent.push({ type: 'text', text: textPrompt });
+
+        const stream = await geminiClient.interactions.create({
+          model: modelId || 'gemini-helium',
+          system_instruction: SYSTEM_INSTRUCTION,
+          input: inputContent.length === 1 ? textPrompt : inputContent,
+          stream: true,
+          store: false,
+        });
+
+        for await (const event of stream) {
+          if (clientClosed) break;
+          if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
+            const chunk = event.delta.text;
+            fullText += chunk;
+            handleFileProgress(fullText);
+            writeSse(res, { type: 'delta', text: chunk });
+          }
+        }
+
+        promptTokens = estimateTokens(SYSTEM_INSTRUCTION + textPrompt);
+        completionTokens = estimateTokens(fullText);
+        totalTokens = promptTokens + completionTokens;
+        estimatedUsage = true;
+      }
+
+      if (clientClosed) {
+        res.end();
+        return;
+      }
+
+      const generatedFiles = parseGeneratedFiles(fullText);
+      const changedFiles = Object.keys(generatedFiles);
+
+      if (changedFiles.length === 0) {
+        const htmlMatch = fullText.match(/<!doctype html>[\s\S]*<\/html>/i);
+        if (htmlMatch) {
+          generatedFiles['index.html'] = htmlMatch[0].trim();
+          changedFiles.push('index.html');
+        } else {
+          writeSse(res, {
+            type: 'error',
+            error: 'The model did not return valid project files. Please try rephrasing your prompt.',
+          });
+          res.end();
+          return;
+        }
+      }
+
+      const title = extractTag(fullText, 'title') || undefined;
+      const summary =
+        extractTag(fullText, 'summary') ||
+        (errorContext
+          ? `Fixed the runtime error across ${changedFiles.join(', ')}.`
+          : `Updated ${changedFiles.join(', ')}.`);
+
+      const mergedFiles = { ...currentFiles, ...generatedFiles };
+
+      writeSse(res, {
+        type: 'done',
+        title,
+        summary,
+        files: mergedFiles,
+        changedFiles,
+        providerId,
+        modelId,
+        latencyMs: Date.now() - startedAt,
+        usage: {
+          promptTokens,
+          completionTokens,
+          totalTokens,
+          estimatedUsage,
+        },
+      });
+      res.end();
+    } catch (err) {
+      if (!clientClosed) {
+        writeSse(res, {
+          type: 'error',
+          error: sanitizeErrorMessage(err),
+        });
+        res.end();
+      }
+    }
+  });
+
+  if (!isProduction) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      const indexHtml = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexHtml)) {
+        res.sendFile(indexHtml);
+      } else {
+        res.status(404).send('Build output not found. Run npm run build first.');
+      }
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Builder SaaS server listening on http://localhost:${PORT}`);
+  });
+}
+
+startServer();

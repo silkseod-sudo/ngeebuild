@@ -1,0 +1,315 @@
+{
+  "entities": {
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Authorized platform administrator record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "enum": ["super_admin", "admin"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public-safe user account metadata and RBAC state.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "photoUrl": { "type": "string", "maxLength": 500 },
+        "role": { "type": "string", "enum": ["super_admin", "admin", "premium", "pro", "free"] },
+        "status": { "type": "string", "enum": ["active", "inactive", "suspended"] },
+        "planId": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "status", "planId", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII for a user account.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "RoleDefinition": {
+      "title": "RoleDefinition",
+      "description": "RBAC role metadata and bounded permission list.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "maxLength": 64 },
+        "description": { "type": "string", "maxLength": 300 },
+        "permissions": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "description", "permissions", "updatedAt"]
+    },
+    "SubscriptionPlan": {
+      "title": "SubscriptionPlan",
+      "description": "Configurable SaaS subscription plan.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "maxLength": 64 },
+        "description": { "type": "string", "maxLength": 300 },
+        "priceMonthlyUsd": { "type": "number" },
+        "monthlyCredits": { "type": "number" },
+        "maxProjects": { "type": "number" },
+        "minRole": { "type": "string", "enum": ["free", "pro", "premium"] },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "priceMonthlyUsd", "monthlyCredits", "maxProjects", "minRole", "active", "updatedAt"]
+    },
+    "AiProvider": {
+      "title": "AiProvider",
+      "description": "Upstream AI provider gateway configuration metadata.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "maxLength": 80 },
+        "baseUrl": { "type": "string", "maxLength": 240 },
+        "enabled": { "type": "boolean" },
+        "isPrimary": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "baseUrl", "enabled", "isPrimary", "updatedAt"]
+    },
+    "AiModel": {
+      "title": "AiModel",
+      "description": "Dynamic AI model registry entry controlled by Super Admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "modelId": { "type": "string", "maxLength": 128 },
+        "providerId": { "type": "string", "maxLength": 64 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 300 },
+        "enabled": { "type": "boolean" },
+        "isDefault": { "type": "boolean" },
+        "creditCostPerRequest": { "type": "number" },
+        "creditPer1kTokens": { "type": "number" },
+        "minTier": { "type": "string", "enum": ["free", "pro", "premium"] },
+        "maxTokens": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "modelId", "providerId", "displayName", "enabled", "isDefault", "creditCostPerRequest", "creditPer1kTokens", "minTier", "maxTokens", "updatedAt"]
+    },
+    "ApiConfiguration": {
+      "title": "ApiConfiguration",
+      "description": "Non-secret AI gateway runtime settings and last connection test telemetry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "providerId": { "type": "string", "maxLength": 64 },
+        "baseUrl": { "type": "string", "maxLength": 240 },
+        "defaultModelId": { "type": "string", "maxLength": 128 },
+        "streamingEnabled": { "type": "boolean" },
+        "retryAttempts": { "type": "number" },
+        "timeoutMs": { "type": "number" },
+        "lastTestStatus": { "type": "string", "enum": ["untested", "ok", "error"] },
+        "lastTestMessage": { "type": "string", "maxLength": 300 },
+        "lastTestLatencyMs": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "providerId", "baseUrl", "defaultModelId", "streamingEnabled", "retryAttempts", "timeoutMs", "lastTestStatus", "updatedAt"]
+    },
+    "CreditBalance": {
+      "title": "CreditBalance",
+      "description": "Per-user credit ledger balance.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "balance": { "type": "number" },
+        "totalGranted": { "type": "number" },
+        "totalSpent": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "balance", "totalGranted", "totalSpent", "updatedAt"]
+    },
+    "CreditTransaction": {
+      "title": "CreditTransaction",
+      "description": "Immutable credit transaction audit record.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["grant", "deduct", "usage", "refund", "plan_bonus"] },
+        "amount": { "type": "number" },
+        "balanceAfter": { "type": "number" },
+        "requestId": { "type": "string", "maxLength": 128 },
+        "modelId": { "type": "string", "maxLength": 128 },
+        "note": { "type": "string", "maxLength": 300 },
+        "actorId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "type", "amount", "balanceAfter", "note", "actorId", "createdAt"]
+    },
+    "Project": {
+      "title": "Project",
+      "description": "User AI website or web application project.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["active", "archived"] },
+        "fileCount": { "type": "number" },
+        "versionCount": { "type": "number" },
+        "activeVersionId": { "type": "string", "maxLength": 128 },
+        "lastModelId": { "type": "string", "maxLength": 128 },
+        "publishedSlug": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "description", "status", "fileCount", "versionCount", "createdAt", "updatedAt"]
+    },
+    "ProjectFile": {
+      "title": "ProjectFile",
+      "description": "Source file belonging to a project.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "path": { "type": "string", "maxLength": 180 },
+        "content": { "type": "string", "maxLength": 200000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "path", "content", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "AI builder chat thread linked to a project.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 160 },
+        "modelId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "projectId", "title", "modelId", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Individual prompt or response inside a conversation.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "content": { "type": "string", "maxLength": 8000 },
+        "modelId": { "type": "string", "maxLength": 128 },
+        "creditsUsed": { "type": "number" },
+        "totalTokens": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "role", "content", "createdAt"]
+    },
+    "AiUsageLog": {
+      "title": "AiUsageLog",
+      "description": "Usage telemetry record for each AI gateway request.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "providerId": { "type": "string", "maxLength": 64 },
+        "modelId": { "type": "string", "maxLength": 128 },
+        "promptTokens": { "type": "number" },
+        "completionTokens": { "type": "number" },
+        "totalTokens": { "type": "number" },
+        "creditsCharged": { "type": "number" },
+        "latencyMs": { "type": "number" },
+        "status": { "type": "string", "enum": ["success", "error"] },
+        "errorMessage": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "providerId", "modelId", "promptTokens", "completionTokens", "totalTokens", "creditsCharged", "latencyMs", "status", "createdAt"]
+    },
+    "Subscription": {
+      "title": "Subscription",
+      "description": "User subscription plan assignment.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "planId": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["active", "canceled", "past_due"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "planId", "status", "updatedAt"]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Immutable admin and platform audit event.",
+      "type": "object",
+      "properties": {
+        "actorId": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 200 },
+        "action": { "type": "string", "maxLength": 100 },
+        "targetType": { "type": "string", "maxLength": 64 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "details": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorId", "action", "targetType", "targetId", "details", "createdAt"]
+    },
+    "SystemSettings": {
+      "title": "SystemSettings",
+      "description": "Global SaaS runtime settings.",
+      "type": "object",
+      "properties": {
+        "platformName": { "type": "string", "maxLength": 80 },
+        "allowRegistration": { "type": "boolean" },
+        "maintenanceMode": { "type": "boolean" },
+        "defaultPlanId": { "type": "string", "maxLength": 64 },
+        "welcomeCredits": { "type": "number" },
+        "rateLimitPerMinute": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["platformName", "allowRegistration", "maintenanceMode", "defaultPlanId", "welcomeCredits", "rateLimitPerMinute", "updatedAt"]
+    },
+    "PublishedSite": {
+      "title": "PublishedSite",
+      "description": "Publicly accessible standalone HTML build published from a Builder project.",
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string", "maxLength": 64 },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 120 },
+        "html": { "type": "string", "maxLength": 400000 },
+        "versionNumber": { "type": "number" },
+        "publishedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slug", "projectId", "ownerId", "title", "html", "versionNumber", "publishedAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{userId}": { "schema": { "$ref": "#/entities/AdminRecord" }, "description": "Admin role memberships." },
+    "/users/{userId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "User profiles." },
+    "/users/{userId}/private/{docId}": { "schema": { "$ref": "#/entities/UserPrivateInfo" }, "description": "Isolated PII." },
+    "/roles/{roleId}": { "schema": { "$ref": "#/entities/RoleDefinition" }, "description": "RBAC roles and permissions." },
+    "/plans/{planId}": { "schema": { "$ref": "#/entities/SubscriptionPlan" }, "description": "Subscription plans." },
+    "/ai_providers/{providerId}": { "schema": { "$ref": "#/entities/AiProvider" }, "description": "AI providers." },
+    "/ai_models/{modelId}": { "schema": { "$ref": "#/entities/AiModel" }, "description": "Dynamic AI models." },
+    "/api_configurations/{configId}": { "schema": { "$ref": "#/entities/ApiConfiguration" }, "description": "Safe gateway metadata." },
+    "/credit_balances/{userId}": { "schema": { "$ref": "#/entities/CreditBalance" }, "description": "Atomic user credit balances." },
+    "/credit_transactions/{txId}": { "schema": { "$ref": "#/entities/CreditTransaction" }, "description": "Credit audit ledger." },
+    "/projects/{projectId}": { "schema": { "$ref": "#/entities/Project" }, "description": "User projects." },
+    "/projects/{projectId}/files/{fileId}": { "schema": { "$ref": "#/entities/ProjectFile" }, "description": "Project source files." },
+    "/published_sites/{slug}": { "schema": { "$ref": "#/entities/PublishedSite" }, "description": "Published live sites readable by slug." },
+    "/conversations/{conversationId}": { "schema": { "$ref": "#/entities/Conversation" }, "description": "AI builder chat threads." },
+    "/conversations/{conversationId}/messages/{messageId}": { "schema": { "$ref": "#/entities/ChatMessage" }, "description": "Conversation messages." },
+    "/ai_usage_logs/{logId}": { "schema": { "$ref": "#/entities/AiUsageLog" }, "description": "AI usage and token logs." },
+    "/subscriptions/{userId}": { "schema": { "$ref": "#/entities/Subscription" }, "description": "User subscriptions." },
+    "/activity_logs/{logId}": { "schema": { "$ref": "#/entities/ActivityLog" }, "description": "Audit logs." },
+    "/system_settings/{settingId}": { "schema": { "$ref": "#/entities/SystemSettings" }, "description": "Global system settings." }
+  }
+}

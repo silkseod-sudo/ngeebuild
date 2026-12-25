@@ -1,0 +1,495 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidSlug(slug) {
+      return slug is string && slug.size() >= 3 && slug.size() <= 64 && slug.matches('^[a-z0-9][a-z0-9-]*[a-z0-9]$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrapSuperAdmin() {
+      return isVerified() && request.auth.token.email == 'ezzaheni@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapSuperAdmin() || (
+        isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isSuperAdmin() {
+      return isBootstrapSuperAdmin() || (
+        isVerified() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'super_admin'
+      );
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalBoundedString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isNonNegativeNumber(val) {
+      return (val is int || val is float) && val >= 0;
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'role', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.role in ['super_admin', 'admin'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'status', 'planId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'photoUrl', 'role', 'status', 'planId', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        isBoundedString(data.displayName, 1, 100) &&
+        isOptionalBoundedString(data, 'photoUrl', 500) &&
+        data.role in ['super_admin', 'admin', 'premium', 'pro', 'free'] &&
+        data.status in ['active', 'inactive', 'suspended'] &&
+        isBoundedString(data.planId, 1, 64) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'phone', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        isBoundedString(data.email, 3, 200) &&
+        isOptionalBoundedString(data, 'phone', 40) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRoleDefinition(data) {
+      return data.keys().hasAll(['id', 'name', 'description', 'permissions', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'description', 'permissions', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isBoundedString(data.name, 1, 64) &&
+        isBoundedString(data.description, 0, 300) &&
+        data.permissions is list &&
+        data.permissions.size() <= 30 &&
+        (data.permissions.size() == 0 || data.permissions[0] is string) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPlan(data) {
+      return data.keys().hasAll(['id', 'name', 'priceMonthlyUsd', 'monthlyCredits', 'maxProjects', 'minRole', 'active', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'description', 'priceMonthlyUsd', 'monthlyCredits', 'maxProjects', 'minRole', 'active', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isBoundedString(data.name, 1, 64) &&
+        isOptionalBoundedString(data, 'description', 300) &&
+        isNonNegativeNumber(data.priceMonthlyUsd) &&
+        isNonNegativeNumber(data.monthlyCredits) &&
+        isNonNegativeNumber(data.maxProjects) &&
+        data.minRole in ['free', 'pro', 'premium'] &&
+        data.active is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAiProvider(data) {
+      return data.keys().hasAll(['id', 'name', 'baseUrl', 'enabled', 'isPrimary', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'baseUrl', 'enabled', 'isPrimary', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isBoundedString(data.name, 1, 80) &&
+        isBoundedString(data.baseUrl, 8, 240) &&
+        data.enabled is bool &&
+        data.isPrimary is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAiModel(data) {
+      return data.keys().hasAll(['id', 'modelId', 'providerId', 'displayName', 'enabled', 'isDefault', 'creditCostPerRequest', 'creditPer1kTokens', 'minTier', 'maxTokens', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'modelId', 'providerId', 'displayName', 'description', 'enabled', 'isDefault', 'creditCostPerRequest', 'creditPer1kTokens', 'minTier', 'maxTokens', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isBoundedString(data.modelId, 1, 128) &&
+        isValidId(data.providerId) &&
+        isBoundedString(data.displayName, 1, 100) &&
+        isOptionalBoundedString(data, 'description', 300) &&
+        data.enabled is bool &&
+        data.isDefault is bool &&
+        isNonNegativeNumber(data.creditCostPerRequest) &&
+        isNonNegativeNumber(data.creditPer1kTokens) &&
+        data.minTier in ['free', 'pro', 'premium'] &&
+        isNonNegativeNumber(data.maxTokens) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidApiConfiguration(data) {
+      return data.keys().hasAll(['id', 'providerId', 'baseUrl', 'defaultModelId', 'streamingEnabled', 'retryAttempts', 'timeoutMs', 'lastTestStatus', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'providerId', 'baseUrl', 'defaultModelId', 'streamingEnabled', 'retryAttempts', 'timeoutMs', 'lastTestStatus', 'lastTestMessage', 'lastTestLatencyMs', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.providerId) &&
+        isBoundedString(data.baseUrl, 8, 240) &&
+        isBoundedString(data.defaultModelId, 1, 128) &&
+        data.streamingEnabled is bool &&
+        isNonNegativeNumber(data.retryAttempts) &&
+        data.retryAttempts <= 5 &&
+        isNonNegativeNumber(data.timeoutMs) &&
+        data.timeoutMs <= 120000 &&
+        data.lastTestStatus in ['untested', 'ok', 'error'] &&
+        isOptionalBoundedString(data, 'lastTestMessage', 300) &&
+        (!('lastTestLatencyMs' in data) || isNonNegativeNumber(data.lastTestLatencyMs)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCreditBalance(data) {
+      return data.keys().hasAll(['userId', 'balance', 'totalGranted', 'totalSpent', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'balance', 'totalGranted', 'totalSpent', 'updatedAt']) &&
+        isValidId(data.userId) &&
+        isNonNegativeNumber(data.balance) &&
+        isNonNegativeNumber(data.totalGranted) &&
+        isNonNegativeNumber(data.totalSpent) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCreditTransaction(data) {
+      return data.keys().hasAll(['userId', 'type', 'amount', 'balanceAfter', 'note', 'actorId', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'type', 'amount', 'balanceAfter', 'requestId', 'modelId', 'note', 'actorId', 'createdAt']) &&
+        isValidId(data.userId) &&
+        data.type in ['grant', 'deduct', 'usage', 'refund', 'plan_bonus'] &&
+        (data.amount is int || data.amount is float) &&
+        isNonNegativeNumber(data.balanceAfter) &&
+        isOptionalBoundedString(data, 'requestId', 128) &&
+        isOptionalBoundedString(data, 'modelId', 128) &&
+        isBoundedString(data.note, 0, 300) &&
+        isValidId(data.actorId) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidProject(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'description', 'status', 'fileCount', 'versionCount', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'name', 'description', 'status', 'fileCount', 'versionCount', 'activeVersionId', 'lastModelId', 'publishedSlug', 'createdAt', 'updatedAt']) &&
+        isValidId(data.ownerId) &&
+        isBoundedString(data.name, 1, 120) &&
+        isBoundedString(data.description, 0, 500) &&
+        data.status in ['active', 'archived'] &&
+        isNonNegativeNumber(data.fileCount) &&
+        isNonNegativeNumber(data.versionCount) &&
+        isOptionalBoundedString(data, 'activeVersionId', 128) &&
+        isOptionalBoundedString(data, 'lastModelId', 128) &&
+        isOptionalBoundedString(data, 'publishedSlug', 64) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPublishedSite(data) {
+      return data.keys().hasAll(['slug', 'projectId', 'ownerId', 'title', 'html', 'versionNumber', 'publishedAt', 'updatedAt']) &&
+        data.keys().hasOnly(['slug', 'projectId', 'ownerId', 'title', 'html', 'versionNumber', 'publishedAt', 'updatedAt']) &&
+        isValidSlug(data.slug) &&
+        isValidId(data.projectId) &&
+        isValidId(data.ownerId) &&
+        isBoundedString(data.title, 1, 120) &&
+        isBoundedString(data.html, 1, 400000) &&
+        isNonNegativeNumber(data.versionNumber) &&
+        data.publishedAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProjectFile(data) {
+      return data.keys().hasAll(['ownerId', 'path', 'content', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'path', 'content', 'updatedAt']) &&
+        isValidId(data.ownerId) &&
+        isBoundedString(data.path, 1, 180) &&
+        isBoundedString(data.content, 0, 200000) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidConversation(data) {
+      return data.keys().hasAll(['ownerId', 'projectId', 'title', 'modelId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'projectId', 'title', 'modelId', 'createdAt', 'updatedAt']) &&
+        isValidId(data.ownerId) &&
+        isValidId(data.projectId) &&
+        isBoundedString(data.title, 1, 160) &&
+        isBoundedString(data.modelId, 1, 128) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data) {
+      return data.keys().hasAll(['ownerId', 'role', 'content', 'createdAt']) &&
+        data.keys().hasOnly(['ownerId', 'role', 'content', 'modelId', 'creditsUsed', 'totalTokens', 'createdAt']) &&
+        isValidId(data.ownerId) &&
+        data.role in ['user', 'assistant'] &&
+        isBoundedString(data.content, 1, 8000) &&
+        isOptionalBoundedString(data, 'modelId', 128) &&
+        (!('creditsUsed' in data) || isNonNegativeNumber(data.creditsUsed)) &&
+        (!('totalTokens' in data) || isNonNegativeNumber(data.totalTokens)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAiUsageLog(data) {
+      return data.keys().hasAll(['userId', 'providerId', 'modelId', 'promptTokens', 'completionTokens', 'totalTokens', 'creditsCharged', 'latencyMs', 'status', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'projectId', 'providerId', 'modelId', 'promptTokens', 'completionTokens', 'totalTokens', 'creditsCharged', 'latencyMs', 'status', 'errorMessage', 'createdAt']) &&
+        isValidId(data.userId) &&
+        isOptionalBoundedString(data, 'projectId', 128) &&
+        isValidId(data.providerId) &&
+        isBoundedString(data.modelId, 1, 128) &&
+        isNonNegativeNumber(data.promptTokens) &&
+        isNonNegativeNumber(data.completionTokens) &&
+        isNonNegativeNumber(data.totalTokens) &&
+        isNonNegativeNumber(data.creditsCharged) &&
+        isNonNegativeNumber(data.latencyMs) &&
+        data.status in ['success', 'error'] &&
+        isOptionalBoundedString(data, 'errorMessage', 300) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSubscription(data) {
+      return data.keys().hasAll(['userId', 'planId', 'status', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'planId', 'status', 'updatedAt']) &&
+        isValidId(data.userId) &&
+        isBoundedString(data.planId, 1, 64) &&
+        data.status in ['active', 'canceled', 'past_due'] &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidActivityLog(data) {
+      return data.keys().hasAll(['actorId', 'action', 'targetType', 'targetId', 'details', 'createdAt']) &&
+        data.keys().hasOnly(['actorId', 'actorEmail', 'action', 'targetType', 'targetId', 'details', 'createdAt']) &&
+        isValidId(data.actorId) &&
+        isOptionalBoundedString(data, 'actorEmail', 200) &&
+        isBoundedString(data.action, 1, 100) &&
+        isBoundedString(data.targetType, 1, 64) &&
+        isBoundedString(data.targetId, 1, 128) &&
+        isBoundedString(data.details, 0, 400) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSystemSettings(data) {
+      return data.keys().hasAll(['platformName', 'allowRegistration', 'maintenanceMode', 'defaultPlanId', 'welcomeCredits', 'rateLimitPerMinute', 'updatedAt']) &&
+        data.keys().hasOnly(['platformName', 'allowRegistration', 'maintenanceMode', 'defaultPlanId', 'welcomeCredits', 'rateLimitPerMinute', 'updatedAt']) &&
+        isBoundedString(data.platformName, 1, 80) &&
+        data.allowRegistration is bool &&
+        data.maintenanceMode is bool &&
+        isBoundedString(data.defaultPlanId, 1, 64) &&
+        isNonNegativeNumber(data.welcomeCredits) &&
+        isNonNegativeNumber(data.rateLimitPerMinute) &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // Admins registry
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isValidId(userId) && isSuperAdmin() && isValidAdminRecord(incoming());
+      allow delete: if isValidId(userId) && isSuperAdmin();
+    }
+
+    // Users (public-safe profile without PII)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isVerified() && isValidUserProfile(incoming()) && (
+        (isOwner(userId) && incoming().uid == request.auth.uid && incoming().role == 'free' && incoming().status == 'active' && incoming().createdAt == request.time && incoming().updatedAt == request.time) ||
+        (isBootstrapSuperAdmin() && isOwner(userId) && incoming().uid == request.auth.uid && incoming().role == 'super_admin' && incoming().createdAt == request.time && incoming().updatedAt == request.time) ||
+        (isAdmin() && incoming().createdAt == request.time && incoming().updatedAt == request.time)
+      );
+      allow update: if isValidId(userId) && isVerified() && isValidUserProfile(incoming()) && (
+        (isAdmin() && incoming().uid == existing().uid && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time) ||
+        (isOwner(userId) && incoming().uid == existing().uid && incoming().role == existing().role && incoming().status == existing().status && incoming().planId == existing().planId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'updatedAt']))
+      );
+      allow delete: if isValidId(userId) && isSuperAdmin();
+
+      // Split PII subcollection
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create, update: if isValidId(userId) && isValidId(docId) && isVerified() && isValidUserPrivateInfo(incoming()) && (isOwner(userId) || isAdmin()) && incoming().uid == userId && incoming().updatedAt == request.time;
+        allow delete: if isValidId(userId) && isValidId(docId) && isSuperAdmin();
+      }
+    }
+
+    // RBAC Roles
+    match /roles/{roleId} {
+      allow get: if isValidId(roleId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create, update: if isValidId(roleId) && isSuperAdmin() && isValidRoleDefinition(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(roleId) && isSuperAdmin();
+    }
+
+    // Subscription Plans
+    match /plans/{planId} {
+      allow get: if isValidId(planId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create, update: if isValidId(planId) && isSuperAdmin() && isValidPlan(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(planId) && isSuperAdmin();
+    }
+
+    // AI Providers
+    match /ai_providers/{providerId} {
+      allow get: if isValidId(providerId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create, update: if isValidId(providerId) && isSuperAdmin() && isValidAiProvider(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(providerId) && isSuperAdmin();
+    }
+
+    // AI Models
+    match /ai_models/{modelId} {
+      allow get: if isValidId(modelId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create, update: if isValidId(modelId) && isSuperAdmin() && isValidAiModel(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(modelId) && isSuperAdmin();
+    }
+
+    // Non-secret API configurations (Admin only)
+    match /api_configurations/{configId} {
+      allow get: if isValidId(configId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isValidId(configId) && isSuperAdmin() && isValidApiConfiguration(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(configId) && isSuperAdmin();
+    }
+
+    // Credit Balances (atomic deduction guard — users can NEVER increase balance!)
+    match /credit_balances/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isVerified() && isValidCreditBalance(incoming()) && (
+        isAdmin() ||
+        (isOwner(userId) && incoming().userId == request.auth.uid && incoming().balance <= 100 && incoming().totalGranted == incoming().balance && incoming().totalSpent == 0 && incoming().updatedAt == request.time)
+      );
+      allow update: if isValidId(userId) && isVerified() && isValidCreditBalance(incoming()) && (
+        (isAdmin() && incoming().userId == existing().userId && incoming().updatedAt == request.time) ||
+        (isOwner(userId) && incoming().userId == existing().userId && incoming().totalGranted == existing().totalGranted && incoming().balance <= existing().balance && incoming().totalSpent >= existing().totalSpent && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'totalSpent', 'updatedAt']))
+      );
+      allow delete: if isValidId(userId) && isSuperAdmin();
+    }
+
+    // Immutable Credit Transactions
+    match /credit_transactions/{txId} {
+      allow get: if isValidId(txId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isValidId(txId) && isVerified() && isValidCreditTransaction(incoming()) && incoming().createdAt == request.time && (
+        isAdmin() ||
+        (incoming().userId == request.auth.uid && incoming().actorId == request.auth.uid && incoming().type == 'usage' && incoming().amount <= 0)
+      );
+      allow update, delete: if false;
+    }
+
+    // Projects
+    match /projects/{projectId} {
+      allow get: if isValidId(projectId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow create: if isValidId(projectId) && isVerified() && isValidProject(incoming()) && incoming().ownerId == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(projectId) && isVerified() && isValidProject(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (
+        isAdmin() ||
+        (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'status', 'fileCount', 'versionCount', 'activeVersionId', 'lastModelId', 'publishedSlug', 'updatedAt']))
+      );
+      allow delete: if isValidId(projectId) && isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+
+      match /files/{fileId} {
+        allow get: if isValidId(projectId) && isValidId(fileId) && isSignedIn() && (get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid || isAdmin());
+        allow list: if isSignedIn() && (get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid || isAdmin());
+        allow create, update: if isValidId(projectId) && isValidId(fileId) && isVerified() && isValidProjectFile(incoming()) && incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid && incoming().ownerId == request.auth.uid)
+        );
+        allow delete: if isValidId(projectId) && isValidId(fileId) && isVerified() && (get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid || isAdmin());
+      }
+    }
+
+    // Published Live Sites (public single-doc read by slug, owner/admin write)
+    match /published_sites/{slug} {
+      allow get: if isValidSlug(slug);
+      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow create: if isValidSlug(slug) && isVerified() && isValidPublishedSite(incoming()) && incoming().slug == slug && incoming().ownerId == request.auth.uid && incoming().publishedAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidSlug(slug) && isVerified() && isValidPublishedSite(incoming()) && incoming().slug == existing().slug && incoming().ownerId == existing().ownerId && incoming().publishedAt == existing().publishedAt && incoming().updatedAt == request.time && (
+        isAdmin() ||
+        (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'html', 'projectId', 'versionNumber', 'updatedAt']))
+      );
+      allow delete: if isValidSlug(slug) && isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // Conversations
+    match /conversations/{conversationId} {
+      allow get: if isValidId(conversationId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow create: if isValidId(conversationId) && isVerified() && isValidConversation(incoming()) && incoming().ownerId == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time && exists(/databases/$(database)/documents/projects/$(incoming().projectId));
+      allow update: if isValidId(conversationId) && isVerified() && isValidConversation(incoming()) && incoming().ownerId == existing().ownerId && incoming().projectId == existing().projectId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (
+        isAdmin() ||
+        (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'modelId', 'updatedAt']))
+      );
+      allow delete: if isValidId(conversationId) && isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+
+      match /messages/{messageId} {
+        allow get: if isValidId(conversationId) && isValidId(messageId) && isSignedIn() && (get(/databases/$(database)/documents/conversations/$(conversationId)).data.ownerId == request.auth.uid || isAdmin());
+        allow list: if isSignedIn() && (get(/databases/$(database)/documents/conversations/$(conversationId)).data.ownerId == request.auth.uid || isAdmin());
+        allow create: if isValidId(conversationId) && isValidId(messageId) && isVerified() && isValidChatMessage(incoming()) && incoming().ownerId == request.auth.uid && incoming().createdAt == request.time && get(/databases/$(database)/documents/conversations/$(conversationId)).data.ownerId == request.auth.uid;
+        allow update, delete: if false;
+      }
+    }
+
+    // AI Usage Logs
+    match /ai_usage_logs/{logId} {
+      allow get: if isValidId(logId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isValidId(logId) && isVerified() && isValidAiUsageLog(incoming()) && incoming().userId == request.auth.uid && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Subscriptions
+    match /subscriptions/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isVerified() && isValidSubscription(incoming()) && incoming().updatedAt == request.time && (
+        isAdmin() ||
+        (isOwner(userId) && incoming().userId == request.auth.uid && incoming().planId == 'free' && incoming().status == 'active')
+      );
+      allow update: if isValidId(userId) && isAdmin() && isValidSubscription(incoming()) && incoming().userId == existing().userId && incoming().updatedAt == request.time;
+      allow delete: if isValidId(userId) && isSuperAdmin();
+    }
+
+    // Activity Logs (Audit)
+    match /activity_logs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(logId) && isAdmin() && isValidActivityLog(incoming()) && incoming().actorId == request.auth.uid && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // System Settings
+    match /system_settings/{settingId} {
+      allow get: if isValidId(settingId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create, update: if isValidId(settingId) && isSuperAdmin() && isValidSystemSettings(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(settingId) && isSuperAdmin();
+    }
+  }
+}

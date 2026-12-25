@@ -1,0 +1,1171 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
+import {
+  ArrowLeft,
+  ChevronDown,
+  Code2,
+  Crosshair,
+  Download,
+  Eye,
+  FileCode2,
+  Globe,
+  History,
+  LayoutDashboard,
+  Monitor,
+  Moon,
+  Shield,
+  Smartphone,
+  Sun,
+  Tablet,
+} from 'lucide-react';
+import { auth, googleProvider, testFirestoreConnection } from './firebase';
+import {
+  bootstrapPlatformDefaultsIfNeeded,
+  ensureUserAccount,
+  fetchAiCatalog,
+  fetchProjectFiles,
+  recordAiUsageAndDeductCredits,
+  safeIdToken,
+  syncProjectToFirestore,
+} from './services/saasStore';
+import type {
+  AiModel,
+  AppView,
+  BuilderProject,
+  ChatAttachment,
+  ChatMessage,
+  CreditBalance,
+  RuntimeLogEntry,
+  SelectedElement,
+  StreamBuildEvent,
+  SubscriptionPlan,
+  UserProfile,
+  ViewportMode,
+  WorkspaceTab,
+} from './types';
+import { calculateCreditCost, canUserAccessModel } from './types';
+import type { StarterTemplate } from './templates';
+import { HomeView } from './components/HomeView';
+import { ChatPanel } from './components/ChatPanel';
+import { PreviewPane } from './components/PreviewPane';
+import { CodeEditorPane } from './components/CodeEditorPane';
+import { VersionDrawer } from './components/VersionDrawer';
+import { PublishModal } from './components/PublishModal';
+import { PublishedSiteView } from './components/PublishedSiteView';
+import { UserDashboard } from './components/UserDashboard';
+import { AdminDashboard } from './components/AdminDashboard';
+import {
+  createEmptyProject,
+  createId,
+  createProjectFromTemplate,
+  createVersionSnapshot,
+  loadProjects,
+  loadTheme,
+  saveProjects,
+  saveTheme,
+} from './utils/storage';
+import {
+  exportProjectAsStandaloneHtml,
+  exportProjectAsZip,
+} from './utils/exportProject';
+
+function getPublishedSlugFromPath(): string | null {
+  if (typeof window === 'undefined') return null;
+  const match = window.location.pathname.match(/^\/sites\/([a-z0-9][a-z0-9-]*[a-z0-9])\/?$/i);
+  return match ? match[1].toLowerCase() : null;
+}
+
+export default function App() {
+  const publishedRouteSlug = getPublishedSlugFromPath();
+  if (publishedRouteSlug) {
+    return <PublishedSiteView slug={publishedRouteSlug} />;
+  }
+
+  return <BuilderApp />;
+}
+
+function BuilderApp() {
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => loadTheme());
+  const [projects, setProjects] = useState<BuilderProject[]>(() => loadProjects());
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [appView, setAppView] = useState<AppView>('home');
+
+  // Firebase Auth & SaaS state
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [creditBalance, setCreditBalance] = useState<CreditBalance | null>(null);
+  const [models, setModels] = useState<AiModel[]>([]);
+  const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
+  const [selectedModelDocId, setSelectedModelDocId] = useState<string>('');
+
+  // Workspace UI state
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('preview');
+  const [mobilePane, setMobilePane] = useState<'chat' | 'preview' | 'code'>('chat');
+  const [viewport, setViewport] = useState<ViewportMode>('desktop');
+  const [inspectEnabled, setInspectEnabled] = useState(false);
+  const [selectedElement, setSelectedElement] = useState<SelectedElement | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [publishOpen, setPublishOpen] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const [logs, setLogs] = useState<RuntimeLogEntry[]>([]);
+  const [dismissedErrorId, setDismissedErrorId] = useState<string | null>(null);
+
+  // Generation state
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [statusMessage, setStatusMessage] = useState('');
+  const [activeStreamFile, setActiveStreamFile] = useState('');
+  const [streamCharCount, setStreamCharCount] = useState(0);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
+
+  const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
+
+  const activeModel = useMemo(() => {
+    const enabled = models.filter((m) => m.enabled);
+    if (selectedModelDocId) {
+      const picked = enabled.find((m) => m.id === selectedModelDocId);
+      if (picked) return picked;
+    }
+    return enabled.find((m) => m.isDefault) || enabled[0] || null;
+  }, [models, selectedModelDocId]);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => {
+      setToast((prev) => (prev === msg ? null : prev));
+    }, 3200);
+  }, []);
+
+  const refreshCatalog = useCallback(async () => {
+    try {
+      const catalog = await fetchAiCatalog();
+      setModels(catalog.models);
+      setPlans(catalog.plans);
+      const def = catalog.models.find((m) => m.enabled && m.isDefault) || catalog.models.find((m) => m.enabled);
+      if (def) {
+        setSelectedModelDocId((cur) => (cur && catalog.models.some((m) => m.id === cur && m.enabled) ? cur : def.id));
+      }
+    } catch (err) {
+      console.warn('Could not load AI catalog:', err);
+    }
+  }, []);
+
+  // Boot Firestore connection check & Auth listener
+  useEffect(() => {
+    void testFirestoreConnection();
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      if (user) {
+        try {
+          const { profile, balance } = await ensureUserAccount(user);
+          setUserProfile(profile);
+          setCreditBalance(balance);
+          if (profile.role === 'super_admin') {
+            await bootstrapPlatformDefaultsIfNeeded(profile);
+          }
+          await refreshCatalog();
+          const wantsAdmin =
+            window.location.hash === '#admin' ||
+            window.location.pathname.replace(/\/+$/, '') === '/admin';
+          if (wantsAdmin && (profile.role === 'super_admin' || profile.role === 'admin')) {
+            setAppView('admin_dashboard');
+          }
+        } catch (err) {
+          console.error('Failed to initialize SaaS account:', err);
+        }
+      } else {
+        setUserProfile(null);
+        setCreditBalance(null);
+      }
+      setAuthReady(true);
+    });
+    return unsub;
+  }, [refreshCatalog]);
+
+  // Apply Tailwind v4 .dark class on <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === 'dark') {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+    saveTheme(theme);
+  }, [theme]);
+
+  // Persist local project drafts
+  useEffect(() => {
+    saveProjects(projects);
+  }, [projects]);
+
+  useEffect(() => {
+    if (!exportOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [exportOpen]);
+
+  useEffect(() => {
+    if (!isGenerating) {
+      setElapsedSeconds(0);
+      return;
+    }
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      setElapsedSeconds(Math.floor((Date.now() - started) / 1000));
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [isGenerating]);
+
+  const handleSignIn = useCallback(async () => {
+    try {
+      await signInWithPopup(auth, googleProvider);
+      showToast('Berhasil masuk');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Masuk dibatalkan.';
+      showToast(message);
+    }
+  }, [showToast]);
+
+  const handleSignOut = useCallback(async () => {
+    await signOut(auth);
+    setAppView('home');
+    setActiveProjectId(null);
+    showToast('Berhasil keluar');
+  }, [showToast]);
+
+  const updateProjectById = useCallback(
+    (projectId: string, updater: (project: BuilderProject) => BuilderProject) => {
+      setProjects((prev) => prev.map((p) => (p.id === projectId ? updater(p) : p)));
+    },
+    []
+  );
+
+  const runBuildRequest = useCallback(
+    async (
+      targetProject: BuilderProject,
+      prompt: string,
+      options?: {
+        attachment?: ChatAttachment | null;
+        elementContext?: SelectedElement | null;
+        errorContext?: string | null;
+      }
+    ) => {
+      if (!firebaseUser || !userProfile) {
+        showToast('Silakan masuk terlebih dahulu untuk menjalankan generator AI.');
+        await handleSignIn();
+        return;
+      }
+
+      if (userProfile.status === 'suspended') {
+        showToast('Akun Anda sedang ditangguhkan. Hubungi administrator.');
+        return;
+      }
+
+      const providerId: 'bankai' | 'gemini' =
+        activeModel?.providerId === 'bankai' ? 'bankai' : 'gemini';
+      const modelId = activeModel?.modelId || (providerId === 'bankai' ? 'auto' : 'gemini-helium');
+      const minRequiredCredits = activeModel ? Math.max(0.1, activeModel.creditCostPerRequest) : 1;
+
+      if (activeModel && !canUserAccessModel(userProfile.role, activeModel.minTier)) {
+        showToast(`Model ini memerlukan paket ${activeModel.minTier}.`);
+        return;
+      }
+
+      if (creditBalance && creditBalance.balance < minRequiredCredits) {
+        showToast('Saldo kredit tidak mencukupi. Hubungi admin untuk menambah kredit.');
+        updateProjectById(targetProject.id, (proj) => ({
+          ...proj,
+          messages: [
+            ...proj.messages,
+            {
+              id: createId('msg'),
+              role: 'assistant',
+              content: `Saldo kredit tidak mencukupi (tersedia ${creditBalance.balance.toFixed(1)}, minimum ${minRequiredCredits} diperlukan untuk ${modelId}). Hubungi administrator atau pilih model dengan biaya lebih rendah.`,
+              timestamp: Date.now(),
+              status: 'error',
+            },
+          ],
+        }));
+        return;
+      }
+
+      const attachment = options?.attachment ?? null;
+      const elementContext = options?.elementContext ?? null;
+      const errorContext = options?.errorContext ?? null;
+      const requestId = createId('req');
+
+      const userMessage: ChatMessage = {
+        id: createId('msg'),
+        role: 'user',
+        content:
+          prompt ||
+          (errorContext
+            ? 'Perbaiki error runtime pada pratinjau langsung.'
+            : 'Buat aplikasi dari gambar ini.'),
+        timestamp: Date.now(),
+        attachment: attachment ?? undefined,
+        elementContext: elementContext ?? undefined,
+        errorContext: errorContext ?? undefined,
+      };
+
+      const history = targetProject.messages
+        .filter((m) => m.status !== 'error')
+        .slice(-6)
+        .map((m) => ({ role: m.role, content: m.content }));
+
+      updateProjectById(targetProject.id, (proj) => ({
+        ...proj,
+        updatedAt: Date.now(),
+        messages: [...proj.messages, userMessage],
+      }));
+
+      setSelectedElement(null);
+      setInspectEnabled(false);
+      setIsGenerating(true);
+      setStatusMessage(
+        errorContext ? 'Mendiagnosis error runtime...' : `Menghubungkan ke ${providerId} (${modelId})...`
+      );
+      setActiveStreamFile('');
+      setStreamCharCount(0);
+
+      const startedAt = Date.now();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      try {
+        const token = await safeIdToken(firebaseUser);
+        if (!token) throw new Error('Token sesi tidak dapat diverifikasi. Silakan masuk kembali.');
+
+        const response = await fetch('/api/build', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          signal: controller.signal,
+          body: JSON.stringify({
+            prompt,
+            providerId,
+            modelId,
+            currentFiles: targetProject.files,
+            selectedElement: elementContext,
+            errorContext,
+            attachment,
+            history,
+          }),
+        });
+
+        if (!response.ok || !response.body) {
+          let errText = 'Gagal terhubung ke AI Gateway.';
+          try {
+            const data = await response.json();
+            if (data?.error) errText = data.error;
+          } catch {
+            // Keep default
+          }
+          throw new Error(errText);
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let receivedDone = false;
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          const events = buffer.split('\n\n');
+          buffer = events.pop() ?? '';
+
+          for (const rawEvent of events) {
+            const line = rawEvent.trim();
+            if (!line.startsWith('data:')) continue;
+            const jsonStr = line.slice(5).trim();
+            if (!jsonStr) continue;
+
+            const event = JSON.parse(jsonStr) as StreamBuildEvent;
+
+            if (event.type === 'status' && event.message) {
+              setStatusMessage(event.message);
+            } else if (event.type === 'file_start' && event.path) {
+              setActiveStreamFile(event.path);
+              setStatusMessage(`Menulis ${event.path}...`);
+            } else if (event.type === 'delta' && event.text) {
+              setStreamCharCount((c) => c + event.text!.length);
+            } else if (event.type === 'error') {
+              throw new Error(event.error || 'Pembuatan aplikasi gagal.');
+            } else if (event.type === 'done' && event.files) {
+              receivedDone = true;
+              const nextFiles = event.files;
+              const changed = event.changedFiles ?? Object.keys(nextFiles);
+              const label =
+                (errorContext ? 'Perbaikan error runtime' : prompt.slice(0, 64)) || 'Pembaruan aplikasi';
+              const usedModelId = event.modelId || modelId;
+              const usedProviderId = event.providerId || providerId;
+              const totalTokens = event.usage?.totalTokens ?? 0;
+              const creditsCharged = activeModel
+                ? calculateCreditCost(activeModel, totalTokens)
+                : 2;
+
+              // Atomic credit deduction + immutable usage log
+              try {
+                const updatedBalance = await recordAiUsageAndDeductCredits({
+                  userId: userProfile.uid,
+                  projectId: targetProject.id,
+                  providerId: usedProviderId,
+                  modelId: usedModelId,
+                  promptTokens: event.usage?.promptTokens ?? 0,
+                  completionTokens: event.usage?.completionTokens ?? 0,
+                  totalTokens,
+                  creditsCharged,
+                  latencyMs: event.latencyMs ?? Date.now() - startedAt,
+                  status: 'success',
+                  requestId,
+                });
+                setCreditBalance(updatedBalance);
+              } catch (creditErr) {
+                console.warn('Credit deduction warning:', creditErr);
+              }
+
+              let syncedProject: BuilderProject | null = null;
+              updateProjectById(targetProject.id, (proj) => {
+                const nextVersionNumber = proj.versions.length + 1;
+                const snapshot = createVersionSnapshot(nextVersionNumber, label, nextFiles, changed);
+                const assistantMsg: ChatMessage = {
+                  id: createId('msg'),
+                  role: 'assistant',
+                  content: event.summary || `Updated ${changed.join(', ')}.`,
+                  timestamp: Date.now(),
+                  changedFiles: changed,
+                  versionId: snapshot.id,
+                  durationMs: Date.now() - startedAt,
+                  providerId: usedProviderId,
+                  modelId: usedModelId,
+                  creditsUsed: creditsCharged,
+                  totalTokens,
+                  status: 'done',
+                };
+                const updated: BuilderProject = {
+                  ...proj,
+                  ownerId: userProfile.uid,
+                  name: proj.versions.length === 0 && event.title ? event.title : proj.name,
+                  updatedAt: Date.now(),
+                  files: nextFiles,
+                  lastModelId: usedModelId,
+                  versions: [...proj.versions, snapshot],
+                  activeVersionId: snapshot.id,
+                  messages: [...proj.messages, assistantMsg],
+                };
+                syncedProject = updated;
+                return updated;
+              });
+
+              if (syncedProject) {
+                void syncProjectToFirestore(userProfile.uid, syncedProject);
+              }
+
+              setLogs([]);
+              setDismissedErrorId(null);
+              setWorkspaceTab('preview');
+            }
+          }
+        }
+
+        if (!receivedDone && !controller.signal.aborted) {
+          throw new Error('Aliran respons terputus sebelum selesai. Silakan coba lagi.');
+        }
+      } catch (err) {
+        if ((err as Error).name === 'AbortError') {
+          updateProjectById(targetProject.id, (proj) => ({
+            ...proj,
+            messages: [
+              ...proj.messages,
+              {
+                id: createId('msg'),
+                role: 'assistant',
+                content: 'Proses dihentikan. Tidak ada kredit yang dipotong.',
+                timestamp: Date.now(),
+                status: 'done',
+              },
+            ],
+          }));
+        } else {
+          const message = err instanceof Error ? err.message : 'Terjadi kesalahan.';
+          // Log error telemetry without charging credits
+          void recordAiUsageAndDeductCredits({
+            userId: userProfile.uid,
+            projectId: targetProject.id,
+            providerId,
+            modelId,
+            promptTokens: 0,
+            completionTokens: 0,
+            totalTokens: 0,
+            creditsCharged: 0,
+            latencyMs: Date.now() - startedAt,
+            status: 'error',
+            errorMessage: message,
+            requestId,
+          }).catch(() => {});
+
+          updateProjectById(targetProject.id, (proj) => ({
+            ...proj,
+            messages: [
+              ...proj.messages,
+              {
+                id: createId('msg'),
+                role: 'assistant',
+                content: message,
+                timestamp: Date.now(),
+                status: 'error',
+              },
+            ],
+          }));
+        }
+      } finally {
+        abortRef.current = null;
+        setIsGenerating(false);
+        setStatusMessage('');
+        setActiveStreamFile('');
+        setStreamCharCount(0);
+      }
+    },
+    [activeModel, creditBalance, firebaseUser, handleSignIn, showToast, updateProjectById, userProfile]
+  );
+
+  const handleStartFromPrompt = (prompt: string, attachment: ChatAttachment | null) => {
+    const newProject = createEmptyProject(prompt || 'App from image');
+    if (userProfile) newProject.ownerId = userProfile.uid;
+    setProjects((prev) => [newProject, ...prev]);
+    setActiveProjectId(newProject.id);
+    setAppView('builder');
+    setWorkspaceTab('preview');
+    setLogs([]);
+    setDismissedErrorId(null);
+    setSelectedElement(null);
+    setInspectEnabled(false);
+    void runBuildRequest(newProject, prompt, { attachment });
+  };
+
+  const handleOpenTemplate = (template: StarterTemplate) => {
+    const proj = createProjectFromTemplate(
+      template.name,
+      template.summary,
+      template.files,
+      template.prompt
+    );
+    if (userProfile) {
+      proj.ownerId = userProfile.uid;
+      void syncProjectToFirestore(userProfile.uid, proj);
+    }
+    setProjects((prev) => [proj, ...prev]);
+    setActiveProjectId(proj.id);
+    setAppView('builder');
+    setWorkspaceTab('preview');
+    setLogs([]);
+    setDismissedErrorId(null);
+    setSelectedElement(null);
+    setInspectEnabled(false);
+  };
+
+  const handleOpenProject = (proj: BuilderProject) => {
+    setActiveProjectId(proj.id);
+    setAppView('builder');
+    setWorkspaceTab('preview');
+    setLogs([]);
+    setDismissedErrorId(null);
+    setSelectedElement(null);
+    setInspectEnabled(false);
+  };
+
+  const handleOpenCloudProject = async (
+    projectId: string,
+    name: string,
+    description: string,
+    publishedSlug?: string
+  ) => {
+    const localMatch = projects.find((p) => p.id === projectId);
+    if (localMatch) {
+      if (publishedSlug && localMatch.publishedSlug !== publishedSlug) {
+        updateProjectById(projectId, (p) => ({ ...p, publishedSlug }));
+      }
+      handleOpenProject(localMatch);
+      return;
+    }
+    try {
+      const files = await fetchProjectFiles(projectId);
+      const hydrated: BuilderProject = {
+        id: projectId,
+        ownerId: userProfile?.uid,
+        name,
+        description,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        files,
+        messages: [],
+        versions: [createVersionSnapshot(1, 'Cloud snapshot', files, Object.keys(files))],
+        activeVersionId: '',
+        publishedSlug,
+      };
+      setProjects((prev) => [hydrated, ...prev]);
+      setActiveProjectId(projectId);
+      setAppView('builder');
+    } catch {
+      showToast('Gagal memuat file proyek dari cloud.');
+    }
+  };
+
+  const handleDeleteProject = (projectId: string) => {
+    setProjects((prev) => prev.filter((p) => p.id !== projectId));
+    if (activeProjectId === projectId) {
+      setActiveProjectId(null);
+      setAppView('home');
+    }
+  };
+
+  const handleSendMessage = (text: string, attachment: ChatAttachment | null) => {
+    if (!activeProject || isGenerating) return;
+    void runBuildRequest(activeProject, text, {
+      attachment,
+      elementContext: selectedElement,
+    });
+  };
+
+  const handleFixError = (errorEntry: RuntimeLogEntry) => {
+    if (!activeProject || isGenerating) return;
+    const details = `${errorEntry.message}${
+      errorEntry.source
+        ? ` (${errorEntry.source}${errorEntry.line ? `:${errorEntry.line}` : ''})`
+        : ''
+    }`;
+    void runBuildRequest(
+      activeProject,
+      'Perbaiki error runtime ini dan pastikan seluruh interaksi DOM berjalan lancar.',
+      { errorContext: details }
+    );
+  };
+
+  const handleStopGeneration = () => abortRef.current?.abort();
+
+  const handleRestoreVersion = (versionId: string) => {
+    if (!activeProject) return;
+    const targetVersion = activeProject.versions.find((v) => v.id === versionId);
+    if (!targetVersion) return;
+
+    updateProjectById(activeProject.id, (proj) => ({
+      ...proj,
+      updatedAt: Date.now(),
+      files: { ...targetVersion.files },
+      activeVersionId: targetVersion.id,
+    }));
+    setLogs([]);
+    setDismissedErrorId(null);
+    setHistoryOpen(false);
+    setWorkspaceTab('preview');
+    showToast(`Versi v${targetVersion.number} dipulihkan`);
+  };
+
+  const handleUpdateFile = (filePath: string, content: string) => {
+    if (!activeProject) return;
+    updateProjectById(activeProject.id, (proj) => ({
+      ...proj,
+      updatedAt: Date.now(),
+      files: { ...proj.files, [filePath]: content },
+    }));
+  };
+
+  const handleCreateFile = (filePath: string) => {
+    if (!activeProject) return;
+    const starterContent = filePath.endsWith('.css')
+      ? '/* Gaya */\n'
+      : filePath.endsWith('.js')
+        ? '// Skrip\n'
+        : '';
+    updateProjectById(activeProject.id, (proj) => ({
+      ...proj,
+      updatedAt: Date.now(),
+      files: { ...proj.files, [filePath]: starterContent },
+    }));
+  };
+
+  const handleDeleteFile = (filePath: string) => {
+    if (!activeProject || filePath === 'index.html') return;
+    updateProjectById(activeProject.id, (proj) => {
+      const nextFiles = { ...proj.files };
+      delete nextFiles[filePath];
+      return { ...proj, updatedAt: Date.now(), files: nextFiles };
+    });
+  };
+
+  const handleLog = useCallback((entry: RuntimeLogEntry) => {
+    setLogs((prev) => [...prev.slice(-149), entry]);
+  }, []);
+
+  const handleExportZip = async () => {
+    if (!activeProject || Object.keys(activeProject.files).length === 0) return;
+    setExportOpen(false);
+    await exportProjectAsZip(activeProject);
+    showToast('Arsip ZIP berhasil diunduh');
+  };
+
+  const handleExportHtml = () => {
+    if (!activeProject || Object.keys(activeProject.files).length === 0) return;
+    setExportOpen(false);
+    exportProjectAsStandaloneHtml(activeProject);
+    showToast('File HTML tunggal berhasil diunduh');
+  };
+
+  const latestError =
+    [...logs]
+      .reverse()
+      .find((entry) => entry.level === 'error' && entry.id !== dismissedErrorId) ?? null;
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#fafafb] dark:bg-[#0b0d11] text-sm text-slate-500">
+        Memuat ruang kerja...
+      </div>
+    );
+  }
+
+  // SUPER ADMIN DASHBOARD
+  if (appView === 'admin_dashboard' && firebaseUser && userProfile) {
+    return (
+      <AdminDashboard
+        firebaseUser={firebaseUser}
+        profile={userProfile}
+        onBackHome={() => setAppView('home')}
+        onOpenUserDashboard={() => setAppView('user_dashboard')}
+        onCatalogUpdated={() => void refreshCatalog()}
+      />
+    );
+  }
+
+  // USER DASHBOARD
+  if (appView === 'user_dashboard' && userProfile && creditBalance) {
+    return (
+      <UserDashboard
+        profile={userProfile}
+        balance={creditBalance}
+        models={models}
+        plans={plans}
+        localProjects={projects}
+        onBackHome={() => setAppView('home')}
+        onOpenBuilder={(proj) => {
+          if (proj) {
+            handleOpenProject(proj);
+          } else {
+            setActiveProjectId(null);
+            setAppView('home');
+          }
+        }}
+        onOpenCloudProject={(id, name, desc, slug) =>
+          void handleOpenCloudProject(id, name, desc, slug)
+        }
+        onOpenAdmin={
+          userProfile.role === 'super_admin' || userProfile.role === 'admin'
+            ? () => setAppView('admin_dashboard')
+            : undefined
+        }
+        onSignOut={() => void handleSignOut()}
+        onProfileUpdated={(nextName) =>
+          setUserProfile((p) => (p ? { ...p, displayName: nextName } : p))
+        }
+      />
+    );
+  }
+
+  // HOME VIEW
+  if (appView !== 'builder' || !activeProject) {
+    return (
+      <>
+        <HomeView
+          projects={projects}
+          theme={theme}
+          userProfile={userProfile}
+          creditBalance={creditBalance}
+          onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+          onSignIn={() => void handleSignIn()}
+          onOpenUserDashboard={() => setAppView('user_dashboard')}
+          onOpenAdminDashboard={() => setAppView('admin_dashboard')}
+          onStartFromPrompt={handleStartFromPrompt}
+          onOpenTemplate={handleOpenTemplate}
+          onOpenProject={handleOpenProject}
+          onDeleteProject={handleDeleteProject}
+        />
+        {toast && (
+          <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg bg-slate-900 dark:bg-slate-800 text-white text-xs font-medium shadow-lg">
+            {toast}
+          </div>
+        )}
+      </>
+    );
+  }
+
+  const hasProjectFiles = Object.keys(activeProject.files).length > 0;
+  const isAdmin = userProfile?.role === 'super_admin' || userProfile?.role === 'admin';
+
+  return (
+    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#fafafb] dark:bg-[#0b0d11] text-slate-900 dark:text-slate-100">
+      {/* Workspace Header */}
+      <header className="h-14 px-3 sm:px-4 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] flex items-center justify-between gap-3 shrink-0 z-30">
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => {
+              if (isGenerating) abortRef.current?.abort();
+              setAppView('home');
+              setActiveProjectId(null);
+            }}
+            className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+            title="Kembali ke beranda"
+            aria-label="Kembali ke beranda"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+          <input
+            type="text"
+            value={activeProject.name}
+            onChange={(e) =>
+              updateProjectById(activeProject.id, (proj) => ({
+                ...proj,
+                name: e.target.value,
+                updatedAt: Date.now(),
+              }))
+            }
+            aria-label="Nama proyek"
+            className="text-sm font-semibold text-slate-900 dark:text-white bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 rounded-md px-2 py-1 focus:outline-none min-w-0 w-36 sm:w-52 truncate"
+          />
+        </div>
+
+        <div className="hidden md:flex items-center gap-2">
+          <div className="flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/90 border border-slate-200/70 dark:border-slate-700/80">
+            <button
+              type="button"
+              onClick={() => setWorkspaceTab('preview')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium cursor-pointer ${
+                workspaceTab === 'preview'
+                  ? 'bg-white dark:bg-slate-900 text-slate-950 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span>Pratinjau</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setWorkspaceTab('code');
+                setInspectEnabled(false);
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium cursor-pointer ${
+                workspaceTab === 'code'
+                  ? 'bg-white dark:bg-slate-900 text-slate-950 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              <Code2 className="w-3.5 h-3.5" />
+              <span>Kode</span>
+            </button>
+          </div>
+
+          {workspaceTab === 'preview' && (
+            <div className="flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/90 border border-slate-200/70 dark:border-slate-700/80">
+              {(
+                [
+                  { mode: 'desktop', icon: Monitor, label: 'Pratinjau desktop' },
+                  { mode: 'tablet', icon: Tablet, label: 'Pratinjau tablet' },
+                  { mode: 'mobile', icon: Smartphone, label: 'Pratinjau ponsel' },
+                ] as const
+              ).map(({ mode, icon: Icon, label }) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setViewport(mode)}
+                  className={`p-1.5 rounded-md cursor-pointer ${
+                    viewport === mode
+                      ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                  title={label}
+                  aria-label={label}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {userProfile && (
+            <button
+              type="button"
+              onClick={() => setAppView('user_dashboard')}
+              className="hidden sm:inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              title="Dasbor pengguna"
+            >
+              <LayoutDashboard className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setAppView('admin_dashboard')}
+              className="hidden sm:inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              title="Panel Super Admin"
+            >
+              <Shield className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          {workspaceTab === 'preview' && (
+            <button
+              type="button"
+              onClick={() => setInspectEnabled((v) => !v)}
+              disabled={!hasProjectFiles}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border cursor-pointer disabled:opacity-40 ${
+                inspectEnabled
+                  ? 'bg-blue-600 border-blue-600 text-white'
+                  : 'bg-white dark:bg-[#11141b] border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+              }`}
+              title="Inspeksi elemen"
+            >
+              <Crosshair className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">Inspeksi</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setHistoryOpen(true)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#11141b] text-slate-700 dark:text-slate-200 cursor-pointer"
+            title="Riwayat versi"
+          >
+            <History className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+            title="Ganti tema"
+          >
+            {theme === 'light' ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
+          </button>
+
+          <button
+            type="button"
+            disabled={!hasProjectFiles || isGenerating}
+            onClick={() => setPublishOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white cursor-pointer disabled:opacity-40 whitespace-nowrap"
+            title={activeProject.publishedSlug ? `Tayang di /sites/${activeProject.publishedSlug}` : 'Publikasikan hasil build'}
+          >
+            <Globe className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">
+              {activeProject.publishedSlug ? 'Tayang' : 'Publikasikan'}
+            </span>
+          </button>
+
+          <div ref={exportMenuRef} className="relative">
+            <button
+              type="button"
+              disabled={!hasProjectFiles}
+              onClick={() => setExportOpen((o) => !o)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 dark:bg-slate-800 border border-transparent dark:border-slate-700 text-white cursor-pointer disabled:opacity-40"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Ekspor</span>
+              <ChevronDown className="w-3 h-3 opacity-80" />
+            </button>
+
+            {exportOpen && (
+              <div className="absolute right-0 mt-1.5 w-52 bg-white dark:bg-[#171b24] border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg py-1 z-40">
+                <button
+                  type="button"
+                  onClick={handleExportZip}
+                  className="w-full px-3.5 py-2 text-left text-xs hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-slate-500" />
+                  <div>
+                    <div className="font-semibold">Unduh ZIP</div>
+                    <div className="text-[11px] text-slate-500">Semua file sumber + README</div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportHtml}
+                  className="w-full px-3.5 py-2 text-left text-xs hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
+                >
+                  <FileCode2 className="w-3.5 h-3.5 text-slate-500" />
+                  <div>
+                    <div className="font-semibold">HTML Tunggal</div>
+                    <div className="text-[11px] text-slate-500">Satu file siap pakai</div>
+                  </div>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* Mobile Pane Switcher */}
+      <div className="md:hidden grid grid-cols-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] shrink-0">
+        {(
+          [
+            { id: 'chat', label: 'Chat' },
+            { id: 'preview', label: 'Pratinjau' },
+            { id: 'code', label: 'Kode' },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => {
+              setMobilePane(tab.id);
+              if (tab.id === 'preview') setWorkspaceTab('preview');
+              if (tab.id === 'code') {
+                setWorkspaceTab('code');
+                setInspectEnabled(false);
+              }
+            }}
+            className={`py-2.5 text-xs font-semibold border-b-2 cursor-pointer ${
+              mobilePane === tab.id
+                ? 'border-blue-600 text-blue-600 dark:text-blue-400'
+                : 'border-transparent text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Main Split Workspace */}
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        <div
+          className={`${
+            mobilePane === 'chat' ? 'block' : 'hidden'
+          } md:block w-full md:w-[370px] lg:w-[400px] shrink-0 h-full`}
+        >
+          <ChatPanel
+            messages={activeProject.messages}
+            models={models}
+            selectedModelId={activeModel?.id || ''}
+            onSelectModel={setSelectedModelDocId}
+            userRole={userProfile?.role || 'free'}
+            creditBalance={creditBalance ? creditBalance.balance : null}
+            isGenerating={isGenerating}
+            statusMessage={statusMessage}
+            activeStreamFile={activeStreamFile}
+            streamCharCount={streamCharCount}
+            elapsedSeconds={elapsedSeconds}
+            selectedElement={selectedElement}
+            onClearSelectedElement={() => setSelectedElement(null)}
+            onToggleInspect={() => {
+              setWorkspaceTab('preview');
+              setMobilePane('preview');
+              setInspectEnabled((v) => !v);
+            }}
+            inspectEnabled={inspectEnabled}
+            latestError={latestError}
+            onFixError={handleFixError}
+            onDismissError={() => latestError && setDismissedErrorId(latestError.id)}
+            onSendMessage={handleSendMessage}
+            onStopGeneration={handleStopGeneration}
+            onRestoreVersion={handleRestoreVersion}
+            onPublish={hasProjectFiles ? () => setPublishOpen(true) : undefined}
+          />
+        </div>
+
+        <main
+          className={`${
+            mobilePane !== 'chat' ? 'flex' : 'hidden'
+          } md:flex flex-1 flex-col min-w-0 h-full`}
+        >
+          {workspaceTab === 'preview' ? (
+            <PreviewPane
+              files={activeProject.files}
+              viewport={viewport}
+              inspectEnabled={inspectEnabled}
+              onInspectChange={setInspectEnabled}
+              onElementSelected={(el) => {
+                setSelectedElement(el);
+                setMobilePane('chat');
+              }}
+              logs={logs}
+              onLog={handleLog}
+              onClearLogs={() => {
+                setLogs([]);
+                setDismissedErrorId(null);
+              }}
+              onFixError={handleFixError}
+              isGenerating={isGenerating}
+            />
+          ) : (
+            <CodeEditorPane
+              files={activeProject.files}
+              onUpdateFile={handleUpdateFile}
+              onCreateFile={handleCreateFile}
+              onDeleteFile={handleDeleteFile}
+            />
+          )}
+        </main>
+      </div>
+
+      <VersionDrawer
+        open={historyOpen}
+        versions={activeProject.versions}
+        activeVersionId={activeProject.activeVersionId}
+        onClose={() => setHistoryOpen(false)}
+        onRestore={handleRestoreVersion}
+      />
+
+      <PublishModal
+        open={publishOpen}
+        project={activeProject}
+        ownerId={userProfile?.uid || null}
+        onClose={() => setPublishOpen(false)}
+        onSignIn={() => void handleSignIn()}
+        onPublished={(site) => {
+          updateProjectById(activeProject.id, (proj) => ({
+            ...proj,
+            ownerId: site.ownerId,
+            publishedSlug: site.slug,
+            updatedAt: Date.now(),
+          }));
+          showToast(`Situs tayang di /sites/${site.slug}`);
+        }}
+        onUnpublished={() => {
+          updateProjectById(activeProject.id, (proj) => ({
+            ...proj,
+            publishedSlug: undefined,
+            updatedAt: Date.now(),
+          }));
+          showToast('Publikasi situs dihapus');
+        }}
+      />
+
+      {toast && (
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg bg-slate-900 dark:bg-slate-800 text-white text-xs font-medium shadow-lg border border-slate-700/50">
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,249 @@
+import type { ProjectFileMap } from '../types';
+
+function normalizePath(rawPath: string): string {
+  return rawPath
+    .trim()
+    .replace(/^\.\//, '')
+    .replace(/^\/+/, '')
+    .split('?')[0]
+    .split('#')[0];
+}
+
+function buildBridgeScript(): string {
+  return `
+<script>
+(function() {
+  var inspectEnabled = false;
+  var overlay = null;
+  var labelEl = null;
+
+  function serializeArg(arg) {
+    if (arg instanceof Error) return arg.stack || arg.message || String(arg);
+    if (typeof arg === 'string') return arg;
+    try {
+      return typeof arg === 'object' ? JSON.stringify(arg) : String(arg);
+    } catch (e) {
+      return String(arg);
+    }
+  }
+
+  function postLog(level, args, meta) {
+    try {
+      var message = Array.prototype.map.call(args, serializeArg).join(' ');
+      window.parent.postMessage({
+        type: 'builder:console',
+        payload: {
+          level: level,
+          message: message,
+          source: meta && meta.source,
+          line: meta && meta.line,
+          column: meta && meta.column,
+          timestamp: Date.now()
+        }
+      }, '*');
+    } catch (e) {}
+  }
+
+  ['log', 'warn', 'error', 'info'].forEach(function(level) {
+    var original = console[level];
+    console[level] = function() {
+      postLog(level, arguments);
+      if (typeof original === 'function') {
+        original.apply(console, arguments);
+      }
+    };
+  });
+
+  window.addEventListener('error', function(event) {
+    postLog('error', [event.message || 'Runtime error'], {
+      source: event.filename || 'app.js',
+      line: event.lineno,
+      column: event.colno
+    });
+  });
+
+  window.addEventListener('unhandledrejection', function(event) {
+    var reason = event.reason;
+    var msg = reason instanceof Error ? (reason.message || String(reason)) : String(reason);
+    postLog('error', ['Unhandled promise rejection: ' + msg], {
+      source: 'promise'
+    });
+  });
+
+  function ensureOverlay() {
+    if (overlay) return;
+    overlay = document.createElement('div');
+    overlay.setAttribute('data-builder-ui', 'true');
+    overlay.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #2563eb;background:rgba(37,99,235,0.08);border-radius:4px;transition:all 80ms ease;display:none;';
+    labelEl = document.createElement('div');
+    labelEl.setAttribute('data-builder-ui', 'true');
+    labelEl.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483647;background:#2563eb;color:#ffffff;font:600 11px/1.2 -apple-system,BlinkMacSystemFont,sans-serif;padding:3px 6px;border-radius:4px;display:none;white-space:nowrap;box-shadow:0 2px 6px rgba(15,23,42,0.2);';
+    document.body.appendChild(overlay);
+    document.body.appendChild(labelEl);
+  }
+
+  function hideOverlay() {
+    if (overlay) overlay.style.display = 'none';
+    if (labelEl) labelEl.style.display = 'none';
+  }
+
+  function computeSelector(el) {
+    if (!el || el.nodeType !== 1) return '';
+    if (el.id) return '#' + el.id;
+    var parts = [];
+    var cur = el;
+    var depth = 0;
+    while (cur && cur.nodeType === 1 && cur !== document.body && depth < 4) {
+      var seg = cur.tagName.toLowerCase();
+      if (cur.id) {
+        parts.unshift('#' + cur.id);
+        break;
+      }
+      if (cur.className && typeof cur.className === 'string') {
+        var classes = cur.className.trim().split(/\\s+/).filter(Boolean).slice(0, 2);
+        if (classes.length) seg += '.' + classes.join('.');
+      }
+      var parent = cur.parentElement;
+      if (parent) {
+        var siblings = Array.prototype.filter.call(parent.children, function(ch) {
+          return ch.tagName === cur.tagName;
+        });
+        if (siblings.length > 1) {
+          var idx = siblings.indexOf(cur) + 1;
+          seg += ':nth-of-type(' + idx + ')';
+        }
+      }
+      parts.unshift(seg);
+      cur = cur.parentElement;
+      depth++;
+    }
+    return parts.join(' > ') || el.tagName.toLowerCase();
+  }
+
+  function handleMouseMove(e) {
+    if (!inspectEnabled) return;
+    var target = e.target;
+    if (!target || target === document.body || target === document.documentElement) {
+      hideOverlay();
+      return;
+    }
+    if (target.getAttribute && target.getAttribute('data-builder-ui') === 'true') return;
+    ensureOverlay();
+    var rect = target.getBoundingClientRect();
+    overlay.style.display = 'block';
+    overlay.style.top = rect.top + 'px';
+    overlay.style.left = rect.left + 'px';
+    overlay.style.width = rect.width + 'px';
+    overlay.style.height = rect.height + 'px';
+
+    var tag = target.tagName.toLowerCase();
+    var idPart = target.id ? '#' + target.id : '';
+    var clsPart = (typeof target.className === 'string' && target.className.trim())
+      ? '.' + target.className.trim().split(/\\s+/)[0]
+      : '';
+    labelEl.textContent = tag + idPart + clsPart;
+    labelEl.style.display = 'block';
+    var topPos = rect.top - 24;
+    labelEl.style.top = (topPos < 4 ? rect.bottom + 4 : topPos) + 'px';
+    labelEl.style.left = Math.max(4, Math.min(rect.left, window.innerWidth - 140)) + 'px';
+  }
+
+  function handleClick(e) {
+    if (!inspectEnabled) return;
+    var target = e.target;
+    if (!target || (target.getAttribute && target.getAttribute('data-builder-ui') === 'true')) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    var text = (target.innerText || target.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 120);
+    var outer = (target.outerHTML || '').replace(/\\s+/g, ' ').slice(0, 320);
+
+    window.parent.postMessage({
+      type: 'builder:element-selected',
+      payload: {
+        selector: computeSelector(target),
+        tagName: target.tagName.toLowerCase(),
+        id: target.id || undefined,
+        className: typeof target.className === 'string' ? target.className.trim() : undefined,
+        textSnippet: text,
+        outerHtmlSnippet: outer
+      }
+    }, '*');
+
+    inspectEnabled = false;
+    document.body.style.cursor = '';
+    hideOverlay();
+  }
+
+  document.addEventListener('mousemove', handleMouseMove, true);
+  document.addEventListener('click', handleClick, true);
+  document.addEventListener('mouseleave', hideOverlay);
+
+  window.addEventListener('message', function(e) {
+    if (!e.data || typeof e.data !== 'object') return;
+    if (e.data.type === 'builder:inspect') {
+      inspectEnabled = Boolean(e.data.enabled);
+      document.body.style.cursor = inspectEnabled ? 'crosshair' : '';
+      if (!inspectEnabled) hideOverlay();
+    }
+  });
+})();
+</script>`;
+}
+
+export function buildPreviewSrcDoc(files: ProjectFileMap, injectBridge = true): string {
+  const htmlKey =
+    Object.keys(files).find((k) => normalizePath(k) === 'index.html') ||
+    Object.keys(files).find((k) => k.endsWith('.html'));
+
+  let html =
+    (htmlKey ? files[htmlKey] : '') ||
+    `<!doctype html><html lang="en"><head><meta charset="UTF-8"><title>Preview</title></head><body style="font-family:sans-serif;padding:2rem;color:#334155;">No index.html file found.</body></html>`;
+
+  const fileLookup = new Map<string, string>();
+  for (const [k, v] of Object.entries(files)) {
+    fileLookup.set(normalizePath(k), v);
+  }
+
+  // Inline local stylesheet links
+  html = html.replace(
+    /<link\b[^>]*href=["']([^"']+)["'][^>]*>/gi,
+    (match, href: string) => {
+      if (!/rel=["']stylesheet["']/i.test(match)) return match;
+      if (/^(https?:)?\/\//i.test(href) || href.startsWith('data:')) return match;
+      const css = fileLookup.get(normalizePath(href));
+      if (css !== undefined) {
+        return `<style data-source="${normalizePath(href)}">\n${css}\n</style>`;
+      }
+      return match;
+    }
+  );
+
+  // Inline local script tags
+  html = html.replace(
+    /<script\b([^>]*)src=["']([^"']+)["']([^>]*)><\/script>/gi,
+    (match, before: string, src: string, after: string) => {
+      if (/^(https?:)?\/\//i.test(src) || src.startsWith('data:')) return match;
+      const js = fileLookup.get(normalizePath(src));
+      if (js !== undefined) {
+        const isModule = /type=["']module["']/i.test(before + after);
+        const typeAttr = isModule ? ' type="module"' : '';
+        return `<script${typeAttr} data-source="${normalizePath(src)}">\n${js}\n</script>`;
+      }
+      return match;
+    }
+  );
+
+  if (injectBridge) {
+    const bridge = buildBridgeScript();
+    if (/<\/head>/i.test(html)) {
+      html = html.replace(/<\/head>/i, `${bridge}\n</head>`);
+    } else if (/<\/body>/i.test(html)) {
+      html = html.replace(/<\/body>/i, `${bridge}\n</body>`);
+    } else {
+      html += bridge;
+    }
+  }
+
+  return html;
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Builder",
+  "description": "An AI-powered web app builder with live preview, visual element editing, runtime error checking, version history, and ZIP export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
