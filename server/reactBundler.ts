@@ -127,6 +127,140 @@ export function isReactProjectFiles(files: Record<string, string>): boolean {
   });
 }
 
+const REACT_ENTRY_FILE_PATHS = new Set([
+  'src/main.tsx',
+  'src/main.jsx',
+  'src/index.tsx',
+  'src/index.jsx',
+]);
+
+function extractImportedAppName(content: string): string | null {
+  const defaultMatch = content.match(
+    /import\s+([A-Za-z_$][A-Za-z0-9_$]*)(?:\s*,\s*\{[^}]*\})?\s+from\s+['"]\.\/App(?:\.(?:tsx|jsx|ts|js))?['"]/
+  );
+  if (defaultMatch) return defaultMatch[1];
+
+  const namedMatch = content.match(
+    /import\s+\{[^}]*\b(App)(?:\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*))?[^}]*\}\s+from\s+['"]\.\/App(?:\.(?:tsx|jsx|ts|js))?['"]/
+  );
+  if (namedMatch) return namedMatch[2] || namedMatch[1];
+
+  return null;
+}
+
+/**
+ * Detects broken React root mount calls (e.g. createRoot(container).render() with missing <App />)
+ * that pass esbuild syntax checks yet render a completely blank screen.
+ */
+export function detectBrokenReactEntry(filePath: string, content: string): string | null {
+  const normalized = normalizeVirtualPath(filePath);
+  if (!normalized || !REACT_ENTRY_FILE_PATHS.has(normalized)) return null;
+  if (!/\bcreateRoot\b/.test(content)) return null;
+
+  if (/\bcreateRoot\s*\([^)]*\)\s*\.render\s*\(\s*\)/.test(content)) {
+    return `Entry point "${normalized}" memanggil createRoot(...).render() tanpa argumen <App />.`;
+  }
+  if (/\b(?:root|appRoot)\s*\.render\s*\(\s*\)/.test(content)) {
+    return `Entry point "${normalized}" memanggil root.render() tanpa argumen <App />.`;
+  }
+  if (
+    /\.render\s*\(\s*<\s*(?:React\.)?StrictMode\s*>\s*<\/\s*(?:React\.)?StrictMode\s*>\s*\)/.test(
+      content
+    )
+  ) {
+    return `Entry point "${normalized}" merender <StrictMode> kosong tanpa <App />.`;
+  }
+  if (
+    extractImportedAppName(content) &&
+    !/<\s*[A-Z][A-Za-z0-9_$]*/.test(content) &&
+    !/\bcreateElement\s*\(/.test(content)
+  ) {
+    return `Entry point "${normalized}" mengimpor App tetapi tidak merendernya di root.`;
+  }
+  return null;
+}
+
+/**
+ * Safely repairs empty createRoot(...).render() / root.render() / empty <StrictMode></StrictMode>
+ * calls inside a React entry file when App is imported (or src/App.tsx exists).
+ */
+export function repairBrokenReactEntry(
+  content: string,
+  options?: { hasAppFile?: boolean }
+): { content: string; repaired: boolean } {
+  if (!/\bcreateRoot\b/.test(content)) {
+    return { content, repaired: false };
+  }
+
+  let appName = extractImportedAppName(content);
+  let next = content;
+
+  if (!appName && options?.hasAppFile) {
+    appName = 'App';
+    if (!/\bfrom\s+['"]\.\/App/.test(next)) {
+      next = `import App from "./App";\n${next}`;
+    }
+  }
+
+  if (!appName) {
+    return { content, repaired: false };
+  }
+
+  const jsxMount = `<${appName} />`;
+  let repaired = false;
+
+  const replacedInline = next.replace(
+    /(\bcreateRoot\s*\([^)]*\)\s*\.render\s*\()\s*(\))/g,
+    (_m, open: string, close: string) => {
+      repaired = true;
+      return `${open}${jsxMount}${close}`;
+    }
+  );
+  next = replacedInline;
+
+  const replacedVar = next.replace(
+    /(\b(?:root|appRoot)\s*\.render\s*\()\s*(\))/g,
+    (_m, open: string, close: string) => {
+      repaired = true;
+      return `${open}${jsxMount}${close}`;
+    }
+  );
+  next = replacedVar;
+
+  const replacedStrict = next.replace(
+    /(\.render\s*\(\s*<\s*((?:React\.)?StrictMode)\s*>\s*)(<\/\s*\2\s*>\s*\))/g,
+    (_m, open: string, _tag: string, close: string) => {
+      repaired = true;
+      return `${open}${jsxMount}${close}`;
+    }
+  );
+  next = replacedStrict;
+
+  return { content: repaired ? next : content, repaired };
+}
+
+/**
+ * Repairs empty createRoot().render() entry files inside a project file map.
+ */
+export function repairReactEntryInFiles(files: Record<string, string>): {
+  files: Record<string, string>;
+  repairedPath: string | null;
+} {
+  const entryPath = ['src/main.tsx', 'src/main.jsx', 'src/index.tsx', 'src/index.jsx'].find(
+    (f) => f in files
+  );
+  if (!entryPath) return { files, repairedPath: null };
+
+  const hasAppFile = ['src/App.tsx', 'src/App.jsx'].some((f) => f in files);
+  const { content, repaired } = repairBrokenReactEntry(files[entryPath], { hasAppFile });
+  if (!repaired) return { files, repairedPath: null };
+
+  return {
+    files: { ...files, [entryPath]: content },
+    repairedPath: entryPath,
+  };
+}
+
 function getBasePackageName(specifier: string): string {
   if (specifier.startsWith('@')) {
     const parts = specifier.split('/');
@@ -262,6 +396,7 @@ export async function bundleVirtualReactProject(
     ['src/main.tsx', 'src/main.jsx', 'src/index.tsx', 'src/index.jsx'].find((f) => f in files) || '';
   const virtualFiles: Record<string, string> = { ...files };
 
+  const entryWarnings: string[] = [];
   if (!entryFile) {
     const appFile = ['src/App.tsx', 'src/App.jsx'].find((f) => f in files);
     if (!appFile) {
@@ -283,6 +418,15 @@ export async function bundleVirtualReactProject(
       `import App from './${appFile.replace(/\.tsx$|\.jsx$/, '')}';\n` +
       `const rootEl = document.getElementById('root') || document.body.appendChild(Object.assign(document.createElement('div'), { id: 'root' }));\n` +
       `createRoot(rootEl).render(<React.StrictMode><App /></React.StrictMode>);\n`;
+  } else {
+    const hasAppFile = ['src/App.tsx', 'src/App.jsx'].some((f) => f in files);
+    const entryFix = repairBrokenReactEntry(virtualFiles[entryFile], { hasAppFile });
+    if (entryFix.repaired) {
+      virtualFiles[entryFile] = entryFix.content;
+      entryWarnings.push(
+        `${entryFile}: Perbaikan otomatis menambahkan <App /> ke dalam createRoot(...).render().`
+      );
+    }
   }
 
   const usedExternals = new Set<string>(['react', 'react-dom', 'react-dom/client', 'react/jsx-runtime']);
@@ -440,6 +584,7 @@ ${safeJs}
       diagnostics: [],
       warnings: [
         ...normErrors,
+        ...entryWarnings,
         ...result.warnings.map((w) => `${w.location?.file ?? ''}:${w.location?.line ?? 1}: ${w.text}`),
       ],
     };

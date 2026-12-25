@@ -166,3 +166,20 @@ test('validateGeneratedOutput validates static-web missing links and syntax', as
   assert.ok(staticRes.errors.some((e) => e.code === 'SYNTAX_ERROR'));
   assert.ok(staticRes.warnings.some((w) => w.code === 'MISSING_STYLESHEET'));
 });
+
+test('validateGeneratedOutput catches empty createRoot(container).render() with EMPTY_ROOT_RENDER', async () => {
+  const res = await validateGeneratedOutput({
+    mergedFiles: {
+      'index.html': '<!doctype html><html><body><div id="root"></div></body></html>',
+      'src/index.css': 'body { margin: 0; }',
+      'src/App.tsx': 'export default function App() { return <div>Halo</div>; }',
+      'src/main.tsx':
+        'import { createRoot } from "react-dom/client"; import App from "./App"; import "./index.css"; const container = document.getElementById("root"); if (container) { createRoot(container).render(); }',
+    },
+    changedFiles: ['src/main.tsx'],
+    previousFiles: {},
+    targetStack: 'react-ts',
+  });
+  assert.equal(res.ok, false);
+  assert.ok(res.errors.some((e) => e.code === 'EMPTY_ROOT_RENDER'));
+});

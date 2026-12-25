@@ -34,7 +34,10 @@ import {
   SPECIALIST_PROFILES,
   validateGeneratedOutput,
 } from './server/aiOrchestrator.ts';
-import { bundleVirtualReactProject } from './server/reactBundler.ts';
+import {
+  bundleVirtualReactProject,
+  repairReactEntryInFiles,
+} from './server/reactBundler.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -908,6 +911,15 @@ async function startServer() {
       }
 
       let mergedFiles = { ...currentFiles, ...generatedFiles };
+      let entryAutoRepaired = false;
+      const initialEntryFix = repairReactEntryInFiles(mergedFiles);
+      if (initialEntryFix.repairedPath) {
+        mergedFiles = initialEntryFix.files;
+        if (!changedFiles.includes(initialEntryFix.repairedPath)) {
+          changedFiles.push(initialEntryFix.repairedPath);
+        }
+        entryAutoRepaired = true;
+      }
 
       writeSse(res, {
         type: 'status',
@@ -954,6 +966,14 @@ async function startServer() {
           const repairedKeys = Object.keys(repairedFiles);
           if (repairedKeys.length > 0) {
             mergedFiles = { ...mergedFiles, ...repairedFiles };
+            const postRepairEntryFix = repairReactEntryInFiles(mergedFiles);
+            if (postRepairEntryFix.repairedPath) {
+              mergedFiles = postRepairEntryFix.files;
+              if (!repairedKeys.includes(postRepairEntryFix.repairedPath)) {
+                repairedKeys.push(postRepairEntryFix.repairedPath);
+              }
+              entryAutoRepaired = true;
+            }
             changedFiles = Array.from(new Set([...changedFiles, ...repairedKeys]));
             validation = await validateGeneratedOutput({
               mergedFiles,
@@ -979,8 +999,8 @@ async function startServer() {
         (errorContext
           ? `Error diperbaiki pada ${changedFiles.join(', ')}.`
           : `Memperbarui ${changedFiles.join(', ')}.`);
-      const summary = autoRepaired && validation.ok
-        ? `${summaryBase} (Perbaikan otomatis sintaks/bundle berhasil.)`
+      const summary = (autoRepaired || entryAutoRepaired) && validation.ok
+        ? `${summaryBase} (Perbaikan otomatis sintaks/entry/bundle berhasil.)`
         : summaryBase;
 
       const suggestions = parseSuggestions(fullText, {

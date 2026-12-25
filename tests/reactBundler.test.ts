@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import {
   bundleVirtualReactProject,
   checkFilesSyntax,
+  detectBrokenReactEntry,
   normalizeVirtualPath,
+  repairBrokenReactEntry,
+  repairReactEntryInFiles,
 } from '../server/reactBundler.ts';
 
 test('normalizeVirtualPath blocks path traversal and unsafe characters', () => {
@@ -65,4 +68,43 @@ test('checkFilesSyntax reports exact syntax errors in TS/TSX/JS', () => {
   });
   assert.ok(result.errors.length >= 1);
   assert.ok(result.errors.some((e) => e.includes('src/bad.tsx')));
+});
+
+test('detectBrokenReactEntry and repairBrokenReactEntry fix empty createRoot().render()', async () => {
+  const brokenMain =
+    'import { createRoot } from "react-dom/client"; import App from "./App"; import "./index.css"; const container = document.getElementById("root"); if (container) { createRoot(container).render(); }';
+
+  assert.ok(detectBrokenReactEntry('src/main.tsx', brokenMain));
+
+  const fixed = repairBrokenReactEntry(brokenMain, { hasAppFile: true });
+  assert.equal(fixed.repaired, true);
+  assert.equal(detectBrokenReactEntry('src/main.tsx', fixed.content), null);
+  assert.ok(fixed.content.includes('createRoot(container).render(<App />)'));
+
+  const fileMapFix = repairReactEntryInFiles({
+    'src/main.tsx': brokenMain,
+    'src/App.tsx': 'export default function App() { return <h1>Halo</h1>; }',
+  });
+  assert.equal(fileMapFix.repairedPath, 'src/main.tsx');
+  assert.ok(fileMapFix.files['src/main.tsx'].includes('render(<App />)'));
+
+  const bundleRes = await bundleVirtualReactProject({
+    'index.html': '<!doctype html><html><body><div id="root"></div></body></html>',
+    'src/index.css': 'body { margin: 0; }',
+    'src/App.tsx': 'export default function App() { return <h1>RenderOK</h1>; }',
+    'src/main.tsx': brokenMain,
+  });
+  assert.equal(bundleRes.ok, true);
+  assert.ok(bundleRes.js && bundleRes.js.includes('RenderOK'));
+  assert.ok(bundleRes.warnings.some((w) => w.includes('src/main.tsx')));
+});
+
+test('repairBrokenReactEntry fixes empty StrictMode wrapper inside render()', () => {
+  const brokenStrict =
+    "import { StrictMode } from 'react';\nimport { createRoot } from 'react-dom/client';\nimport App from './App';\ncreateRoot(document.getElementById('root')!).render(<StrictMode></StrictMode>);";
+  assert.ok(detectBrokenReactEntry('src/main.tsx', brokenStrict));
+  const fixed = repairBrokenReactEntry(brokenStrict);
+  assert.equal(fixed.repaired, true);
+  assert.ok(fixed.content.includes('<StrictMode><App /></StrictMode>'));
+  assert.equal(detectBrokenReactEntry('src/main.tsx', fixed.content), null);
 });

@@ -1,6 +1,7 @@
 import {
   bundleVirtualReactProject,
   checkFilesSyntax,
+  detectBrokenReactEntry,
   isReactProjectFiles,
   normalizeVirtualPath,
 } from './reactBundler.ts';
@@ -409,7 +410,19 @@ OUTPUT FORMAT (STRICT — NO markdown code fences around tags):
 ...root App component exporting default App...
 </file>
 <file path="src/main.tsx">
-...React 19 createRoot mount importing ./index.css and ./App...
+import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import App from './App';
+import './index.css';
+
+const container = document.getElementById('root');
+if (container) {
+  createRoot(container).render(
+    <StrictMode>
+      <App />
+    </StrictMode>
+  );
+}
 </file>
 <suggestions>
 - Saran lanjutan singkat 1 yang spesifik untuk aplikasi ini
@@ -426,7 +439,7 @@ DO NOT import any other npm packages or Node.js built-ins (fs, path, crypto, pro
 
 RULES:
 1. Always emit complete file contents (never write "// ... rest of code").
-2. For a brand new React + TypeScript app, ALWAYS emit: index.html, src/index.css, src/main.tsx, src/App.tsx, plus modular files under src/components/, src/hooks/, src/types.ts, or src/utils/ as needed.
+2. For a brand new React + TypeScript app, ALWAYS emit: index.html, src/index.css, src/main.tsx, src/App.tsx, plus modular files under src/components/, src/hooks/, src/types.ts, or src/utils/ as needed. In src/main.tsx, NEVER leave createRoot(container).render() empty — ALWAYS pass <App /> inside render(...).
 3. For Tailwind styling, use standard Tailwind utility classes via className="..." (Tailwind CDN is injected automatically in preview). Keep src/index.css valid CSS without broken syntax.
 4. Ensure 100% TypeScript & JSX validity: every local relative import (e.g. ./components/Header) MUST match an emitted or existing file path. No missing exports or default/named mismatches.
 5. Make every interactive control actually work (forms, filters, tabs, modals, state persistence via localStorage wrapped in try/catch).
@@ -609,6 +622,21 @@ export async function validateGeneratedOutput(params: {
   // 4. Stack-specific structural validation
   const usesReact = params.targetStack === 'react-ts' || isReactProjectFiles(params.mergedFiles);
   if (usesReact) {
+    const entryCandidate = ['src/main.tsx', 'src/main.jsx', 'src/index.tsx', 'src/index.jsx'].find(
+      (f) => f in params.mergedFiles
+    );
+    if (entryCandidate) {
+      const entryIssue = detectBrokenReactEntry(entryCandidate, params.mergedFiles[entryCandidate]);
+      if (entryIssue) {
+        errors.push({
+          severity: 'error',
+          code: 'EMPTY_ROOT_RENDER',
+          file: entryCandidate,
+          message: entryIssue,
+        });
+      }
+    }
+
     const bundleResult = await bundleVirtualReactProject(params.mergedFiles);
     if (!bundleResult.ok) {
       for (const diag of bundleResult.diagnostics) {
