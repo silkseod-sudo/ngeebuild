@@ -38,6 +38,19 @@ import {
   bundleVirtualReactProject,
   repairReactEntryInFiles,
 } from './server/reactBundler.ts';
+import {
+  getGameSkill,
+  getGameSkillPackSummary,
+  readGameSkillFile,
+  setGameSkillEnabled,
+} from './server/gameSkillsRegistry.ts';
+import {
+  generateGameAsset,
+  getAssetGeneratorStatus,
+  type GameAssetKind,
+} from './server/gameAssetGenerator.ts';
+import { buildGameDirectorPlan } from './server/gameDirector.ts';
+import { runGameQaSuite, type LiveCanvasMetrics } from './server/gameQaEngine.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -72,6 +85,7 @@ interface BuildRequestBody {
   errorContext?: string | null;
   attachment?: IncomingAttachment | null;
   history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+  gameMode?: boolean;
 }
 
 function extractTag(raw: string, tag: string): string {
@@ -332,6 +346,112 @@ async function startServer() {
       fileScope: s.fileScope,
     }));
     res.json({ specialists, total: specialists.length });
+  });
+
+  // --- Three.js Game Engine & Skills Registry Routes ---
+  app.get('/api/game/skills', (_req, res) => {
+    res.json(getGameSkillPackSummary());
+  });
+
+  app.get('/api/game/skills/:id/detail', (req, res) => {
+    const skillId = String(req.params.id || '').trim();
+    const skill = getGameSkill(skillId);
+    if (!skill) {
+      res.status(404).json({ error: `Skill "${skillId}" tidak ditemukan.` });
+      return;
+    }
+    const skillMd = readGameSkillFile(skillId, 'SKILL.md') || '';
+    res.json({ skill, skillMd });
+  });
+
+  app.post('/api/game/skills/:id/toggle', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    if (!isBootstrapAdmin(decoded)) {
+      res.status(403).json({ error: 'Hanya Super Admin yang dapat mengubah status aktif skill.' });
+      return;
+    }
+    const skillId = String(req.params.id || '').trim();
+    const enabled = Boolean(req.body?.enabled);
+    const result = setGameSkillEnabled(skillId, enabled);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, skill: result.skill });
+  });
+
+  app.get('/api/game/assets/status', (_req, res) => {
+    res.json(getAssetGeneratorStatus());
+  });
+
+  app.post('/api/game/assets/generate', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu untuk membuat aset game.' });
+      return;
+    }
+    const rl = checkRateLimit(`game-asset:${decoded.uid}`, 15);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Terlalu banyak permintaan aset. Tunggu ${rl.retryAfterSec} detik.` });
+      return;
+    }
+    const rawKind = String(req.body?.kind || 'model_3d');
+    const kind: GameAssetKind =
+      rawKind === 'texture_2d' || rawKind === 'audio_sfx' ? rawKind : 'model_3d';
+    const name = String(req.body?.name || '').trim();
+    const prompt = String(req.body?.prompt || '').trim();
+    if (!name && !prompt) {
+      res.status(400).json({ error: 'Masukkan nama atau deskripsi aset game.' });
+      return;
+    }
+    const result = await generateGameAsset({ kind, name: name || 'GameAsset', prompt: prompt || name });
+    res.json(result);
+  });
+
+  app.post('/api/game/plan', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const prompt = String(req.body?.prompt || '').trim();
+    const currentFiles =
+      req.body?.currentFiles && typeof req.body.currentFiles === 'object'
+        ? (req.body.currentFiles as Record<string, string>)
+        : {};
+    if (!prompt) {
+      res.status(400).json({ error: 'Masukkan ide game terlebih dahulu.' });
+      return;
+    }
+    const plan = buildGameDirectorPlan({ prompt, currentFiles });
+    res.json({ ok: true, plan });
+  });
+
+  app.post('/api/game/qa', async (req, res) => {
+    const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
+    const rl = checkRateLimit(`game-qa:${clientIp}`, 30);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Terlalu banyak pengujian QA. Tunggu ${rl.retryAfterSec} detik.` });
+      return;
+    }
+    const files = req.body?.files;
+    if (!files || typeof files !== 'object' || Array.isArray(files)) {
+      res.status(400).json({ error: 'Daftar file proyek tidak valid.' });
+      return;
+    }
+    const liveMetrics =
+      req.body?.liveMetrics && typeof req.body.liveMetrics === 'object'
+        ? (req.body.liveMetrics as LiveCanvasMetrics)
+        : undefined;
+    const report = await runGameQaSuite({
+      files: files as Record<string, string>,
+      liveMetrics,
+    });
+    res.json(report);
   });
 
   // In-memory virtual React + TypeScript bundler for sandboxed live preview & publishing (never executes user code)
@@ -745,6 +865,7 @@ async function startServer() {
         currentFiles,
         errorContext: errorContext || undefined,
         selectedElement: body.selectedElement ?? null,
+        forceGameMode: body.gameMode === true,
       });
 
       const specialistBadges = plan.specialists.map((s) => ({
@@ -763,6 +884,7 @@ async function startServer() {
           fileCount: plan.context.fileCount,
           entryFile: plan.context.entryFile,
         },
+        ...(plan.gamePlan ? { gamePlan: plan.gamePlan } : {}),
       });
 
       writeSse(res, {
@@ -1008,6 +1130,28 @@ async function startServer() {
         files: mergedFiles,
       });
 
+      const qaReport = plan.gamePlan
+        ? await runGameQaSuite({ files: mergedFiles })
+        : undefined;
+
+      if (qaReport && plan.gamePlan) {
+        plan.gamePlan.tasks = plan.gamePlan.tasks.map((t) => ({
+          ...t,
+          status: t.id === 'task_qa' ? (qaReport.ok ? 'done' : 'failed') : 'done',
+          attempts: 1,
+          updatedAt: Date.now(),
+        }));
+        plan.gamePlan.checkpoints.push({
+          id: `cp_done_${Date.now()}`,
+          taskId: 'task_qa',
+          label: qaReport.ok ? 'Build & QA selesai' : 'Build selesai dengan catatan QA',
+          timestamp: Date.now(),
+          fileCount: Object.keys(mergedFiles).length,
+          summary: `QA ${qaReport.score}/100 · Scorecard ${qaReport.scorecardAverage}/3`,
+        });
+        plan.gamePlan.updatedAt = Date.now();
+      }
+
       writeSse(res, {
         type: 'done',
         title,
@@ -1018,6 +1162,8 @@ async function startServer() {
         targetStack: plan.targetStack,
         stackReason: plan.stackReason,
         specialists: specialistBadges,
+        ...(plan.gamePlan ? { gamePlan: plan.gamePlan } : {}),
+        ...(qaReport ? { qaReport } : {}),
         validation: {
           ok: validation.ok,
           errorCount: validation.errors.length,

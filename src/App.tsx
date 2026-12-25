@@ -13,6 +13,7 @@ import {
   Download,
   Eye,
   FileCode2,
+  Gamepad2,
   Globe,
   History,
   LayoutDashboard,
@@ -42,6 +43,9 @@ import type {
   ChatAttachment,
   ChatMessage,
   CreditBalance,
+  GameDirectorPlan,
+  GameQaReport,
+  GameTelemetrySnapshot,
   LegalSection,
   RuntimeLogEntry,
   SelectedElement,
@@ -61,10 +65,12 @@ import {
   DEFAULT_SUPPORT_WHATSAPP,
 } from './types';
 import type { StarterTemplate } from './templates';
+import type { GameStarterTemplate } from './gameTemplates';
 import { HomeView } from './components/HomeView';
 import { ChatPanel } from './components/ChatPanel';
-import { PreviewPane } from './components/PreviewPane';
+import { PreviewPane, type PreviewGameCommand } from './components/PreviewPane';
 import { CodeEditorPane } from './components/CodeEditorPane';
+import { GameStudioPanel, type GameStudioCommand } from './components/GameStudioPanel';
 import { VersionDrawer } from './components/VersionDrawer';
 import { CustomerSupportWidget } from './components/CustomerSupportWidget';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -203,7 +209,7 @@ function BuilderApp() {
 
   // Workspace UI state
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('preview');
-  const [mobilePane, setMobilePane] = useState<'chat' | 'preview' | 'code'>('chat');
+  const [mobilePane, setMobilePane] = useState<'chat' | 'preview' | 'code' | 'game_studio'>('chat');
   const [viewport, setViewport] = useState<ViewportMode>('desktop');
   const [inspectEnabled, setInspectEnabled] = useState(false);
   const [selectedElement, setSelectedElement] = useState<SelectedElement | null>(null);
@@ -216,6 +222,12 @@ function BuilderApp() {
 
   const [logs, setLogs] = useState<RuntimeLogEntry[]>([]);
   const [dismissedErrorId, setDismissedErrorId] = useState<string | null>(null);
+
+  // Game Studio live state
+  const [gameMode, setGameMode] = useState(false);
+  const [gameTelemetry, setGameTelemetry] = useState<GameTelemetrySnapshot | null>(null);
+  const [gameCommand, setGameCommand] = useState<PreviewGameCommand | null>(null);
+  const gameCmdCounterRef = useRef(1);
 
   // Generation state
   const [isGenerating, setIsGenerating] = useState(false);
@@ -249,6 +261,11 @@ function BuilderApp() {
     window.setTimeout(() => {
       setToast((prev) => (prev === msg ? null : prev));
     }, 3200);
+  }, []);
+
+  const sendGameCommand = useCallback((command: GameStudioCommand) => {
+    gameCmdCounterRef.current += 1;
+    setGameCommand({ id: gameCmdCounterRef.current, command });
   }, []);
 
   const refreshCatalog = useCallback(async () => {
@@ -503,6 +520,7 @@ function BuilderApp() {
             errorContext,
             attachment,
             history,
+            gameMode: Boolean(gameMode || targetProject.isGame),
           }),
         });
 
@@ -521,6 +539,7 @@ function BuilderApp() {
         const decoder = new TextDecoder();
         let buffer = '';
         let receivedDone = false;
+        let latestGamePlan: GameDirectorPlan | undefined = undefined;
 
         while (true) {
           const { value, done } = await reader.read();
@@ -542,6 +561,14 @@ function BuilderApp() {
               if (event.targetStack) setActiveAutoStack(event.targetStack);
               if (event.stackReason) setActiveStackReason(event.stackReason);
               if (Array.isArray(event.specialists)) setActiveSpecialists(event.specialists);
+              if (event.gamePlan) {
+                latestGamePlan = event.gamePlan;
+                updateProjectById(targetProject.id, (proj) => ({
+                  ...proj,
+                  isGame: true,
+                  gamePlan: event.gamePlan,
+                }));
+              }
             } else if (event.type === 'status' && event.message) {
               setStatusMessage(event.message);
             } else if (event.type === 'file_start' && event.path) {
@@ -617,7 +644,10 @@ function BuilderApp() {
                   stackReason: event.stackReason,
                   specialists: event.specialists,
                   validation: event.validation,
+                  gamePlan: event.gamePlan || latestGamePlan,
+                  qaReport: event.qaReport,
                 };
+                const resolvedGamePlan = event.gamePlan || latestGamePlan || proj.gamePlan;
                 const updated: BuilderProject = {
                   ...proj,
                   ownerId: userProfile.uid,
@@ -629,6 +659,9 @@ function BuilderApp() {
                   versions: [...proj.versions, snapshot],
                   activeVersionId: snapshot.id,
                   messages: [...proj.messages, assistantMsg],
+                  isGame: Boolean(proj.isGame || resolvedGamePlan),
+                  gamePlan: resolvedGamePlan,
+                  lastQaReport: event.qaReport || proj.lastQaReport,
                 };
                 syncedProject = updated;
                 return updated;
@@ -711,7 +744,7 @@ function BuilderApp() {
         setActiveStackReason('');
       }
     },
-    [activeModel, creditBalance, firebaseUser, handleSignIn, showToast, updateProjectById, userProfile]
+    [activeModel, creditBalance, firebaseUser, gameMode, handleSignIn, showToast, updateProjectById, userProfile]
   );
 
   const runReviewBeforeBuild = useCallback(
@@ -971,10 +1004,40 @@ function BuilderApp() {
     setDismissedErrorId(null);
     setSelectedElement(null);
     setInspectEnabled(false);
+    setGameTelemetry(null);
+  };
+
+  const handleOpenGameTemplate = (template: GameStarterTemplate) => {
+    const proj = createProjectFromTemplate(
+      template.name,
+      template.summary,
+      template.files,
+      template.prompt
+    );
+    proj.isGame = true;
+    proj.stack = 'react-ts';
+    if (userProfile) {
+      proj.ownerId = userProfile.uid;
+      void syncProjectToFirestore(userProfile.uid, proj);
+    }
+    setProjects((prev) => [proj, ...prev]);
+    setActiveProjectId(proj.id);
+    setGameMode(true);
+    setGameTelemetry(null);
+    setAppView('builder');
+    setWorkspaceTab('preview');
+    setMobilePane('preview');
+    setLogs([]);
+    setDismissedErrorId(null);
+    setSelectedElement(null);
+    setInspectEnabled(false);
+    showToast(`Template game ${template.name} siap dimainkan`);
   };
 
   const handleOpenProject = (proj: BuilderProject) => {
     setActiveProjectId(proj.id);
+    setGameMode(Boolean(proj.isGame));
+    setGameTelemetry(null);
     setAppView('builder');
     setWorkspaceTab('preview');
     setLogs([]);
@@ -1463,6 +1526,7 @@ function BuilderApp() {
           }}
           onStartFromPrompt={handleStartFromPrompt}
           onOpenTemplate={handleOpenTemplate}
+          onOpenGameTemplate={handleOpenGameTemplate}
           onOpenProject={handleOpenProject}
           onDeleteProject={handleDeleteProject}
         />
@@ -1545,6 +1609,21 @@ function BuilderApp() {
             >
               <Code2 className="w-3.5 h-3.5" />
               <span>Kode</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setWorkspaceTab('game_studio');
+                setInspectEnabled(false);
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap ${
+                workspaceTab === 'game_studio'
+                  ? 'bg-white dark:bg-slate-900 text-cyan-600 dark:text-cyan-300 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              <Gamepad2 className="w-3.5 h-3.5" />
+              <span>Game Studio</span>
             </button>
           </div>
 
@@ -1689,12 +1768,13 @@ function BuilderApp() {
       </header>
 
       {/* Mobile Pane Switcher */}
-      <div className="md:hidden grid grid-cols-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] shrink-0">
+      <div className="md:hidden grid grid-cols-4 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] shrink-0">
         {(
           [
             { id: 'chat', label: 'Chat' },
             { id: 'preview', label: 'Pratinjau' },
             { id: 'code', label: 'Kode' },
+            { id: 'game_studio', label: 'Studio' },
           ] as const
         ).map((tab) => (
           <button
@@ -1705,6 +1785,10 @@ function BuilderApp() {
               if (tab.id === 'preview') setWorkspaceTab('preview');
               if (tab.id === 'code') {
                 setWorkspaceTab('code');
+                setInspectEnabled(false);
+              }
+              if (tab.id === 'game_studio') {
+                setWorkspaceTab('game_studio');
                 setInspectEnabled(false);
               }
             }}
@@ -1775,6 +1859,8 @@ function BuilderApp() {
               activeSpecialists={activeSpecialists}
               activeStack={activeAutoStack}
               activeStackReason={activeStackReason}
+              gameMode={gameMode}
+              onToggleGameMode={() => setGameMode((v) => !v)}
             />
           </ErrorBoundary>
         </div>
@@ -1784,28 +1870,7 @@ function BuilderApp() {
             mobilePane !== 'chat' ? 'flex' : 'hidden'
           } md:flex flex-1 flex-col min-w-0 h-full`}
         >
-          {workspaceTab === 'preview' ? (
-            <ErrorBoundary scope="preview" compact>
-              <PreviewPane
-                files={activeProject.files}
-                viewport={viewport}
-                inspectEnabled={inspectEnabled}
-                onInspectChange={setInspectEnabled}
-                onElementSelected={(el) => {
-                  setSelectedElement(el);
-                  setMobilePane('chat');
-                }}
-                logs={logs}
-                onLog={handleLog}
-                onClearLogs={() => {
-                  setLogs([]);
-                  setDismissedErrorId(null);
-                }}
-                onFixError={handleFixError}
-                isGenerating={isGenerating}
-              />
-            </ErrorBoundary>
-          ) : (
+          {workspaceTab === 'code' ? (
             <ErrorBoundary scope="editor" compact>
               <CodeEditorPane
                 files={activeProject.files}
@@ -1814,6 +1879,76 @@ function BuilderApp() {
                 onDeleteFile={handleDeleteFile}
               />
             </ErrorBoundary>
+          ) : (
+            <div className="flex-1 flex flex-col xl:flex-row min-h-0 min-w-0">
+              <div
+                className={
+                  workspaceTab === 'game_studio'
+                    ? 'h-[40%] xl:h-full xl:w-1/2 min-h-0 min-w-0 border-b xl:border-b-0 xl:border-r border-slate-200 dark:border-slate-800'
+                    : 'flex-1 min-h-0 min-w-0'
+                }
+              >
+                <ErrorBoundary scope="preview" compact>
+                  <PreviewPane
+                    files={activeProject.files}
+                    viewport={viewport}
+                    inspectEnabled={inspectEnabled}
+                    onInspectChange={setInspectEnabled}
+                    onElementSelected={(el) => {
+                      setSelectedElement(el);
+                      setMobilePane('chat');
+                    }}
+                    logs={logs}
+                    onLog={handleLog}
+                    onClearLogs={() => {
+                      setLogs([]);
+                      setDismissedErrorId(null);
+                    }}
+                    onFixError={handleFixError}
+                    isGenerating={isGenerating}
+                    onGameMetrics={setGameTelemetry}
+                    gameCommand={gameCommand}
+                  />
+                </ErrorBoundary>
+              </div>
+              {workspaceTab === 'game_studio' && (
+                <div className="flex-1 xl:w-1/2 min-h-0 min-w-0">
+                  <ErrorBoundary scope="game-studio" compact>
+                    <GameStudioPanel
+                      project={activeProject}
+                      firebaseUser={firebaseUser}
+                      isAdmin={isAdmin}
+                      telemetry={gameTelemetry}
+                      runtimeLogs={logs}
+                      onSendGameCommand={sendGameCommand}
+                      onInsertAssetFile={(filePath, code) => handleUpdateFile(filePath, code)}
+                      onQaReportUpdated={(report) =>
+                        updateProjectById(activeProject.id, (proj) => ({
+                          ...proj,
+                          lastQaReport: report,
+                        }))
+                      }
+                      onFixWithAi={(msg) => {
+                        if (!isGenerating) {
+                          void runBuildRequest(activeProject, msg, { errorContext: msg });
+                        }
+                      }}
+                      onResumeBuild={(prompt) => {
+                        if (!isGenerating) {
+                          void runBuildRequest(activeProject, prompt);
+                        }
+                      }}
+                      onOpenTemplate={handleOpenGameTemplate}
+                      onSwitchToPreview={() => {
+                        setWorkspaceTab('preview');
+                        setMobilePane('preview');
+                      }}
+                      onToast={showToast}
+                    />
+                  </ErrorBoundary>
+                </div>
+              )}
+            </div>
           )}
         </main>
       </div>

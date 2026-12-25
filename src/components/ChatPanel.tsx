@@ -8,6 +8,7 @@ import {
   ChevronUp,
   ClipboardCheck,
   Crosshair,
+  Gamepad2,
   Globe,
   History,
   ImagePlus,
@@ -67,6 +68,8 @@ interface ChatPanelProps {
   activeSpecialists: SpecialistBadge[];
   activeStack: TargetStack | null;
   activeStackReason: string;
+  gameMode?: boolean;
+  onToggleGameMode?: () => void;
 }
 
 function renderInlineMarkdown(text: string): React.ReactNode[] {
@@ -166,6 +169,8 @@ export function ChatPanel({
   activeSpecialists,
   activeStack,
   activeStackReason,
+  gameMode = false,
+  onToggleGameMode,
 }: ChatPanelProps) {
   const [input, setInput] = useState('');
   const [attachment, setAttachment] = useState<ChatAttachment | null>(null);
@@ -472,9 +477,28 @@ export function ChatPanel({
                 {msg.content}
               </div>
 
-              {(msg.specialists?.length || msg.validation || msg.targetStack) && msg.status !== 'error' && (
+              {(msg.specialists?.length || msg.validation || msg.targetStack || msg.gamePlan || msg.qaReport) && msg.status !== 'error' && (
                 <div className="space-y-0.5 text-[10px] text-slate-500 dark:text-slate-400">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    {msg.gamePlan && (
+                      <span className="inline-flex items-center gap-1 font-mono font-semibold text-cyan-700 dark:text-cyan-300">
+                        <Gamepad2 className="w-3 h-3" />
+                        <span>{msg.gamePlan.genreLabel}</span>
+                      </span>
+                    )}
+                    {msg.qaReport && (
+                      <span
+                        className={`font-mono font-semibold ${
+                          msg.qaReport.failCount > 0
+                            ? 'text-red-600 dark:text-red-400'
+                            : msg.qaReport.warnCount > 0
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : 'text-emerald-600 dark:text-emerald-400'
+                        }`}
+                      >
+                        QA {msg.qaReport.score}/100
+                      </span>
+                    )}
                     {msg.targetStack && (
                       <span
                         title={msg.stackReason || undefined}
@@ -819,6 +843,21 @@ export function ChatPanel({
                 <ClipboardCheck className="w-3.5 h-3.5" />
                 <span>Review dulu</span>
               </button>
+              {onToggleGameMode && (
+                <button
+                  type="button"
+                  onClick={onToggleGameMode}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    gameMode
+                      ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-500/40'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800 border border-transparent'
+                  }`}
+                  title="Aktifkan orkestrasi Three.js Game Director"
+                >
+                  <Gamepad2 className="w-3.5 h-3.5" />
+                  <span>Game 3D</span>
+                </button>
+              )}
             </div>
 
             {isGenerating ? (

@@ -1,0 +1,1233 @@
+import { useCallback, useEffect, useState } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  Activity,
+  AlertTriangle,
+  Box,
+  CheckCircle2,
+  ChevronRight,
+  Cpu,
+  FileCode2,
+  Gamepad2,
+  Layers,
+  Loader2,
+  Pause,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Terminal,
+  Volume2,
+  Wrench,
+  X,
+  XCircle,
+  Bug,
+  Eye,
+  Image as ImageIcon,
+  Plus,
+} from 'lucide-react';
+import type {
+  AssetProviderStatusItem,
+  BuilderProject,
+  GameQaReport,
+  GameSkillPackResponse,
+  GameSkillRecord,
+  GameTelemetrySnapshot,
+  RuntimeLogEntry,
+} from '../types';
+import { GAME_STARTER_TEMPLATES, type GameStarterTemplate } from '../gameTemplates';
+import { safeIdToken } from '../services/saasStore';
+
+export type GameStudioCommand = 'pause' | 'resume' | 'restart' | 'toggleDebug' | 'inspectCanvas';
+
+type StudioTab = 'skills' | 'director' | 'inspector' | 'assets' | 'qa';
+
+interface GameStudioPanelProps {
+  project: BuilderProject;
+  firebaseUser: User | null;
+  isAdmin: boolean;
+  telemetry: GameTelemetrySnapshot | null;
+  runtimeLogs: RuntimeLogEntry[];
+  onSendGameCommand: (cmd: GameStudioCommand) => void;
+  onInsertAssetFile: (filePath: string, code: string) => void;
+  onQaReportUpdated: (report: GameQaReport) => void;
+  onFixWithAi: (message: string) => void;
+  onResumeBuild: (prompt: string) => void;
+  onOpenTemplate: (template: GameStarterTemplate) => void;
+  onSwitchToPreview: () => void;
+  onToast: (msg: string) => void;
+}
+
+interface CommandLogItem {
+  id: string;
+  cmd: string;
+  output: string;
+  tone: 'ok' | 'info' | 'warn' | 'error';
+  ts: number;
+}
+
+interface AssetGenerationResult {
+  ok: boolean;
+  kind: 'model_3d' | 'texture_2d' | 'audio_sfx';
+  name: string;
+  providerUsed: string;
+  fallbackUsed: boolean;
+  reason?: string;
+  filePath: string;
+  code: string;
+  mimeType?: string;
+  dataUrl?: string;
+}
+
+const TAB_ITEMS: Array<{ id: StudioTab; label: string; icon: typeof Gamepad2 }> = [
+  { id: 'skills', label: 'Skills', icon: Layers },
+  { id: 'director', label: 'Director', icon: Cpu },
+  { id: 'inspector', label: 'Scene', icon: Activity },
+  { id: 'assets', label: 'Aset', icon: Box },
+  { id: 'qa', label: 'QA', icon: ShieldCheck },
+];
+
+export function GameStudioPanel({
+  project,
+  firebaseUser,
+  isAdmin,
+  telemetry,
+  runtimeLogs,
+  onSendGameCommand,
+  onInsertAssetFile,
+  onQaReportUpdated,
+  onFixWithAi,
+  onResumeBuild,
+  onOpenTemplate,
+  onSwitchToPreview,
+  onToast,
+}: GameStudioPanelProps) {
+  const [activeTab, setActiveTab] = useState<StudioTab>(
+    project.gamePlan ? 'director' : project.lastQaReport ? 'qa' : 'skills'
+  );
+
+  // Skills state
+  const [skillPack, setSkillPack] = useState<GameSkillPackResponse | null>(null);
+  const [skillsLoading, setSkillsLoading] = useState(false);
+  const [skillsError, setSkillsError] = useState('');
+  const [togglingSkillId, setTogglingSkillId] = useState<string | null>(null);
+  const [detailModal, setDetailModal] = useState<{ skill: GameSkillRecord; skillMd: string } | null>(
+    null
+  );
+  const [detailLoading, setDetailLoading] = useState(false);
+
+  // Asset Manager state
+  const [assetProviders, setAssetProviders] = useState<AssetProviderStatusItem[]>([]);
+  const [assetKind, setAssetKind] = useState<'model_3d' | 'texture_2d' | 'audio_sfx'>('model_3d');
+  const [assetName, setAssetName] = useState('LanternProp');
+  const [assetPrompt, setAssetPrompt] = useState('Lentera antik besi berkarat dengan cahaya hangat');
+  const [assetGenerating, setAssetGenerating] = useState(false);
+  const [lastAsset, setLastAsset] = useState<AssetGenerationResult | null>(null);
+
+  // QA state
+  const [qaRunning, setQaRunning] = useState(false);
+  const [qaReport, setQaReport] = useState<GameQaReport | null>(project.lastQaReport ?? null);
+
+  // Safe command runner state
+  const [cmdInput, setCmdInput] = useState('');
+  const [cmdLogs, setCmdLogs] = useState<CommandLogItem[]>([
+    {
+      id: 'init',
+      cmd: 'help',
+      output:
+        'Perintah aman: help · skills · assets · qa · bundle · status · inspect · restart',
+      tone: 'info',
+      ts: Date.now(),
+    },
+  ]);
+
+  useEffect(() => {
+    setQaReport(project.lastQaReport ?? null);
+  }, [project.id, project.lastQaReport]);
+
+  const loadSkills = useCallback(async () => {
+    setSkillsLoading(true);
+    setSkillsError('');
+    try {
+      const res = await fetch('/api/game/skills');
+      const data = (await res.json()) as GameSkillPackResponse & { error?: string };
+      if (!res.ok) throw new Error(data.error || 'Gagal memuat registry skill.');
+      setSkillPack(data);
+    } catch (err) {
+      setSkillsError(err instanceof Error ? err.message : 'Gagal memuat registry skill.');
+    } finally {
+      setSkillsLoading(false);
+    }
+  }, []);
+
+  const loadAssetStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/game/assets/status');
+      const data = (await res.json()) as { providers?: AssetProviderStatusItem[] };
+      if (res.ok && Array.isArray(data.providers)) {
+        setAssetProviders(data.providers);
+      }
+    } catch {
+      // Keep UI quiet on transient network errors
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadSkills();
+    void loadAssetStatus();
+  }, [loadAssetStatus, loadSkills]);
+
+  const handleOpenSkillDetail = async (skillId: string) => {
+    setDetailLoading(true);
+    try {
+      const res = await fetch(`/api/game/skills/${encodeURIComponent(skillId)}/detail`);
+      const data = (await res.json()) as {
+        skill?: GameSkillRecord;
+        skillMd?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.skill) {
+        throw new Error(data.error || 'Detail skill tidak ditemukan.');
+      }
+      setDetailModal({ skill: data.skill, skillMd: data.skillMd || '' });
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Gagal membaca SKILL.md');
+    } finally {
+      setDetailLoading(false);
+    }
+  };
+
+  const handleToggleSkill = async (skill: GameSkillRecord) => {
+    if (!isAdmin || !firebaseUser) return;
+    setTogglingSkillId(skill.id);
+    try {
+      const token = await safeIdToken(firebaseUser);
+      if (!token) throw new Error('Sesi tidak valid.');
+      const nextEnabled = skill.status !== 'active';
+      const res = await fetch(`/api/game/skills/${encodeURIComponent(skill.id)}/toggle`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ enabled: nextEnabled }),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok) throw new Error(data.error || 'Gagal memperbarui status skill.');
+      onToast(`Skill ${skill.id} ${nextEnabled ? 'diaktifkan' : 'dinonaktifkan'}.`);
+      await loadSkills();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Gagal mengubah status skill.');
+    } finally {
+      setTogglingSkillId(null);
+    }
+  };
+
+  const handleRunQa = useCallback(async () => {
+    setQaRunning(true);
+    try {
+      const res = await fetch('/api/game/qa', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          files: project.files,
+          liveMetrics: telemetry ?? undefined,
+        }),
+      });
+      const data = (await res.json()) as GameQaReport & { error?: string };
+      if (!res.ok) throw new Error(data.error || 'Gagal menjalankan pengujian QA.');
+      setQaReport(data);
+      onQaReportUpdated(data);
+      onToast(`QA selesai · Skor ${data.score}/100 (${data.passCount} lulus, ${data.failCount} gagal)`);
+      return data;
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Gagal menjalankan QA.');
+      return null;
+    } finally {
+      setQaRunning(false);
+    }
+  }, [onQaReportUpdated, onToast, project.files, telemetry]);
+
+  const handleGenerateAsset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!firebaseUser) {
+      onToast('Silakan masuk terlebih dahulu untuk membuat aset game.');
+      return;
+    }
+    const cleanName = assetName.trim() || 'GameAsset';
+    const cleanPrompt = assetPrompt.trim() || cleanName;
+    setAssetGenerating(true);
+    try {
+      const token = await safeIdToken(firebaseUser);
+      if (!token) throw new Error('Token sesi tidak valid.');
+      const res = await fetch('/api/game/assets/generate', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          kind: assetKind,
+          name: cleanName,
+          prompt: cleanPrompt,
+        }),
+      });
+      const data = (await res.json()) as AssetGenerationResult & { error?: string };
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Gagal membuat aset.');
+      setLastAsset(data);
+      onToast(
+        data.fallbackUsed
+          ? `Aset prosedural lokal dibuat: ${data.filePath}`
+          : `Aset ${data.providerUsed} siap: ${data.filePath}`
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Gagal membuat aset game.');
+    } finally {
+      setAssetGenerating(false);
+    }
+  };
+
+  const pushCmdLog = (cmd: string, output: string, tone: CommandLogItem['tone']) => {
+    setCmdLogs((prev) => [
+      ...prev.slice(-29),
+      { id: `cmd_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, cmd, output, tone, ts: Date.now() },
+    ]);
+  };
+
+  const handleRunSafeCommand = async (raw: string) => {
+    const cmd = raw.trim().toLowerCase();
+    if (!cmd) return;
+    setCmdInput('');
+
+    if (cmd === 'help') {
+      pushCmdLog(
+        cmd,
+        'Perintah tersedia:\n- help: daftar perintah aman\n- skills: ringkasan 10 skill Three.js & status keamanan\n- assets: status Tripo / Gemini Image / ElevenLabs / Procedural\n- qa: jalankan 12-step automated QA\n- bundle: uji kompilasi esbuild virtual\n- status: info proyek, file, error runtime\n- inspect: uji piksel WebGL & statistik scene\n- restart: muat ulang state game di pratinjau',
+        'info'
+      );
+      return;
+    }
+
+    if (cmd === 'skills') {
+      const pack = skillPack;
+      if (!pack) {
+        pushCmdLog(cmd, 'Registry skill belum termuat. Coba muat ulang tab Skills.', 'warn');
+        return;
+      }
+      pushCmdLog(
+        cmd,
+        `Pack: ${pack.packName} v${pack.packVersion} (${pack.sourceCommit.slice(0, 7)})\nTotal: ${pack.totalSkills}/${pack.expectedCount} · Aktif: ${pack.activeSkills} · Diblokir: ${pack.blockedSkills}\n` +
+          pack.skills.map((s) => `  [${s.status}] ${s.id} (${s.security.riskLevel})`).join('\n'),
+        pack.blockedSkills > 0 ? 'warn' : 'ok'
+      );
+      return;
+    }
+
+    if (cmd === 'assets') {
+      const lines = assetProviders.map(
+        (p) => `  [${p.configured ? 'READY' : 'FALLBACK'}] ${p.name} -> ${p.fallbackMode}`
+      );
+      pushCmdLog(cmd, lines.join('\n') || 'Status provider belum tersedia.', 'info');
+      return;
+    }
+
+    if (cmd === 'status') {
+      const fileCount = Object.keys(project.files).length;
+      const errCount = runtimeLogs.filter((l) => l.level === 'error').length;
+      pushCmdLog(
+        cmd,
+        `Proyek: ${project.name}\nFile: ${fileCount} · Versi: v${project.versions.length} · Error runtime: ${errCount}\nCanvas: ${
+          telemetry?.canvasFound ? `${telemetry.width}x${telemetry.height} (WebGL: ${telemetry.hasWebgl ? 'ya' : 'tidak'})` : 'belum terdeteksi'
+        }`,
+        errCount > 0 ? 'warn' : 'ok'
+      );
+      return;
+    }
+
+    if (cmd === 'inspect') {
+      onSendGameCommand('inspectCanvas');
+      pushCmdLog(cmd, 'Perintah uji piksel & metrik dikirim ke pratinjau game.', 'ok');
+      return;
+    }
+
+    if (cmd === 'restart') {
+      onSendGameCommand('restart');
+      pushCmdLog(cmd, 'Perintah restart dikirim ke window.__nvGame.', 'ok');
+      return;
+    }
+
+    if (cmd === 'qa') {
+      pushCmdLog(cmd, 'Menjalankan 12-step automated QA...', 'info');
+      const rep = await handleRunQa();
+      if (rep) {
+        pushCmdLog(
+          cmd,
+          `QA Skor: ${rep.score}/100 · Scorecard: ${rep.scorecardAverage}/3\nLulus: ${rep.passCount} · Peringatan: ${rep.warnCount} · Gagal: ${rep.failCount}`,
+          rep.failCount > 0 ? 'error' : rep.warnCount > 0 ? 'warn' : 'ok'
+        );
+      }
+      return;
+    }
+
+    if (cmd === 'bundle') {
+      pushCmdLog(cmd, 'Menguji bundle virtual esbuild...', 'info');
+      try {
+        const res = await fetch('/api/preview/bundle', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ files: project.files }),
+        });
+        const data = (await res.json()) as { ok?: boolean; error?: string; diagnostics?: string[] };
+        if (!res.ok || !data.ok) {
+          pushCmdLog(cmd, `Bundle gagal: ${data.error || data.diagnostics?.join('; ') || 'error'}`, 'error');
+        } else {
+          pushCmdLog(cmd, 'Bundle berhasil diverifikasi tanpa error kompilasi.', 'ok');
+        }
+      } catch (err) {
+        pushCmdLog(cmd, err instanceof Error ? err.message : 'Gagal menghubungi bundler.', 'error');
+      }
+      return;
+    }
+
+    pushCmdLog(cmd, `Perintah "${cmd}" tidak diizinkan. Ketik "help" untuk daftar perintah aman.`, 'warn');
+  };
+
+  const selectedSkillsSet = new Set(project.gamePlan?.selectedSkills || []);
+  const runtimeErrors = runtimeLogs.filter((l) => l.level === 'error');
+  const fileCount = Object.keys(project.files).length;
+
+  return (
+    <div className="flex flex-col h-full bg-[#fafafb] dark:bg-[#0b0d11] text-slate-900 dark:text-slate-100 min-w-0">
+      {/* Studio Header & Sub-Tabs */}
+      <div className="border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] shrink-0">
+        <div className="px-4 py-2.5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <Gamepad2 className="w-4 h-4 text-blue-600 dark:text-cyan-400 shrink-0" />
+            <span className="text-xs font-bold tracking-tight truncate">Game Dev Studio</span>
+            {project.gamePlan && (
+              <span className="hidden sm:inline text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                · {project.gamePlan.genreLabel}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={onSwitchToPreview}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <Eye className="w-3 h-3" />
+              <span>Layar Penuh</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="px-2 flex items-center gap-1 overflow-x-auto">
+          {TAB_ITEMS.map(({ id, label, icon: Icon }) => {
+            const active = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setActiveTab(id)}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                  active
+                    ? 'border-blue-600 dark:border-cyan-400 text-blue-600 dark:text-cyan-300'
+                    : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{label}</span>
+                {id === 'skills' && skillPack && (
+                  <span className="font-mono text-[10px] opacity-70">{skillPack.activeSkills}</span>
+                )}
+                {id === 'qa' && qaReport && (
+                  <span
+                    className={`font-mono text-[10px] ${
+                      qaReport.failCount > 0
+                        ? 'text-red-500'
+                        : qaReport.warnCount > 0
+                          ? 'text-amber-500'
+                          : 'text-emerald-500'
+                    }`}
+                  >
+                    {qaReport.score}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Scrollable Body */}
+      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        {/* TAB 1: SKILLS REGISTRY */}
+        {activeTab === 'skills' && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold">Registry Three.js Game Skills</h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {skillPack
+                    ? `${skillPack.packName} v${skillPack.packVersion} · commit ${skillPack.sourceCommit.slice(0, 7)} · ${skillPack.activeSkills}/${skillPack.expectedCount} aktif`
+                    : 'Memuat 10 skill game development terverifikasi...'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadSkills()}
+                disabled={skillsLoading}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#11141b] hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${skillsLoading ? 'animate-spin' : ''}`} />
+                <span>Segarkan</span>
+              </button>
+            </div>
+
+            {skillsError && (
+              <div className="p-3 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
+                {skillsError}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-2.5">
+              {(skillPack?.skills || []).map((skill) => {
+                const isSelectedByDirector = selectedSkillsSet.has(skill.id);
+                return (
+                  <div
+                    key={skill.id}
+                    className={`rounded-xl border p-3.5 bg-white dark:bg-[#11141b] transition-colors ${
+                      isSelectedByDirector
+                        ? 'border-blue-400/70 dark:border-cyan-500/50'
+                        : 'border-slate-200 dark:border-slate-800'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-xs font-bold text-slate-900 dark:text-white">
+                            {skill.id}
+                          </span>
+                          <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                            v{skill.version}
+                          </span>
+                          <span
+                            className={`inline-flex items-center gap-1 text-[10px] font-medium ${
+                              skill.security.safe
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-red-600 dark:text-red-400'
+                            }`}
+                          >
+                            {skill.security.safe ? (
+                              <ShieldCheck className="w-3 h-3" />
+                            ) : (
+                              <ShieldAlert className="w-3 h-3" />
+                            )}
+                            <span>
+                              {skill.security.safe
+                                ? `Aman (${skill.security.scannedFiles} file)`
+                                : 'Diblokir'}
+                            </span>
+                          </span>
+                          {isSelectedByDirector && (
+                            <span className="text-[10px] font-semibold text-blue-600 dark:text-cyan-300">
+                              Dipilih Director
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-2">
+                          {skill.description}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                          <span>Fase: {skill.phase}</span>
+                          <span>Ref: {skill.references.length}</span>
+                          <span>Script: {skill.scripts.length}</span>
+                          <span>Aset: {skill.assets.length}</span>
+                          {skill.hasStarterKit && (
+                            <span className="text-blue-600 dark:text-cyan-400">Starter Kit</span>
+                          )}
+                          {skill.hasVfxKit && (
+                            <span className="text-blue-600 dark:text-cyan-400">VFX Kit</span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col items-end gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenSkillDetail(skill.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <FileCode2 className="w-3 h-3" />
+                          <span>SKILL.md</span>
+                        </button>
+                        {isAdmin && skill.status !== 'blocked' && (
+                          <button
+                            type="button"
+                            disabled={togglingSkillId === skill.id}
+                            onClick={() => void handleToggleSkill(skill)}
+                            className={`px-2.5 py-1 rounded-md text-[10px] font-semibold cursor-pointer ${
+                              skill.status === 'active'
+                                ? 'text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-800/50'
+                                : 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-800/50'
+                            }`}
+                          >
+                            {togglingSkillId === skill.id
+                              ? '...'
+                              : skill.status === 'active'
+                                ? 'Nonaktifkan'
+                                : 'Aktifkan'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 2: GAME DIRECTOR & TASKS + SAFE COMMAND RUNNER */}
+        {activeTab === 'director' && (
+          <div className="space-y-4">
+            {project.gamePlan ? (
+              <>
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] p-4 space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="text-[10px] font-mono uppercase tracking-wider text-blue-600 dark:text-cyan-400">
+                        threejs-game-director
+                      </p>
+                      <h3 className="text-sm font-bold mt-0.5">{project.gamePlan.genreLabel}</h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        Runtime: {project.gamePlan.runtimeMode} · Kompleksitas:{' '}
+                        {project.gamePlan.complexity.toUpperCase()}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onResumeBuild(
+                          `Lanjutkan dan sempurnakan proyek game "${project.name}" (${project.gamePlan?.genreLabel}) sesuai checklist Game Director yang belum selesai. Pastikan kualitas visual AAA, pencahayaan hangat-dingin, audio Web Audio API, dan hook window.__nvGame aktif.`
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white cursor-pointer shrink-0"
+                    >
+                      <Play className="w-3 h-3 fill-current" />
+                      <span>Lanjutkan Build</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs pt-2 border-t border-slate-100 dark:border-slate-800">
+                    <div>
+                      <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                        Core Loop
+                      </span>
+                      <p className="text-slate-700 dark:text-slate-300 mt-0.5">
+                        {project.gamePlan.designBrief.coreLoop}
+                      </p>
+                    </div>
+                    <div>
+                      <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                        Kontrol &amp; Kamera
+                      </span>
+                      <p className="text-slate-700 dark:text-slate-300 mt-0.5">
+                        {project.gamePlan.designBrief.controls} ·{' '}
+                        {project.gamePlan.designBrief.cameraStyle}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] p-4 space-y-2.5">
+                  <h4 className="text-xs font-bold">Antrean Tugas &amp; Dependensi</h4>
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                    {project.gamePlan.tasks.map((task) => (
+                      <div key={task.id} className="py-2 flex items-start justify-between gap-3">
+                        <div className="flex items-start gap-2 min-w-0">
+                          {task.status === 'done' ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 mt-0.5 shrink-0" />
+                          ) : task.status === 'failed' ? (
+                            <XCircle className="w-3.5 h-3.5 text-red-500 mt-0.5 shrink-0" />
+                          ) : task.status === 'in_progress' ? (
+                            <Loader2 className="w-3.5 h-3.5 text-blue-500 animate-spin mt-0.5 shrink-0" />
+                          ) : (
+                            <ChevronRight className="w-3.5 h-3.5 text-slate-400 mt-0.5 shrink-0" />
+                          )}
+                          <div className="min-w-0">
+                            <p className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                              {task.title}
+                            </p>
+                            <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                              {task.skillId}
+                              {task.dependsOn.length > 0
+                                ? ` · tunggu: ${task.dependsOn.join(', ')}`
+                                : ''}
+                            </p>
+                          </div>
+                        </div>
+                        <span className="text-[10px] font-mono text-slate-500 shrink-0">
+                          {task.attempts}/{task.maxAttempts}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {project.gamePlan.checkpoints.length > 0 && (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] p-4 space-y-2">
+                    <h4 className="text-xs font-bold">Checkpoint Build</h4>
+                    <div className="space-y-1.5">
+                      {project.gamePlan.checkpoints.map((cp) => (
+                        <div
+                          key={cp.id}
+                          className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300"
+                        >
+                          <span className="truncate">{cp.label}</span>
+                          <span className="font-mono text-[10px] text-slate-400 shrink-0">
+                            {cp.fileCount} file
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white/70 dark:bg-[#11141b]/70 p-5 text-center space-y-2.5">
+                <Gamepad2 className="w-6 h-6 text-blue-600 dark:text-cyan-400 mx-auto" />
+                <p className="text-xs font-semibold">Belum ada rencana Game Director pada proyek ini</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
+                  Aktifkan mode <strong>Game 3D</strong> di panel chat atau kirim ide game seperti
+                  &ldquo;Buat game horror 3D 5 level&rdquo;, atau buka starter template di tab Scene.
+                </p>
+              </div>
+            )}
+
+            {/* Safe Command Runner */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-[#0c1018] text-slate-200 overflow-hidden">
+              <div className="px-3.5 py-2 border-b border-slate-800 flex items-center justify-between text-[11px] font-mono">
+                <div className="flex items-center gap-1.5 text-cyan-400">
+                  <Terminal className="w-3.5 h-3.5" />
+                  <span>Command Runner Aman (Whitelist)</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {(['skills', 'qa', 'bundle', 'inspect'] as const).map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => void handleRunSafeCommand(preset)}
+                      className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-200 cursor-pointer"
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="p-3 font-mono text-[11px] space-y-2 max-h-52 overflow-y-auto">
+                {cmdLogs.map((item) => (
+                  <div key={item.id} className="space-y-0.5">
+                    <div className="text-slate-500">$ {item.cmd}</div>
+                    <pre
+                      className={`whitespace-pre-wrap break-words ${
+                        item.tone === 'error'
+                          ? 'text-red-400'
+                          : item.tone === 'warn'
+                            ? 'text-amber-300'
+                            : item.tone === 'ok'
+                              ? 'text-emerald-400'
+                              : 'text-slate-300'
+                      }`}
+                    >
+                      {item.output}
+                    </pre>
+                  </div>
+                ))}
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleRunSafeCommand(cmdInput);
+                }}
+                className="border-t border-slate-800 px-3 py-2 flex items-center gap-2"
+              >
+                <span className="font-mono text-xs text-cyan-400">$</span>
+                <input
+                  type="text"
+                  value={cmdInput}
+                  onChange={(e) => setCmdInput(e.target.value)}
+                  placeholder="help, skills, assets, qa, bundle, status, inspect, restart"
+                  className="flex-1 bg-transparent font-mono text-xs text-white placeholder:text-slate-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="px-2.5 py-1 rounded bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 font-mono text-[11px] cursor-pointer"
+                >
+                  Run
+                </button>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 3: SCENE INSPECTOR & STARTERS */}
+        {activeTab === 'inspector' && (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold">Live Scene Inspector</h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Telemetri WebGL real-time dari pratinjau terisolasi ({fileCount} file)
+                  </p>
+                </div>
+                <span
+                  className={`text-[11px] font-mono ${
+                    telemetry?.canvasFound
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-slate-400'
+                  }`}
+                >
+                  {telemetry?.canvasFound ? 'Canvas aktif' : 'Menunggu canvas'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+                {[
+                  ['Resolusi', telemetry?.canvasFound ? `${telemetry.width}×${telemetry.height}` : '—'],
+                  ['WebGL', telemetry ? (telemetry.hasWebgl ? 'Aktif' : 'Nonaktif') : '—'],
+                  ['Mode', telemetry?.mode || '—'],
+                  ['Level', telemetry?.level ?? '—'],
+                  ['Skor', telemetry?.score ?? '—'],
+                  ['HP', telemetry?.health !== undefined ? `${telemetry.health}/${telemetry.maxHealth ?? 100}` : '—'],
+                  ['FPS', telemetry?.fps ?? '—'],
+                  ['Draw Calls', telemetry?.drawCalls ?? '—'],
+                  ['Triangles', telemetry?.triangles ?? '—'],
+                  ['Geometries', telemetry?.geometries ?? '—'],
+                  ['Textures', telemetry?.textures ?? '—'],
+                  ['Objects', telemetry?.objects ?? '—'],
+                ].map(([label, val]) => (
+                  <div
+                    key={String(label)}
+                    className="rounded-lg bg-slate-50 dark:bg-[#161b25] border border-slate-200/70 dark:border-slate-800 px-3 py-2"
+                  >
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400">{label}</div>
+                    <div className="font-mono font-semibold text-xs mt-0.5 tabular-nums">
+                      {String(val)}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {telemetry?.pixelVariance !== undefined && (
+                <div
+                  className={`text-xs px-3 py-2 rounded-lg border ${
+                    telemetry.isBlank
+                      ? 'bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-900 text-red-700 dark:text-red-300'
+                      : 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300'
+                  }`}
+                >
+                  Uji piksel canvas: variansi <strong>{telemetry.pixelVariance.toFixed(2)}</strong> ·{' '}
+                  {telemetry.isBlank
+                    ? 'Kemungkinan layar blank/hitam — periksa kamera atau lampu.'
+                    : 'Render visual terdeteksi aktif.'}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => onSendGameCommand('pause')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <Pause className="w-3.5 h-3.5" />
+                  <span>Pause</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSendGameCommand('resume')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  <span>Resume</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSendGameCommand('restart')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Restart</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSendGameCommand('toggleDebug')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <Bug className="w-3.5 h-3.5" />
+                  <span>Toggle Debug</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSendGameCommand('inspectCanvas')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Uji Piksel Canvas</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Starter Game Templates */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] p-4 space-y-3">
+              <div>
+                <h4 className="text-xs font-bold">Template Game 3D Siap Main</h4>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Buka template Three.js lengkap sebagai proyek baru untuk diuji atau dikembangkan.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 gap-2.5">
+                {GAME_STARTER_TEMPLATES.map((tpl) => (
+                  <div
+                    key={tpl.id}
+                    className="flex items-center justify-between gap-3 p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-[#151a24]"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold truncate">{tpl.name}</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {tpl.genreLabel} · {Object.keys(tpl.files).length} file
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onOpenTemplate(tpl)}
+                      className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 dark:bg-cyan-500 text-white dark:text-[#07090d] hover:opacity-90 cursor-pointer shrink-0"
+                    >
+                      Buka
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 4: ASSET MANAGER */}
+        {activeTab === 'assets' && (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] p-4 space-y-2.5">
+              <h3 className="text-sm font-semibold">Status Generator Aset</h3>
+              <div className="space-y-1.5">
+                {assetProviders.map((prov) => (
+                  <div
+                    key={prov.id}
+                    className="flex items-center justify-between gap-2 text-xs py-1 border-b border-slate-100 dark:border-slate-800/70 last:border-0"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-medium text-slate-800 dark:text-slate-200">{prov.name}</p>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                        Fallback: {prov.fallbackMode}
+                      </p>
+                    </div>
+                    <span
+                      className={`text-[10px] font-mono shrink-0 ${
+                        prov.configured
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-amber-600 dark:text-amber-400'
+                      }`}
+                    >
+                      {prov.configured ? 'API Aktif' : 'Procedural'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <form
+              onSubmit={handleGenerateAsset}
+              className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] p-4 space-y-3"
+            >
+              <h4 className="text-xs font-bold">Buat Aset &amp; Sisipkan ke Proyek</h4>
+
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { id: 'model_3d', label: 'Model 3D', icon: Box },
+                    { id: 'texture_2d', label: 'Tekstur PBR', icon: ImageIcon },
+                    { id: 'audio_sfx', label: 'Audio SFX', icon: Volume2 },
+                  ] as const
+                ).map(({ id, label, icon: Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setAssetKind(id)}
+                    className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-medium border cursor-pointer ${
+                      assetKind === id
+                        ? 'border-blue-600 dark:border-cyan-400 bg-blue-50 dark:bg-cyan-500/10 text-blue-700 dark:text-cyan-300'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    <span>{label}</span>
+                  </button>
+                ))}
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                  Nama Aset
+                </label>
+                <input
+                  type="text"
+                  value={assetName}
+                  onChange={(e) => setAssetName(e.target.value)}
+                  placeholder="mis. HauntedDoor, WoodPlank, Footstep"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#161b25] text-xs focus:outline-none focus:border-blue-500"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                  Deskripsi / Prompt Aset
+                </label>
+                <textarea
+                  rows={2}
+                  value={assetPrompt}
+                  onChange={(e) => setAssetPrompt(e.target.value)}
+                  placeholder="Jelaskan gaya visual, material, warna, atau karakteristik suara..."
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#161b25] text-xs resize-none focus:outline-none focus:border-blue-500"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={assetGenerating}
+                className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white cursor-pointer disabled:opacity-50"
+              >
+                {assetGenerating ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
+                )}
+                <span>{assetGenerating ? 'Membuat aset...' : 'Generate Aset'}</span>
+              </button>
+            </form>
+
+            {lastAsset && (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold font-mono truncate">{lastAsset.filePath}</p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Sumber: {lastAsset.providerUsed}
+                      {lastAsset.reason ? ` · ${lastAsset.reason}` : ''}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onInsertAssetFile(lastAsset.filePath, lastAsset.code);
+                      onToast(`Disisipkan ke proyek: ${lastAsset.filePath}`);
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Sisipkan</span>
+                  </button>
+                </div>
+                <pre className="p-3 rounded-lg bg-[#0c1018] text-slate-200 font-mono text-[10px] overflow-auto max-h-52">
+                  {lastAsset.code}
+                </pre>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 5: QA & RELEASE */}
+        {activeTab === 'qa' && (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] p-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold">Automated 12-Step QA &amp; Scorecard</h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {qaReport
+                    ? `Skor ${qaReport.score}/100 · Visual Scorecard ${qaReport.scorecardAverage}/3 · Playwright: ${
+                        qaReport.playwrightAvailable ? 'Tersedia' : 'Statik + Live Bridge'
+                      }`
+                    : 'Jalankan audit otomatis sebelum rilis game.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={qaRunning || fileCount === 0}
+                onClick={() => void handleRunQa()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white cursor-pointer disabled:opacity-50"
+              >
+                {qaRunning ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                )}
+                <span>{qaRunning ? 'Menguji...' : 'Jalankan QA'}</span>
+              </button>
+            </div>
+
+            {runtimeErrors.length > 0 && (
+              <div className="rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/80 dark:bg-red-950/30 p-3 flex items-center justify-between gap-3 text-xs">
+                <span className="text-red-700 dark:text-red-300">
+                  Terdeteksi {runtimeErrors.length} error runtime di pratinjau.
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onFixWithAi(
+                      `Perbaiki error runtime berikut pada game "${project.name}":\n${runtimeErrors
+                        .slice(-3)
+                        .map((e) => `- ${e.message}`)
+                        .join('\n')}`
+                    )
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-red-600 text-white font-semibold cursor-pointer shrink-0"
+                >
+                  <Wrench className="w-3 h-3" />
+                  <span>Perbaiki dengan AI</span>
+                </button>
+              </div>
+            )}
+
+            {qaReport && (
+              <>
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] p-4 space-y-2.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <h4 className="font-bold">Checklist 12 Tahap</h4>
+                    <span className="font-mono text-slate-500">
+                      {qaReport.passCount}✓ · {qaReport.warnCount}! · {qaReport.failCount}✕
+                    </span>
+                  </div>
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                    {qaReport.checks.map((chk) => (
+                      <div key={chk.id} className="py-2 flex items-start justify-between gap-3">
+                        <div className="flex items-start gap-2 min-w-0">
+                          {chk.status === 'pass' ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 mt-0.5 shrink-0" />
+                          ) : chk.status === 'warn' ? (
+                            <AlertTriangle className="w-3.5 h-3.5 text-amber-500 mt-0.5 shrink-0" />
+                          ) : (
+                            <XCircle className="w-3.5 h-3.5 text-red-500 mt-0.5 shrink-0" />
+                          )}
+                          <div className="min-w-0">
+                            <p className="text-xs font-medium">
+                              {chk.step}. {chk.name}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {chk.details}
+                            </p>
+                          </div>
+                        </div>
+                        {chk.status !== 'pass' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onFixWithAi(
+                                `Perbaiki temuan QA "${chk.name}": ${chk.details}${
+                                  chk.fixHint ? ` (${chk.fixHint})` : ''
+                                }`
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-semibold text-blue-600 dark:text-cyan-300 hover:bg-blue-50 dark:hover:bg-cyan-500/10 cursor-pointer shrink-0"
+                          >
+                            <Wrench className="w-3 h-3" />
+                            <span>Fix</span>
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] p-4 space-y-2.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <h4 className="font-bold">Visual Scorecard (10 Kategori, 0–3)</h4>
+                    <span className="font-mono font-semibold text-blue-600 dark:text-cyan-400">
+                      {qaReport.scorecardAverage}/3
+                    </span>
+                  </div>
+                  <div className="space-y-2">
+                    {qaReport.scorecard.map((item) => (
+                      <div key={item.id} className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-medium text-slate-700 dark:text-slate-300">
+                            {item.label}
+                          </span>
+                          <span className="font-mono text-slate-500">{item.score}/3</span>
+                        </div>
+                        <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${
+                              item.score >= 3
+                                ? 'bg-emerald-500 w-full'
+                                : item.score === 2
+                                  ? 'bg-blue-500 w-2/3'
+                                  : item.score === 1
+                                    ? 'bg-amber-500 w-1/3'
+                                    : 'bg-red-500 w-1'
+                            }`}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* SKILL.md Detail Modal */}
+      {(detailModal || detailLoading) && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl max-h-[85vh] rounded-2xl bg-white dark:bg-[#11141b] border border-slate-200 dark:border-slate-700 flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="font-mono text-xs font-bold truncate">
+                  {detailModal ? `${detailModal.skill.id} · v${detailModal.skill.version}` : 'Memuat...'}
+                </p>
+                {detailModal && (
+                  <p className="text-[10px] font-mono text-slate-500 truncate">
+                    hash: {detailModal.skill.contentHash.slice(0, 16)} · risiko:{' '}
+                    {detailModal.skill.security.riskLevel}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailModal(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                aria-label="Tutup detail skill"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4">
+              {detailLoading ? (
+                <div className="flex items-center gap-2 text-xs text-slate-500">
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Membaca SKILL.md...</span>
+                </div>
+              ) : (
+                <pre className="font-mono text-[11px] leading-relaxed text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words">
+                  {detailModal?.skillMd}
+                </pre>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

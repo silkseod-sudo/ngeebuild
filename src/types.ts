@@ -72,6 +72,8 @@ export interface ChatMessage {
   stackReason?: string;
   specialists?: SpecialistBadge[];
   validation?: BuildValidationSummary;
+  gamePlan?: GameDirectorPlan;
+  qaReport?: GameQaReport;
 }
 
 export interface ProjectVersion {
@@ -98,10 +100,164 @@ export interface BuilderProject {
   publishedSlug?: string;
   customDomain?: string;
   stack?: TargetStack;
+  isGame?: boolean;
+  gamePlan?: GameDirectorPlan;
+  lastQaReport?: GameQaReport;
 }
 
 export type ViewportMode = 'desktop' | 'tablet' | 'mobile';
-export type WorkspaceTab = 'preview' | 'code';
+export type WorkspaceTab = 'preview' | 'code' | 'game_studio';
+
+// --- Three.js Game Engine & Skills Types ---
+export interface GameSkillSecuritySummary {
+  safe: boolean;
+  riskLevel: 'low' | 'medium' | 'high';
+  scannedFiles: number;
+  findings: Array<{
+    severity: 'info' | 'warning' | 'critical';
+    rule: string;
+    file: string;
+    line: number;
+    snippet: string;
+  }>;
+  scannedAt: number;
+}
+
+export interface GameSkillRecord {
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+  contentHash: string;
+  phase: string;
+  status: 'discovered' | 'active' | 'disabled' | 'blocked';
+  security: GameSkillSecuritySummary;
+  references: string[];
+  scripts: string[];
+  assets: string[];
+  hasStarterKit: boolean;
+  hasVfxKit: boolean;
+  skillMdBytes: number;
+  discoveredAt: number;
+}
+
+export interface GameSkillPackResponse {
+  packName: string;
+  packVersion: string;
+  sourceCommit: string;
+  totalSkills: number;
+  activeSkills: number;
+  blockedSkills: number;
+  expectedCount: number;
+  allExpectedPresent: boolean;
+  skills: GameSkillRecord[];
+}
+
+export interface GameBuildTask {
+  id: string;
+  title: string;
+  skillId: string;
+  dependsOn: string[];
+  status: 'pending' | 'in_progress' | 'done' | 'failed' | 'skipped';
+  attempts: number;
+  maxAttempts: number;
+  outputFiles: string[];
+  error?: string;
+  updatedAt: number;
+}
+
+export interface GameBuildCheckpoint {
+  id: string;
+  taskId: string;
+  label: string;
+  timestamp: number;
+  fileCount: number;
+  summary: string;
+}
+
+export interface GameDirectorPlan {
+  isGameRequest: boolean;
+  genre: string;
+  genreLabel: string;
+  runtimeMode: 'threejs-3d' | 'canvas-2d';
+  complexity: 'prototype' | 'standard' | 'aaa';
+  selectedSkills: string[];
+  skillReasons: Record<string, string>;
+  designBrief: {
+    playerPromise: string;
+    coreLoop: string;
+    controls: string;
+    cameraStyle: string;
+    targetSystems: string[];
+  };
+  tasks: GameBuildTask[];
+  checkpoints: GameBuildCheckpoint[];
+  contextSummary: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface GameQaCheckItem {
+  id: string;
+  step: number;
+  name: string;
+  status: 'pass' | 'warn' | 'fail';
+  details: string;
+  fixHint?: string;
+}
+
+export interface GameQaReport {
+  ok: boolean;
+  score: number;
+  passCount: number;
+  warnCount: number;
+  failCount: number;
+  playwrightAvailable: boolean;
+  bundleVerified: boolean;
+  checks: GameQaCheckItem[];
+  scorecard: Array<{
+    id: string;
+    label: string;
+    score: number;
+    note: string;
+  }>;
+  scorecardAverage: number;
+  runtime: 'threejs-3d' | 'canvas-2d' | 'web';
+  recommendations: string[];
+  generatedAt: number;
+}
+
+export interface GameTelemetrySnapshot {
+  canvasFound: boolean;
+  width: number;
+  height: number;
+  hasWebgl: boolean;
+  pixelVariance?: number;
+  isBlank?: boolean;
+  mode?: string;
+  level?: number;
+  score?: number;
+  health?: number;
+  maxHealth?: number;
+  fps?: number;
+  drawCalls?: number;
+  triangles?: number;
+  geometries?: number;
+  textures?: number;
+  objects?: number;
+  seed?: number;
+  hasTestHook: boolean;
+  updatedAt: number;
+}
+
+export interface AssetProviderStatusItem {
+  id: 'tripo' | 'gemini_image' | 'elevenlabs' | 'procedural';
+  name: string;
+  kind: 'model_3d' | 'texture_2d' | 'audio_sfx' | 'all';
+  configured: boolean;
+  envVar: string | null;
+  fallbackMode: string;
+}
 
 export interface StreamUsageStats {
   promptTokens: number;
@@ -124,6 +280,8 @@ export interface StreamBuildEvent {
   stackReason?: string;
   specialists?: SpecialistBadge[];
   planSteps?: string[];
+  gamePlan?: GameDirectorPlan;
+  qaReport?: GameQaReport;
   validation?: BuildValidationSummary;
   providerId?: 'bankai' | 'gemini';
   modelId?: string;

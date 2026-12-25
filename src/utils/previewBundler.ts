@@ -232,12 +232,102 @@ function buildBridgeScript(): string {
   document.addEventListener('click', handleClick, true);
   document.addEventListener('mouseleave', hideOverlay);
 
+  function sampleCanvasMetrics(includePixels) {
+    var canvas = document.querySelector('canvas');
+    var hook = window.__nvGame || window.__GAME_TEST__;
+    var state = {};
+    if (hook && typeof hook.getState === 'function') {
+      try { state = hook.getState() || {}; } catch (e) {}
+    }
+    var width = canvas ? canvas.width : 0;
+    var height = canvas ? canvas.height : 0;
+    var hasWebgl = false;
+    var pixelVariance = undefined;
+    var isBlank = undefined;
+    if (canvas) {
+      try {
+        hasWebgl = Boolean(canvas.getContext('webgl2') || canvas.getContext('webgl'));
+      } catch (e) {}
+      if (includePixels && width > 0 && height > 0) {
+        try {
+          var probe = document.createElement('canvas');
+          probe.width = 48;
+          probe.height = 36;
+          var pctx = probe.getContext('2d');
+          if (pctx) {
+            pctx.drawImage(canvas, 0, 0, 48, 36);
+            var img = pctx.getImageData(0, 0, 48, 36).data;
+            var sum = 0;
+            var sumSq = 0;
+            var count = img.length / 4;
+            for (var i = 0; i < img.length; i += 4) {
+              var lum = 0.299 * img[i] + 0.587 * img[i + 1] + 0.114 * img[i + 2];
+              sum += lum;
+              sumSq += lum * lum;
+            }
+            var mean = sum / count;
+            pixelVariance = Math.max(0, (sumSq / count) - (mean * mean));
+            isBlank = pixelVariance < 1.2;
+          }
+        } catch (e) {}
+      }
+    }
+    window.parent.postMessage({
+      type: 'builder:game-metrics',
+      payload: {
+        canvasFound: Boolean(canvas),
+        width: width,
+        height: height,
+        hasWebgl: hasWebgl,
+        pixelVariance: pixelVariance,
+        isBlank: isBlank,
+        mode: state.mode,
+        level: state.level,
+        score: state.score,
+        health: state.health,
+        maxHealth: state.maxHealth,
+        fps: state.fps,
+        drawCalls: state.drawCalls,
+        triangles: state.triangles,
+        geometries: state.geometries,
+        textures: state.textures,
+        objects: state.objects,
+        seed: state.seed,
+        hasTestHook: Boolean(hook),
+        updatedAt: Date.now()
+      }
+    }, '*');
+  }
+
+  setInterval(function() {
+    if (document.querySelector('canvas') || window.__nvGame) {
+      sampleCanvasMetrics(false);
+    }
+  }, 1500);
+
   window.addEventListener('message', function(e) {
     if (!e.data || typeof e.data !== 'object') return;
     if (e.data.type === 'builder:inspect') {
       inspectEnabled = Boolean(e.data.enabled);
       document.body.style.cursor = inspectEnabled ? 'crosshair' : '';
       if (!inspectEnabled) hideOverlay();
+    } else if (e.data.type === 'builder:game-command') {
+      var cmd = e.data.command;
+      var hook = window.__nvGame || window.__GAME_TEST__;
+      if (cmd === 'inspectCanvas') {
+        sampleCanvasMetrics(true);
+      } else if (hook && cmd === 'pause' && typeof hook.pause === 'function') {
+        hook.pause();
+        sampleCanvasMetrics(false);
+      } else if (hook && cmd === 'resume' && typeof hook.resume === 'function') {
+        hook.resume();
+        sampleCanvasMetrics(false);
+      } else if (hook && cmd === 'restart' && typeof hook.restart === 'function') {
+        hook.restart();
+        sampleCanvasMetrics(false);
+      } else if (hook && cmd === 'toggleDebug' && typeof hook.toggleDebug === 'function') {
+        hook.toggleDebug();
+      }
     }
   });
 })();
@@ -260,6 +350,8 @@ export function isReactTsProject(files: ProjectFileMap): boolean {
       k === 'src/App.jsx' ||
       k === 'src/main.tsx' ||
       k === 'src/main.jsx' ||
+      k === 'src/main.ts' ||
+      k === 'src/main.js' ||
       (k.startsWith('src/') && (k.endsWith('.tsx') || k.endsWith('.ts') || k.endsWith('.jsx')))
   );
 }

@@ -12,9 +12,9 @@ export interface VirtualBundleResult {
   externals?: string[];
 }
 
-const MAX_FILES = 40;
-const MAX_FILE_BYTES = 200_000;
-const MAX_TOTAL_BYTES = 1_000_000;
+const MAX_FILES = 60;
+const MAX_FILE_BYTES = 250_000;
+const MAX_TOTAL_BYTES = 2_000_000;
 
 // Explicit allowlist of browser-safe ESM packages resolved via esm.sh in sandboxed preview
 // Using ?external=react,react-dom guarantees every package shares ONE exact React 19 singleton.
@@ -31,6 +31,10 @@ const ALLOWED_EXTERNAL_PACKAGES: Record<string, string> = {
   'date-fns': 'https://esm.sh/date-fns@4.1.0',
   'framer-motion': 'https://esm.sh/framer-motion@12.0.0?external=react,react-dom',
   zod: 'https://esm.sh/zod@3.24.2',
+  three: 'https://esm.sh/three@0.184.0',
+  'three/addons/': 'https://esm.sh/three@0.184.0/examples/jsm/',
+  'three/examples/jsm/': 'https://esm.sh/three@0.184.0/examples/jsm/',
+  'lil-gui': 'https://esm.sh/lil-gui@0.21.0',
 };
 
 const ALLOWED_EXTERNAL_META: Record<string, { version: string; external?: string }> = {
@@ -43,11 +47,23 @@ const ALLOWED_EXTERNAL_META: Record<string, { version: string; external?: string
   'date-fns': { version: '4.1.0' },
   'framer-motion': { version: '12.0.0', external: 'react,react-dom' },
   zod: { version: '3.24.2' },
+  three: { version: '0.184.0' },
+  'lil-gui': { version: '0.21.0' },
 };
 
 function resolveExternalImportMapUrl(spec: string): string | null {
   if (spec in ALLOWED_EXTERNAL_PACKAGES) {
     return ALLOWED_EXTERNAL_PACKAGES[spec];
+  }
+  if (spec.startsWith('three/addons/')) {
+    const rest = spec.slice('three/addons/'.length);
+    if (!rest || rest.includes('..') || /[^a-zA-Z0-9._/\-]/.test(rest)) return null;
+    return `https://esm.sh/three@0.184.0/examples/jsm/${rest}?external=three`;
+  }
+  if (spec.startsWith('three/examples/jsm/')) {
+    const rest = spec.slice('three/examples/jsm/'.length);
+    if (!rest || rest.includes('..') || /[^a-zA-Z0-9._/\-]/.test(rest)) return null;
+    return `https://esm.sh/three@0.184.0/examples/jsm/${rest}?external=three`;
   }
   const basePkg = getBasePackageName(spec);
   const meta = ALLOWED_EXTERNAL_META[basePkg];
@@ -150,6 +166,8 @@ export function isReactProjectFiles(files: Record<string, string>): boolean {
       k === 'src/App.jsx' ||
       k === 'src/main.tsx' ||
       k === 'src/main.jsx' ||
+      k === 'src/main.ts' ||
+      k === 'src/main.js' ||
       (k.startsWith('src/') && (k.endsWith('.tsx') || k.endsWith('.ts') || k.endsWith('.jsx')))
     );
   });
@@ -436,9 +454,11 @@ export async function bundleVirtualReactProject(
     return { ok: false, diagnostics: normErrors, warnings: [] };
   }
 
-  // Determine entry file
+  // Determine entry file (supports React TSX/JSX and pure Three.js TypeScript src/main.ts)
   let entryFile =
-    ['src/main.tsx', 'src/main.jsx', 'src/index.tsx', 'src/index.jsx'].find((f) => f in files) || '';
+    ['src/main.tsx', 'src/main.jsx', 'src/main.ts', 'src/main.js', 'src/index.tsx', 'src/index.jsx', 'src/index.ts'].find(
+      (f) => f in files
+    ) || '';
   const virtualFiles: Record<string, string> = { ...files };
 
   const entryWarnings: string[] = [];
@@ -599,6 +619,13 @@ export async function bundleVirtualReactProject(
       if (mappedUrl) {
         importMapObj[pkg] = mappedUrl;
       }
+    }
+    // Always include three & three/addons prefix when three is imported so addon cross-imports resolve cleanly
+    const usesThree = Array.from(usedExternals).some((p) => p === 'three' || p.startsWith('three/'));
+    if (usesThree) {
+      importMapObj.three = 'https://esm.sh/three@0.184.0';
+      importMapObj['three/addons/'] = 'https://esm.sh/three@0.184.0/examples/jsm/';
+      importMapObj['three/examples/jsm/'] = 'https://esm.sh/three@0.184.0/examples/jsm/';
     }
 
     const indexHtml = files['index.html'] || '';

@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  GameTelemetrySnapshot,
   ProjectFileMap,
   RuntimeLogEntry,
   SelectedElement,
@@ -20,6 +21,11 @@ import {
   injectBridgeIntoHtml,
   isReactTsProject,
 } from '../utils/previewBundler';
+
+export interface PreviewGameCommand {
+  id: number;
+  command: 'pause' | 'resume' | 'restart' | 'toggleDebug' | 'inspectCanvas';
+}
 
 interface PreviewPaneProps {
   files: ProjectFileMap;
@@ -32,6 +38,8 @@ interface PreviewPaneProps {
   onClearLogs: () => void;
   onFixError: (entry: RuntimeLogEntry) => void;
   isGenerating: boolean;
+  onGameMetrics?: (metrics: GameTelemetrySnapshot) => void;
+  gameCommand?: PreviewGameCommand | null;
 }
 
 const VIEWPORT_WIDTHS: Record<ViewportMode, string> = {
@@ -57,6 +65,8 @@ export function PreviewPane({
   onClearLogs,
   onFixError,
   isGenerating,
+  onGameMetrics,
+  gameCommand,
 }: PreviewPaneProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -135,6 +145,15 @@ export function PreviewPane({
     );
   }, [inspectEnabled, srcDoc]);
 
+  // Forward Game Studio commands into the sandboxed preview iframe
+  useEffect(() => {
+    if (!gameCommand) return;
+    iframeRef.current?.contentWindow?.postMessage(
+      { type: 'builder:game-command', command: gameCommand.command },
+      '*'
+    );
+  }, [gameCommand]);
+
   // Listen for bridge messages strictly from this preview iframe instance
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
@@ -154,11 +173,17 @@ export function PreviewPane({
       } else if (event.data.type === 'builder:element-selected' && event.data.payload) {
         onInspectChange(false);
         onElementSelected(event.data.payload as SelectedElement);
+      } else if (
+        event.data.type === 'builder:game-metrics' &&
+        event.data.payload &&
+        onGameMetrics
+      ) {
+        onGameMetrics(event.data.payload as GameTelemetrySnapshot);
       }
     };
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, [onLog, onElementSelected, onInspectChange]);
+  }, [onLog, onElementSelected, onInspectChange, onGameMetrics]);
 
   const handleReload = () => {
     onClearLogs();
@@ -288,7 +313,7 @@ export function PreviewPane({
               title="Live app preview"
               srcDoc={srcDoc}
               // Omit allow-same-origin intentionally so untrusted generated JS cannot access parent origin or auth tokens
-              sandbox="allow-scripts allow-forms allow-modals allow-popups"
+              sandbox="allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock"
               className="w-full h-full border-0 bg-white"
             />
           </div>

@@ -5,6 +5,12 @@ import {
   isReactProjectFiles,
   normalizeVirtualPath,
 } from './reactBundler.ts';
+import {
+  buildGameDirectorPlan,
+  buildGameDirectorSystemInstruction,
+  isGameDevelopmentPrompt,
+  type GameDirectorPlan,
+} from './gameDirector.ts';
 
 export type TargetStack = 'react-ts' | 'static-web';
 
@@ -163,6 +169,7 @@ export interface OrchestrationPlan {
   specialists: SpecialistProfile[];
   planSteps: string[];
   systemInstruction: string;
+  gamePlan?: GameDirectorPlan;
 }
 
 export interface StackRecommendation {
@@ -505,8 +512,44 @@ export function orchestrateBuildRequest(params: {
   currentFiles: Record<string, string>;
   errorContext?: string;
   selectedElement?: { selector: string } | null;
+  forceGameMode?: boolean;
 }): OrchestrationPlan {
   const context = analyzeProjectContext(params.currentFiles);
+  const shouldUseGameDirector =
+    Boolean(params.forceGameMode) ||
+    isGameDevelopmentPrompt(params.prompt, params.currentFiles);
+
+  if (shouldUseGameDirector) {
+    const gamePlan = buildGameDirectorPlan({
+      prompt: params.prompt,
+      currentFiles: params.currentFiles,
+      errorContext: params.errorContext,
+    });
+    const targetStack: TargetStack = 'react-ts';
+    const specialists = selectSpecialists({
+      prompt: `${params.prompt} game canvas performance security`,
+      errorContext: params.errorContext,
+      selectedElement: params.selectedElement,
+      targetStack,
+      context,
+    });
+    const stackReason = `Game Director mengaktifkan mode ${gamePlan.genreLabel} (${gamePlan.runtimeMode}, ${gamePlan.complexity}) dengan ${gamePlan.selectedSkills.length} skill Three.js terverifikasi.`;
+    const planSteps = gamePlan.tasks.map((t) => `[${t.skillId}] ${t.title}`);
+    const systemInstruction = buildGameDirectorSystemInstruction(
+      gamePlan,
+      context.stack !== 'empty'
+    );
+    return {
+      targetStack,
+      stackReason,
+      context,
+      specialists,
+      planSteps,
+      systemInstruction,
+      gamePlan,
+    };
+  }
+
   const recommendation = recommendTargetStack(params.prompt, context);
   const targetStack = recommendation.stack;
 

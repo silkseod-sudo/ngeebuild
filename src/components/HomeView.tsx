@@ -26,6 +26,7 @@ import {
   formatWhatsappDisplay,
 } from '../types';
 import { PROMPT_SUGGESTIONS, STARTER_TEMPLATES, type StarterTemplate } from '../templates';
+import { GAME_STARTER_TEMPLATES, type GameStarterTemplate } from '../gameTemplates';
 import { formatRelativeTime } from '../utils/storage';
 import { BrandLogo } from './BrandLogo';
 
@@ -235,6 +236,7 @@ interface HomeViewProps {
   onOpenLegal: (section: LegalSection) => void;
   onStartFromPrompt: (prompt: string, attachment: ChatAttachment | null) => void;
   onOpenTemplate: (template: StarterTemplate) => void;
+  onOpenGameTemplate?: (template: GameStarterTemplate) => void;
   onOpenProject: (project: BuilderProject) => void;
   onDeleteProject: (projectId: string) => void;
 }
@@ -254,6 +256,7 @@ export function HomeView({
   onOpenLegal,
   onStartFromPrompt,
   onOpenTemplate,
+  onOpenGameTemplate,
   onOpenProject,
   onDeleteProject,
 }: HomeViewProps) {
@@ -1005,6 +1008,58 @@ export function HomeView({
               </article>
             ))}
           </div>
+
+          {onOpenGameTemplate && (
+            <div className="mt-14 pt-12 border-t border-slate-900/10 dark:border-[#38bdf8]/15">
+              <div className="mb-6 flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+                <div>
+                  <p className="font-mono text-xs font-semibold uppercase tracking-wider text-[#3178c6] dark:text-[#00e5ff]">
+                    Three.js Game Studio · 10 Skills
+                  </p>
+                  <h3 className="mt-1 font-mono text-xl sm:text-2xl font-bold tracking-tight text-[#0f172a] dark:text-white">
+                    Starter Game 3D Siap Main
+                  </h3>
+                  <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                    Langsung jalan di WebGL dengan kontrol keyboard &amp; sentuh, audio Web Audio API, dan inspeksi QA otomatis.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5 sm:gap-6">
+                {GAME_STARTER_TEMPLATES.map((gtpl) => (
+                  <article
+                    key={gtpl.id}
+                    className="bg-white dark:bg-[#0c111a] border border-slate-900/10 dark:border-[#38bdf8]/22 hover:border-[#3178c6] dark:hover:border-[#00e5ff] rounded-2xl p-5 flex flex-col justify-between gap-4 transition-colors"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                        <span className="font-mono text-[#3178c6] dark:text-[#00e5ff]">
+                          {gtpl.genreLabel}
+                        </span>
+                        <span className="font-mono tabular-nums">
+                          {Object.keys(gtpl.files).length} file · {gtpl.skillsUsed.length} skill
+                        </span>
+                      </div>
+                      <h4 className="font-mono text-base font-bold text-[#0f172a] dark:text-white">
+                        {gtpl.name}
+                      </h4>
+                      <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                        {gtpl.summary}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onOpenGameTemplate(gtpl)}
+                      className="inline-flex items-center justify-between w-full px-4 py-2.5 min-h-[42px] text-sm font-semibold text-white bg-[#0f172a] dark:bg-[#00e5ff] dark:text-[#07090d] hover:bg-[#3178c6] dark:hover:bg-[#38bdf8] rounded-xl transition-colors cursor-pointer"
+                    >
+                      <span>Buka di Game Studio</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  </article>
+                ))}
+              </div>
+            </div>
+          )}
         </section>
       </main>
 

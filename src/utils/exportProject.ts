@@ -35,6 +35,20 @@ function buildMinimalPackageJson(project: BuilderProject): string {
   if (/from\s+['"]date-fns['"]/.test(combined)) deps['date-fns'] = '^4.1.0';
   if (/from\s+['"]framer-motion['"]/.test(combined)) deps['framer-motion'] = '^12.0.0';
   if (/from\s+['"]zod['"]/.test(combined)) deps.zod = '^3.24.2';
+  const usesThree = /from\s+['"]three['"]|three\/addons/.test(combined);
+  if (usesThree) deps.three = '^0.184.0';
+  if (/from\s+['"]lil-gui['"]/.test(combined)) deps['lil-gui'] = '^0.21.0';
+
+  const devDeps: Record<string, string> = {
+    '@types/react': '^19.0.0',
+    '@types/react-dom': '^19.0.0',
+    '@vitejs/plugin-react': '^4.3.4',
+    typescript: '^5.7.0',
+    vite: '^6.0.0',
+  };
+  if (usesThree) {
+    devDeps['@types/three'] = '^0.184.0';
+  }
 
   return JSON.stringify(
     {
@@ -48,13 +62,7 @@ function buildMinimalPackageJson(project: BuilderProject): string {
         preview: 'vite preview',
       },
       dependencies: deps,
-      devDependencies: {
-        '@types/react': '^19.0.0',
-        '@types/react-dom': '^19.0.0',
-        '@vitejs/plugin-react': '^4.3.4',
-        typescript: '^5.7.0',
-        vite: '^6.0.0',
-      },
+      devDependencies: devDeps,
     },
     null,
     2

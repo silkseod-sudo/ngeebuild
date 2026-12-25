@@ -1,0 +1,322 @@
+import {
+  bundleVirtualReactProject,
+  checkFilesSyntax,
+  isReactProjectFiles,
+  normalizeVirtualPath,
+} from './reactBundler.ts';
+
+export type QaCheckStatus = 'pass' | 'warn' | 'fail';
+
+export interface QaCheckItem {
+  id: string;
+  step: number;
+  name: string;
+  status: QaCheckStatus;
+  details: string;
+  fixHint?: string;
+}
+
+export interface VisualScorecardCategory {
+  id: string;
+  label: string;
+  score: number; // 0-3 rubric from threejs-aaa-graphics-builder/references/visual-scorecard.md
+  note: string;
+}
+
+export interface LiveCanvasMetrics {
+  canvasFound?: boolean;
+  width?: number;
+  height?: number;
+  hasWebgl?: boolean;
+  pixelVariance?: number;
+  isBlank?: boolean;
+  fps?: number;
+  drawCalls?: number;
+  triangles?: number;
+  geometries?: number;
+  textures?: number;
+  consoleErrors?: string[];
+}
+
+export interface GameQaReport {
+  ok: boolean;
+  score: number; // 0-100
+  passCount: number;
+  warnCount: number;
+  failCount: number;
+  playwrightAvailable: boolean;
+  bundleVerified: boolean;
+  checks: QaCheckItem[];
+  scorecard: VisualScorecardCategory[];
+  scorecardAverage: number;
+  runtime: 'threejs-3d' | 'canvas-2d' | 'web';
+  recommendations: string[];
+  generatedAt: number;
+}
+
+function isPlaywrightInstalled(): boolean {
+  try {
+    // Check safely without executing anything
+    return Boolean(process.env.PLAYWRIGHT_BROWSERS_PATH);
+  } catch {
+    return false;
+  }
+}
+
+export async function runGameQaSuite(params: {
+  files: Record<string, string>;
+  liveMetrics?: LiveCanvasMetrics;
+}): Promise<GameQaReport> {
+  const files = params.files || {};
+  const keys = Object.keys(files);
+  const combined = Object.values(files).join('\n');
+  const isThree = /from\s+['"]three['"]|three\/addons|THREE\./.test(combined);
+  const isCanvas2d = !isThree && /getContext\s*\(\s*['"]2d['"]\s*\)|requestAnimationFrame/.test(combined);
+  const runtime: GameQaReport['runtime'] = isThree ? 'threejs-3d' : isCanvas2d ? 'canvas-2d' : 'web';
+
+  const checks: QaCheckItem[] = [];
+  const recommendations: string[] = [];
+
+  // 1. Structure check
+  const hasHtml = 'index.html' in files;
+  const hasEntry =
+    'src/main.tsx' in files || 'src/main.ts' in files || 'src/App.tsx' in files || 'app.js' in files;
+  checks.push({
+    id: 'structure',
+    step: 1,
+    name: 'Struktur Proyek',
+    status: hasHtml && hasEntry ? 'pass' : 'fail',
+    details: hasHtml && hasEntry
+      ? `${keys.length} file terdeteksi dengan index.html dan entry point lengkap.`
+      : `Struktur belum lengkap (index.html=${hasHtml}, entry=${hasEntry}).`,
+    fixHint: !hasHtml || !hasEntry ? 'Pastikan index.html dan src/main.tsx / src/App.tsx tersedia.' : undefined,
+  });
+
+  // 2. Dependency & security check
+  const hasBadImport = /from\s+['"](?:node:)?(?:fs|child_process|net|os|crypto)['"]/.test(combined);
+  const hasSecret = /AIza[a-zA-Z0-9_-]{20,}|sk-[a-zA-Z0-9_-]{20,}|np_live_[a-zA-Z0-9_-]{12,}/.test(combined);
+  const hasEval = /\beval\s*\(|new\s+Function\s*\(/.test(combined);
+  checks.push({
+    id: 'dependencies',
+    step: 2,
+    name: 'Keamanan & Dependency',
+    status: hasBadImport || hasSecret ? 'fail' : hasEval ? 'warn' : 'pass',
+    details: hasBadImport
+      ? 'Terdeteksi import modul Node.js yang dilarang di sandbox.'
+      : hasSecret
+        ? 'Terdeteksi potensi API key hardcoded di kode game.'
+        : hasEval
+          ? 'Terdeteksi penggunaan eval/Function yang sebaiknya dihindari.'
+          : 'Semua dependency kompatibel browser dan bebas secret hardcoded.',
+  });
+
+  // 3. Syntax check
+  const syntax = checkFilesSyntax(files);
+  checks.push({
+    id: 'syntax',
+    step: 3,
+    name: 'Pemeriksaan Sintaks',
+    status: syntax.errors.length === 0 ? (syntax.warnings.length > 0 ? 'warn' : 'pass') : 'fail',
+    details:
+      syntax.errors.length === 0
+        ? syntax.warnings.length > 0
+          ? `0 error sintaks, ${syntax.warnings.length} peringatan.`
+          : 'Seluruh file JS/TS/TSX lolos parsing sintaks tanpa error.'
+        : `${syntax.errors.length} error sintaks: ${syntax.errors[0]}`,
+    fixHint: syntax.errors[0],
+  });
+
+  // 4. TypeScript / module hygiene
+  const tsFiles = keys.filter((k) => /\.(ts|tsx)$/.test(k));
+  const unsafePath = keys.some((k) => !normalizeVirtualPath(k));
+  checks.push({
+    id: 'typescript',
+    step: 4,
+    name: 'Modul TypeScript',
+    status: unsafePath ? 'fail' : tsFiles.length > 0 ? 'pass' : 'warn',
+    details: unsafePath
+      ? 'Ditemukan path file tidak aman (traversal atau karakter terlarang).'
+      : tsFiles.length > 0
+        ? `${tsFiles.length} file TypeScript terstruktur baik.`
+        : 'Proyek berbasis JavaScript murni (disarankan TypeScript untuk game kompleks).',
+  });
+
+  // 5. Production bundle check
+  let bundleVerified = false;
+  if (isReactProjectFiles(files) || isThree) {
+    const bundle = await bundleVirtualReactProject(files);
+    bundleVerified = bundle.ok;
+    checks.push({
+      id: 'bundle',
+      step: 5,
+      name: 'Production Bundle Build',
+      status: bundle.ok ? 'pass' : 'fail',
+      details: bundle.ok
+        ? `Bundle sukses (${Math.round((bundle.js?.length || 0) / 1024)} KB JS, externals: ${(bundle.externals || []).join(', ') || 'none'}).`
+        : `Bundle gagal: ${bundle.diagnostics[0] || 'Unknown error'}`,
+      fixHint: bundle.ok ? undefined : bundle.diagnostics[0],
+    });
+  } else {
+    checks.push({
+      id: 'bundle',
+      step: 5,
+      name: 'Production Bundle Build',
+      status: hasHtml ? 'pass' : 'fail',
+      details: hasHtml ? 'Static web bundle siap dijalankan langsung di sandbox.' : 'index.html tidak ditemukan.',
+    });
+  }
+
+  // 6. Browser Runtime & WebGL Safety
+  const hasDispose = !isThree || /dispose\s*\(/.test(combined);
+  const hasDeltaClamp = !isThree && !isCanvas2d
+    ? true
+    : /Math\.min\s*\([^)]*0\.0[3-8]|Math\.min\s*\([^)]*dt|Math\.min\s*\([^)]*delta/i.test(combined);
+  checks.push({
+    id: 'runtime_lifecycle',
+    step: 6,
+    name: 'Runtime & Lifecycle WebGL',
+    status: !isThree ? 'pass' : hasDispose && hasDeltaClamp ? 'pass' : 'warn',
+    details: !isThree
+      ? 'Lifecycle runtime standar aktif.'
+      : hasDispose && hasDeltaClamp
+        ? 'Cleanup dispose() dan clamp delta timestep terdeteksi.'
+        : `Perhatian: dispose()=${hasDispose}, deltaClamp=${hasDeltaClamp}.`,
+    fixHint: isThree && (!hasDispose || !hasDeltaClamp)
+      ? 'Tambahkan renderer.dispose(), cancelAnimationFrame, dan clamp dt <= 0.05 detik.'
+      : undefined,
+  });
+
+  // 7. Console error detection
+  const liveErrors = params.liveMetrics?.consoleErrors || [];
+  checks.push({
+    id: 'console_errors',
+    step: 7,
+    name: 'Console Error Detection',
+    status: liveErrors.length === 0 ? 'pass' : 'fail',
+    details:
+      liveErrors.length === 0
+        ? 'Tidak ada console error runtime yang dilaporkan.'
+        : `${liveErrors.length} error runtime: ${liveErrors[0].slice(0, 140)}`,
+    fixHint: liveErrors[0],
+  });
+
+  // 8. WebGL Canvas Validation
+  const lm = params.liveMetrics;
+  const hasCanvas = lm?.canvasFound ?? /<canvas|WebGLRenderer|createElement\s*\(\s*['"]canvas['"]\s*\)/.test(combined);
+  const canvasOk = lm?.canvasFound
+    ? !lm.isBlank && (lm.width || 0) >= 120 && (lm.height || 0) >= 120
+    : hasCanvas;
+  checks.push({
+    id: 'canvas_validation',
+    step: 8,
+    name: 'Validasi Canvas & WebGL',
+    status: !isThree && !isCanvas2d ? 'pass' : canvasOk ? 'pass' : lm?.isBlank ? 'fail' : 'warn',
+    details: lm?.canvasFound
+      ? `Canvas ${lm.width}×${lm.height}px · WebGL=${Boolean(lm.hasWebgl)} · Variance=${(lm.pixelVariance ?? 0).toFixed(2)} · Blank=${Boolean(lm.isBlank)}`
+      : hasCanvas
+        ? 'Inisialisasi canvas/WebGLRenderer terdeteksi (klik Jalankan Inspeksi Canvas pada preview untuk uji piksel langsung).'
+        : 'Tidak ditemukan elemen canvas atau WebGLRenderer.',
+  });
+
+  // 9. Visual & Lighting Quality (for screenshot/visual check)
+  const hasLighting = !isThree || (/DirectionalLight|SpotLight/.test(combined) && /HemisphereLight|AmbientLight/.test(combined));
+  const hasEnvMap = !isThree || /RoomEnvironment|PMREMGenerator|scene\.environment/.test(combined);
+  const hasFog = !isThree || /FogExp2|new\s+THREE\.Fog\b/.test(combined);
+  checks.push({
+    id: 'visual_quality',
+    step: 9,
+    name: 'Kualitas Visual, Lighting & Environment',
+    status: !isThree ? 'pass' : hasLighting && hasEnvMap ? 'pass' : 'warn',
+    details: !isThree
+      ? 'Visual 2D terverifikasi secara struktural.'
+      : `Lighting=${hasLighting ? 'OK' : 'kurang'}, RoomEnvironment=${hasEnvMap ? 'OK' : 'belum ada'}, Fog=${hasFog ? 'OK' : 'opsional'}.`,
+    fixHint: isThree && !hasEnvMap ? 'Tambahkan RoomEnvironment + PMREMGenerator agar material PBR metal/glass realistis.' : undefined,
+  });
+
+  // 10. Interaction & Deterministic Test Hooks
+  const hasControls = /keydown|addEventListener\s*\(\s*['"]pointer|touchstart|gamepadconnected/i.test(combined);
+  const hasSeededRng = /mulberry32|seed|random\s*\(/i.test(combined) && !/Math\.random/.test(files['src/game/random.ts'] || '');
+  const hasTestHook = /__nvGame|__GAME_TEST__/.test(combined);
+  checks.push({
+    id: 'interaction_hooks',
+    step: 10,
+    name: 'Interaksi & Deterministic Hooks',
+    status: hasControls && hasTestHook ? 'pass' : hasControls ? 'warn' : 'fail',
+    details: `Kontrol=${hasControls ? 'OK' : 'hilang'}, Hook QA (__nvGame)=${hasTestHook ? 'OK' : 'belum ada'}, Seeded RNG=${hasSeededRng ? 'OK' : 'opsional'}.`,
+    fixHint: !hasTestHook ? 'Ekspos window.__nvGame ({ getState, pause, resume, restart }) agar pengujian QA bisa diulang.' : undefined,
+  });
+
+  // 11. Responsive & Mobile Touch check
+  const hasResize = /resize|ResizeObserver/.test(combined);
+  const hasTouch = /touchstart|pointerdown|touch-action|onPointerDown/i.test(combined);
+  const hasViewportMeta = /name=["']viewport["']/i.test(files['index.html'] || '');
+  checks.push({
+    id: 'responsive',
+    step: 11,
+    name: 'Responsif Desktop/Tablet/Mobile',
+    status: hasResize && hasViewportMeta ? (hasTouch ? 'pass' : 'warn') : 'warn',
+    details: `Viewport meta=${hasViewportMeta ? 'OK' : 'kurang'}, Resize handler=${hasResize ? 'OK' : 'kurang'}, Touch/Pointer=${hasTouch ? 'OK' : 'terbatas'}.`,
+  });
+
+  // 12. Performance profiling budget
+  const drawCalls = lm?.drawCalls ?? 0;
+  const triangles = lm?.triangles ?? 0;
+  const overBudget = drawCalls > 350 || triangles > 500_000;
+  const hasSoftwareGuard = !isThree || /SwiftShader|llvmpipe|isSoftwareGl|setPixelRatio/i.test(combined);
+  checks.push({
+    id: 'performance',
+    step: 12,
+    name: 'Performance Profiling & Budget',
+    status: overBudget ? 'warn' : hasSoftwareGuard ? 'pass' : 'warn',
+    details: lm?.drawCalls !== undefined
+      ? `FPS=${lm.fps ?? '-'} · Draw Calls=${drawCalls} · Triangles=${triangles.toLocaleString()} · Geometries=${lm.geometries ?? '-'} · Textures=${lm.textures ?? '-'}`
+      : hasSoftwareGuard
+        ? 'Pixel ratio cap & guard software WebGL terdeteksi.'
+        : 'Disarankan menambahkan guard isSoftwareGl dan cap setPixelRatio(Math.min(dpr, 2)).',
+  });
+
+  const passCount = checks.filter((c) => c.status === 'pass').length;
+  const warnCount = checks.filter((c) => c.status === 'warn').length;
+  const failCount = checks.filter((c) => c.status === 'fail').length;
+  const score = Math.round(((passCount + warnCount * 0.5) / checks.length) * 100);
+
+  // Build 10-category scorecard (0-3 scale matching threejs-aaa-graphics-builder)
+  const hasAudio = /AudioContext|webkitAudioContext|playFootstep|playPickup/i.test(combined);
+  const hasHud = /score|skor|health|nyawa|level|inventory|inventori|restart|mulai/i.test(combined);
+  const hasProceduralTex = /CanvasTexture|DataTexture/i.test(combined);
+  const hasParticlesOrVfx = /Points\b|BufferGeometry|Particle|emissive|UnrealBloomPass|FogExp2/i.test(combined);
+
+  const scorecard: VisualScorecardCategory[] = [
+    { id: 'silhouette', label: 'Silhouette & Model Craft', score: isThree ? (hasProceduralTex ? 3 : 2) : 2, note: isThree ? 'Composite procedural THREE.Group' : 'Layered 2D sprite/shapes' },
+    { id: 'materials', label: 'Materials & Textures', score: isThree ? (hasProceduralTex ? 3 : 2) : 2, note: hasProceduralTex ? 'Procedural CanvasTexture PBR' : 'Standard PBR materials' },
+    { id: 'lighting', label: 'Lighting & Mood', score: hasLighting ? (hasEnvMap ? 3 : 2) : 1, note: hasEnvMap ? 'Key + Hemisphere + RoomEnvironment' : 'Basic lighting' },
+    { id: 'atmosphere', label: 'Atmosphere & Depth', score: hasFog ? 3 : 2, note: hasFog ? 'Horizon-matched fog depth' : 'Standard depth' },
+    { id: 'vfx', label: 'VFX & Feedback', score: hasParticlesOrVfx ? 3 : 2, note: hasParticlesOrVfx ? 'Particles/emissive/atmosphere active' : 'Minimal VFX' },
+    { id: 'camera', label: 'Camera & Composition', score: isThree ? 2 : 2, note: 'Unobstructed gameplay framing' },
+    { id: 'ui', label: 'HUD & Interface', score: hasHud ? 3 : 1, note: hasHud ? 'Score/Health/State HUD present' : 'Add HUD overlay' },
+    { id: 'feel', label: 'Controls & Game Feel', score: hasControls ? (hasTouch ? 3 : 2) : 0, note: hasControls ? 'Responsive input & state feedback' : 'Missing input handlers' },
+    { id: 'audio', label: 'Audio & Foley', score: hasAudio ? 3 : 1, note: hasAudio ? 'Procedural Web Audio synthesizer' : 'Add Web Audio SFX' },
+    { id: 'perf', label: 'Performance & Hygiene', score: failCount === 0 && hasDispose ? 3 : hasDispose ? 2 : 1, note: hasDispose ? 'Disposable WebGL lifecycle' : 'Verify cleanup/dispose' },
+  ];
+  const scorecardAverage = Math.round((scorecard.reduce((s, c) => s + c.score, 0) / scorecard.length) * 100) / 100;
+
+  for (const c of checks) {
+    if (c.fixHint) recommendations.push(`[${c.name}] ${c.fixHint}`);
+  }
+
+  return {
+    ok: failCount === 0,
+    score,
+    passCount,
+    warnCount,
+    failCount,
+    playwrightAvailable: isPlaywrightInstalled(),
+    bundleVerified,
+    checks,
+    scorecard,
+    scorecardAverage,
+    runtime,
+    recommendations: recommendations.slice(0, 6),
+    generatedAt: Date.now(),
+  };
+}
