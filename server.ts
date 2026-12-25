@@ -123,15 +123,28 @@ function parseSuggestions(
   raw: string,
   context: { errorContext?: string; files: Record<string, string> }
 ): string[] {
-  const block = extractTag(raw, 'suggestions');
+  let block =
+    extractTag(raw, 'suggestions') ||
+    extractTag(raw, 'suggestion') ||
+    extractTag(raw, 'rekomendasi');
+
+  // Also capture unclosed <suggestions> block if the model truncated near EOF
+  if (!block) {
+    const openMatch = raw.match(/<(?:suggestions|suggestion|rekomendasi)>([\s\S]*)$/i);
+    if (openMatch) {
+      block = openMatch[1].replace(/<\/(?:suggestions|suggestion|rekomendasi)>/gi, '').trim();
+    }
+  }
+
   const parsed: string[] = [];
   if (block) {
     const seen = new Set<string>();
     for (const line of block.split(/\r?\n/)) {
       const cleaned = line
         .trim()
-        .replace(/^(?:[-*•]|\d+[.)])\s+/, '')
+        .replace(/^(?:[-*•–—]|\d+[.)])\s+/, '')
         .replace(/^["'`]+|["'`]+$/g, '')
+        .replace(/\*\*/g, '')
         .trim();
       if (cleaned.length < 8 || cleaned.length > 160) continue;
       const key = cleaned.toLowerCase();
@@ -141,9 +154,25 @@ function parseSuggestions(
       if (parsed.length >= 4) break;
     }
   }
-  if (parsed.length > 0) return parsed;
+  if (parsed.length >= 3) return parsed;
 
-  if (context.errorContext) {
+  const fallbackPool = buildServerFallbackSuggestions(context.files, context.errorContext);
+  const seen = new Set(parsed.map((s) => s.toLowerCase()));
+  for (const item of fallbackPool) {
+    if (parsed.length >= 3) break;
+    if (!seen.has(item.toLowerCase())) {
+      seen.add(item.toLowerCase());
+      parsed.push(item);
+    }
+  }
+  return parsed;
+}
+
+function buildServerFallbackSuggestions(
+  files: Record<string, string>,
+  errorContext?: string
+): string[] {
+  if (errorContext) {
     return [
       'Tambahkan validasi form dan pesan error yang jelas',
       'Tingkatkan tampilan responsif untuk layar ponsel',
@@ -151,27 +180,40 @@ function parseSuggestions(
     ];
   }
 
-  const allSource = Object.values(context.files).join('\n').toLowerCase();
-  const fallback: string[] = [];
-  if (!allSource.includes('localstorage')) {
-    fallback.push('Simpan data otomatis ke localStorage agar tidak hilang saat refresh');
+  const src = Object.values(files).join('\n').toLowerCase();
+  const isGame = /canvas|requestanimationframe|skor|score|game\s*over|level/.test(src);
+  const isStore = /keranjang|cart|checkout|produk|harga|rp\s*\d|beli|order/.test(src);
+  const isDashboard = /dashboard|chart|grafik|statistik|tabel|table|kpi|laporan/.test(src);
+
+  const suggestions: string[] = [];
+  if (isGame) {
+    suggestions.push('Simpan skor tertinggi ke localStorage dan tampilkan papan peringkat');
+    suggestions.push('Tambahkan efek suara sederhana dan tombol mute di sudut layar');
+    suggestions.push('Tambahkan pilihan tingkat kesulitan dan mode pause');
+  } else if (isStore) {
+    suggestions.push('Tambahkan fitur keranjang belanja dengan hitung total dan diskon');
+    suggestions.push('Tambahkan pencarian produk, filter kategori, dan urutkan harga');
+    suggestions.push('Buat modal detail produk dan form checkout menuju WhatsApp');
+  } else if (isDashboard) {
+    suggestions.push('Tambahkan filter rentang waktu dan pencarian cepat di tabel data');
+    suggestions.push('Tambahkan tombol ekspor data ke CSV dan tampilan siap cetak');
+    suggestions.push('Tambahkan grafik tren interaktif dengan tooltip detail saat hover');
+  } else {
+    if (!src.includes('localstorage')) {
+      suggestions.push('Simpan data otomatis ke localStorage agar tidak hilang saat refresh');
+    }
+    if (!src.includes('dark') && !src.includes('prefers-color-scheme')) {
+      suggestions.push('Tambahkan mode gelap dengan tombol toggle di header');
+    }
+    if (!src.includes('filter') && !src.includes('search')) {
+      suggestions.push('Tambahkan fitur pencarian dan filter interaktif');
+    }
+    suggestions.push('Tambahkan animasi transisi halus dan feedback notifikasi toast');
+    suggestions.push('Optimalkan tampilan responsif untuk tablet dan ponsel');
+    suggestions.push('Tambahkan fitur ekspor data atau bagikan ringkasan hasil');
   }
-  if (!allSource.includes('dark') && !allSource.includes('prefers-color-scheme')) {
-    fallback.push('Tambahkan mode gelap dengan tombol toggle di header');
-  }
-  if (!allSource.includes('placeholder="cari') && !allSource.includes('filter')) {
-    fallback.push('Tambahkan fitur pencarian dan filter data interaktif');
-  }
-  if (fallback.length < 3) {
-    fallback.push('Rapikan animasi transisi dan interaksi hover agar lebih halus');
-  }
-  if (fallback.length < 3) {
-    fallback.push('Optimalkan tata letak untuk layar tablet dan ponsel');
-  }
-  if (fallback.length < 3) {
-    fallback.push('Tambahkan fitur ekspor data atau cetak laporan ringkas');
-  }
-  return fallback.slice(0, 3);
+
+  return suggestions.slice(0, 4);
 }
 
 function writeSse(res: express.Response, payload: Record<string, unknown>) {
@@ -936,6 +978,98 @@ async function startServer() {
         });
         res.end();
       }
+    }
+  });
+
+  // On-demand AI suggestions endpoint for existing/older builds or refreshing ideas
+  app.post('/api/suggestions', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const rl = checkRateLimit(`suggestions:${decoded.uid}`, 20);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Terlalu banyak permintaan. Coba lagi dalam ${rl.retryAfterSec} detik.` });
+      return;
+    }
+
+    const body = (req.body ?? {}) as {
+      projectName?: string;
+      summary?: string;
+      providerId?: 'bankai' | 'gemini';
+      modelId?: string;
+      currentFiles?: Record<string, string>;
+      previousSuggestions?: string[];
+    };
+
+    const currentFiles =
+      body.currentFiles && typeof body.currentFiles === 'object' ? body.currentFiles : {};
+    const fileEntries = Object.entries(currentFiles).slice(0, 6);
+    if (fileEntries.length === 0) {
+      res.json({ suggestions: buildServerFallbackSuggestions({}) });
+      return;
+    }
+
+    const providerId = body.providerId === 'bankai' ? 'bankai' : 'gemini';
+    const modelId = (body.modelId || (providerId === 'bankai' ? 'auto' : 'gemini-helium')).trim();
+    const compactFiles = fileEntries
+      .map(([p, c]) => `<file path="${p}">\n${String(c).slice(0, 2600)}\n</file>`)
+      .join('\n\n');
+    const prevBlock =
+      Array.isArray(body.previousSuggestions) && body.previousSuggestions.length > 0
+        ? `\nHindari mengulang saran sebelumnya ini:\n${body.previousSuggestions.map((s) => `- ${s}`).join('\n')}`
+        : '';
+
+    const systemInstruction =
+      'Kamu adalah product engineer senior di NgeeVibe. Analisis file proyek web yang diberikan, lalu berikan tepat 3 saran fitur atau peningkatan spesifik untuk pengembangan selanjutnya dalam Bahasa Indonesia. Format wajib:\n<suggestions>\n- Saran singkat 1 (maks 12 kata)\n- Saran singkat 2 (maks 12 kata)\n- Saran singkat 3 (maks 12 kata)\n</suggestions>\nJangan tulis teks lain di luar tag tersebut.';
+
+    const userText = [
+      `Nama proyek: ${String(body.projectName || 'Aplikasi Web').slice(0, 120)}`,
+      body.summary ? `Ringkasan perubahan terakhir: ${String(body.summary).slice(0, 400)}` : '',
+      prevBlock,
+      `Cuplikan kode proyek saat ini:\n${compactFiles}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    try {
+      let fullText = '';
+      if (providerId === 'bankai') {
+        const result = await streamBankAiChat({
+          modelId,
+          systemInstruction,
+          userText,
+          temperature: 0.7,
+          retryAttempts: 1,
+          timeoutMs: 25_000,
+          onDelta: () => {},
+        });
+        fullText = result.fullText;
+      } else {
+        if (!isGeminiConfigured()) {
+          res.json({
+            suggestions: buildServerFallbackSuggestions(currentFiles),
+            source: 'fallback',
+          });
+          return;
+        }
+        const interaction = await geminiClient.interactions.create({
+          model: modelId || 'gemini-helium',
+          system_instruction: systemInstruction,
+          input: userText,
+          store: false,
+        });
+        fullText = interaction.output_text || '';
+      }
+
+      const suggestions = parseSuggestions(fullText, { files: currentFiles }).slice(0, 3);
+      res.json({ suggestions, source: 'ai' });
+    } catch {
+      res.json({
+        suggestions: buildServerFallbackSuggestions(currentFiles),
+        source: 'fallback',
+      });
     }
   });
 

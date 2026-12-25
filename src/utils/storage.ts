@@ -59,6 +59,69 @@ export function createVersionSnapshot(
   };
 }
 
+export function buildFallbackSuggestions(
+  files: ProjectFileMap,
+  projectName?: string
+): string[] {
+  const src = `${projectName || ''}\n${Object.values(files).join('\n')}`.toLowerCase();
+  const isGame = /canvas|requestanimationframe|skor|score|game\s*over|level|arcade/.test(src);
+  const isStore = /keranjang|cart|checkout|produk|harga|rp\s*\d|beli|order|katalog|toko/.test(src);
+  const isDashboard = /dashboard|chart|grafik|statistik|tabel|table|kpi|laporan|analytics/.test(src);
+  const isPortfolio = /portofolio|portfolio|profil|karya|tentang saya|about me|resume|cv/.test(src);
+  const isTodo = /todo|tugas|task|checklist|kanban|catatan|note|habit|jadwal/.test(src);
+
+  if (isGame) {
+    return [
+      'Simpan skor tertinggi ke localStorage dan tampilkan papan peringkat',
+      'Tambahkan efek suara sederhana dengan tombol mute di sudut layar',
+      'Tambahkan pilihan tingkat kesulitan dan mode pause',
+    ];
+  }
+  if (isStore) {
+    return [
+      'Tambahkan fitur keranjang belanja dengan hitung total dan diskon',
+      'Tambahkan pencarian produk, filter kategori, dan urutkan harga',
+      'Buat modal detail produk dan tombol checkout ke WhatsApp',
+    ];
+  }
+  if (isDashboard) {
+    return [
+      'Tambahkan filter rentang waktu dan pencarian cepat pada tabel data',
+      'Tambahkan tombol ekspor data ke CSV dan tampilan siap cetak',
+      'Tambahkan grafik tren interaktif dengan tooltip detail saat hover',
+    ];
+  }
+  if (isTodo) {
+    return [
+      'Simpan semua daftar ke localStorage dengan status selesai dan prioritas',
+      'Tambahkan filter kategori, kolom pencarian, dan tombol hapus massal',
+      'Tambahkan pengingat tanggal jatuh tempo dan indikator progres harian',
+    ];
+  }
+  if (isPortfolio) {
+    return [
+      'Tambahkan filter kategori proyek dan modal pratinjau detail karya',
+      'Tambahkan formulir kontak dengan validasi dan tombol langsung ke WhatsApp',
+      'Tambahkan animasi scroll halus dan bagian testimoni klien',
+    ];
+  }
+
+  const out: string[] = [];
+  if (!src.includes('localstorage')) {
+    out.push('Simpan data otomatis ke localStorage agar tidak hilang saat refresh');
+  }
+  if (!src.includes('dark') && !src.includes('prefers-color-scheme')) {
+    out.push('Tambahkan mode gelap dengan tombol toggle di header');
+  }
+  if (!src.includes('filter') && !src.includes('search') && !src.includes('cari')) {
+    out.push('Tambahkan fitur pencarian dan filter interaktif');
+  }
+  out.push('Tambahkan animasi transisi halus dan notifikasi toast interaktif');
+  out.push('Optimalkan tata letak agar lebih rapi di tablet dan ponsel');
+  out.push('Tambahkan fitur ekspor hasil atau cetak ringkasan halaman');
+  return out.slice(0, 3);
+}
+
 export function createProjectFromTemplate(
   name: string,
   description: string,
@@ -89,6 +152,7 @@ export function createProjectFromTemplate(
         content: `Template ${name} berhasil dimuat dengan file ${Object.keys(files).join(', ')}. Gunakan kotak perintah di bawah—atau klik Inspeksi untuk memilih elemen langsung di pratinjau—untuk menyesuaikannya.`,
         timestamp: now + 100,
         changedFiles: Object.keys(files),
+        suggestions: buildFallbackSuggestions(files, name),
         versionId: initialVersion.id,
         status: 'done',
       },

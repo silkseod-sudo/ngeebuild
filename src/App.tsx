@@ -66,6 +66,7 @@ import { PlaygroundView } from './components/PlaygroundView';
 import { LegalPage } from './components/LegalPage';
 import { CustomerSupportWidget } from './components/CustomerSupportWidget';
 import {
+  buildFallbackSuggestions,
   createEmptyProject,
   createId,
   createProjectFromTemplate,
@@ -180,6 +181,8 @@ function BuilderApp() {
   const [streamCharCount, setStreamCharCount] = useState(0);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [reviewBeforeBuild, setReviewBeforeBuild] = useState(true);
+  const [isRefreshingSuggestions, setIsRefreshingSuggestions] = useState(false);
+  const [projectSuggestionsMap, setProjectSuggestionsMap] = useState<Record<string, string[]>>({});
 
   const abortRef = useRef<AbortController | null>(null);
   const exportMenuRef = useRef<HTMLDivElement>(null);
@@ -528,6 +531,15 @@ function BuilderApp() {
               }
 
               let syncedProject: BuilderProject | null = null;
+              const resolvedSuggestions =
+                Array.isArray(event.suggestions) && event.suggestions.length > 0
+                  ? event.suggestions
+                  : buildFallbackSuggestions(
+                      nextFiles,
+                      targetProject.versions.length === 0 && event.title
+                        ? event.title
+                        : targetProject.name
+                    );
               updateProjectById(targetProject.id, (proj) => {
                 const nextVersionNumber = proj.versions.length + 1;
                 const snapshot = createVersionSnapshot(nextVersionNumber, label, nextFiles, changed);
@@ -537,10 +549,7 @@ function BuilderApp() {
                   content: event.summary || `Updated ${changed.join(', ')}.`,
                   timestamp: Date.now(),
                   changedFiles: changed,
-                  suggestions:
-                    Array.isArray(event.suggestions) && event.suggestions.length > 0
-                      ? event.suggestions
-                      : undefined,
+                  suggestions: resolvedSuggestions,
                   versionId: snapshot.id,
                   durationMs: Date.now() - startedAt,
                   providerId: usedProviderId,
@@ -563,6 +572,11 @@ function BuilderApp() {
                 syncedProject = updated;
                 return updated;
               });
+
+              setProjectSuggestionsMap((prev) => ({
+                ...prev,
+                [targetProject.id]: resolvedSuggestions,
+              }));
 
               if (syncedProject) {
                 void syncProjectToFirestore(userProfile.uid, syncedProject);
@@ -1042,6 +1056,70 @@ function BuilderApp() {
   };
 
   const handleStopGeneration = () => abortRef.current?.abort();
+
+  const handleRefreshSuggestions = useCallback(async () => {
+    if (!activeProject || isRefreshingSuggestions) return;
+    if (Object.keys(activeProject.files).length === 0) return;
+    const latestBuildMsg = [...activeProject.messages]
+      .reverse()
+      .find((m) => m.role === 'assistant' && m.status !== 'error' && (m.changedFiles?.length ?? 0) > 0);
+    const prevSuggestions =
+      projectSuggestionsMap[activeProject.id] ||
+      latestBuildMsg?.suggestions ||
+      buildFallbackSuggestions(activeProject.files, activeProject.name);
+
+    if (!firebaseUser) {
+      showToast('Silakan masuk terlebih dahulu untuk meminta saran AI terbaru.');
+      return;
+    }
+
+    setIsRefreshingSuggestions(true);
+    try {
+      const token = await safeIdToken(firebaseUser);
+      if (!token) throw new Error('Token sesi tidak valid.');
+      const providerId: 'bankai' | 'gemini' =
+        activeModel?.providerId === 'bankai' ? 'bankai' : 'gemini';
+      const modelId = activeModel?.modelId || (providerId === 'bankai' ? 'auto' : 'gemini-helium');
+
+      const res = await fetch('/api/suggestions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          projectName: activeProject.name,
+          summary: latestBuildMsg?.content || activeProject.description,
+          providerId,
+          modelId,
+          currentFiles: activeProject.files,
+          previousSuggestions: prevSuggestions,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { suggestions?: string[]; error?: string };
+      if (!res.ok) throw new Error(data.error || 'Gagal memuat saran AI.');
+
+      const nextList =
+        Array.isArray(data.suggestions) && data.suggestions.length > 0
+          ? data.suggestions
+          : buildFallbackSuggestions(activeProject.files, activeProject.name);
+
+      setProjectSuggestionsMap((prev) => ({ ...prev, [activeProject.id]: nextList }));
+      if (latestBuildMsg) {
+        updateProjectById(activeProject.id, (proj) => ({
+          ...proj,
+          messages: proj.messages.map((m) =>
+            m.id === latestBuildMsg.id ? { ...m, suggestions: nextList } : m
+          ),
+        }));
+      }
+      showToast('Saran pengembangan AI diperbarui');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal memuat saran AI.');
+    } finally {
+      setIsRefreshingSuggestions(false);
+    }
+  }, [activeModel, activeProject, firebaseUser, isRefreshingSuggestions, projectSuggestionsMap, showToast, updateProjectById]);
 
   const handleRestoreVersion = (versionId: string) => {
     if (!activeProject) return;
@@ -1571,6 +1649,19 @@ function BuilderApp() {
             onApproveReview={handleApproveReview}
             onReviseReview={handleReviseReview}
             onCancelReview={handleCancelReview}
+            hasProjectFiles={hasProjectFiles}
+            suggestions={(() => {
+              if (!hasProjectFiles) return [];
+              const mapped = projectSuggestionsMap[activeProject.id];
+              if (mapped && mapped.length > 0) return mapped;
+              const latestWithSug = [...activeProject.messages]
+                .reverse()
+                .find((m) => m.role === 'assistant' && m.status !== 'error' && (m.suggestions?.length ?? 0) > 0);
+              if (latestWithSug?.suggestions?.length) return latestWithSug.suggestions;
+              return buildFallbackSuggestions(activeProject.files, activeProject.name);
+            })()}
+            isRefreshingSuggestions={isRefreshingSuggestions}
+            onRefreshSuggestions={() => void handleRefreshSuggestions()}
           />
         </div>
 

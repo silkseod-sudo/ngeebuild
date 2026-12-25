@@ -4,6 +4,8 @@ import {
   ArrowUp,
   ArrowUpRight,
   Check,
+  ChevronDown,
+  ChevronUp,
   ClipboardCheck,
   Crosshair,
   Globe,
@@ -12,6 +14,7 @@ import {
   Loader2,
   PencilLine,
   Play,
+  RefreshCw,
   Sparkles,
   Square,
   Wrench,
@@ -55,6 +58,10 @@ interface ChatPanelProps {
   onApproveReview: (msgId: string) => void;
   onReviseReview: (msgId: string, revisionNote: string) => void;
   onCancelReview: (msgId: string) => void;
+  hasProjectFiles: boolean;
+  suggestions: string[];
+  isRefreshingSuggestions: boolean;
+  onRefreshSuggestions: () => void;
 }
 
 function renderInlineMarkdown(text: string): React.ReactNode[] {
@@ -147,12 +154,18 @@ export function ChatPanel({
   onApproveReview,
   onReviseReview,
   onCancelReview,
+  hasProjectFiles,
+  suggestions,
+  isRefreshingSuggestions,
+  onRefreshSuggestions,
 }: ChatPanelProps) {
   const [input, setInput] = useState('');
   const [attachment, setAttachment] = useState<ChatAttachment | null>(null);
   const [inputError, setInputError] = useState('');
   const [revisingMsgId, setRevisingMsgId] = useState<string | null>(null);
   const [revisionDraft, setRevisionDraft] = useState('');
+  const [suggestionsOpen, setSuggestionsOpen] = useState(true);
+  const wasGeneratingRef = useRef(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -160,6 +173,14 @@ export function ChatPanel({
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, isGenerating, activeStreamFile]);
+
+  // Automatically expand the suggestions bar whenever a build finishes
+  useEffect(() => {
+    if (wasGeneratingRef.current && !isGenerating && hasProjectFiles) {
+      setSuggestionsOpen(true);
+    }
+    wasGeneratingRef.current = isGenerating;
+  }, [isGenerating, hasProjectFiles]);
 
   useEffect(() => {
     if (selectedElement) {
@@ -211,6 +232,10 @@ export function ChatPanel({
     .reverse()
     .find((m) => m.role === 'assistant' && m.status !== 'error' && (m.changedFiles?.length ?? 0) > 0)
     ?.id;
+
+  const hasPendingReview = messages.some(
+    (m) => m.kind === 'plan_review' && (m.review?.status === 'ready' || m.review?.status === 'streaming')
+  );
 
   return (
     <aside className="flex flex-col h-full bg-white dark:bg-[#11141b] border-r border-slate-200 dark:border-slate-800">
@@ -467,49 +492,6 @@ export function ChatPanel({
                     )}
                 </div>
               )}
-
-              {!isGenerating &&
-                msg.status !== 'error' &&
-                msg.id === latestBuildMsgId &&
-                msg.suggestions &&
-                msg.suggestions.length > 0 && (
-                  <div className="pt-2 space-y-1.5">
-                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                      <Sparkles className="w-3 h-3 text-blue-600 dark:text-cyan-400 shrink-0" />
-                      <span>Rekomendasi AI selanjutnya</span>
-                    </div>
-                    <div className="space-y-1.5">
-                      {msg.suggestions.map((suggestion, idx) => (
-                        <div
-                          key={`${msg.id}-sug-${idx}`}
-                          className="group flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#141923] hover:border-blue-400 dark:hover:border-cyan-500/50 hover:bg-blue-50/50 dark:hover:bg-cyan-500/10 transition-colors"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => onSendMessage(suggestion, null)}
-                            className="flex-1 min-w-0 flex items-center justify-between gap-2 px-3 py-2 text-left text-xs leading-snug text-slate-700 dark:text-slate-200 group-hover:text-blue-700 dark:group-hover:text-cyan-200 cursor-pointer"
-                          >
-                            <span className="flex-1 min-w-0 break-words">{suggestion}</span>
-                            <ArrowUpRight className="w-3.5 h-3.5 shrink-0 text-slate-400 group-hover:text-blue-600 dark:group-hover:text-cyan-400 transition-colors" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setInput(suggestion);
-                              setInputError('');
-                              textareaRef.current?.focus();
-                            }}
-                            title="Masukkan ke chat untuk diedit dulu"
-                            aria-label="Masukkan ke chat untuk diedit dulu"
-                            className="p-2 mr-0.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
-                          >
-                            <PencilLine className="w-3 h-3" />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
             </div>
           );
         })}
@@ -573,6 +555,75 @@ export function ChatPanel({
           </button>
         </div>
       )}
+
+      {/* Always-visible AI Next-Step Recommendations */}
+      {!isGenerating &&
+        !latestError &&
+        !hasPendingReview &&
+        hasProjectFiles &&
+        suggestions.length > 0 && (
+          <div className="mx-3 mb-2 rounded-xl border border-blue-200/80 dark:border-cyan-500/25 bg-blue-50/40 dark:bg-[#0d1422] overflow-hidden shrink-0">
+            <div className="px-3 py-2 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setSuggestionsOpen((v) => !v)}
+                className="flex items-center gap-1.5 min-w-0 text-[11px] font-semibold text-blue-700 dark:text-cyan-300 cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Rekomendasi build selanjutnya</span>
+                {suggestionsOpen ? (
+                  <ChevronDown className="w-3.5 h-3.5 opacity-70 shrink-0" />
+                ) : (
+                  <ChevronUp className="w-3.5 h-3.5 opacity-70 shrink-0" />
+                )}
+              </button>
+              <button
+                type="button"
+                disabled={isRefreshingSuggestions}
+                onClick={onRefreshSuggestions}
+                title="Minta saran baru dari AI berdasarkan kode saat ini"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-medium text-slate-600 dark:text-slate-300 hover:bg-blue-100/70 dark:hover:bg-cyan-500/15 transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+              >
+                <RefreshCw
+                  className={`w-3 h-3 ${isRefreshingSuggestions ? 'animate-spin' : ''}`}
+                />
+                <span>{isRefreshingSuggestions ? 'Memuat...' : 'Saran baru'}</span>
+              </button>
+            </div>
+            {suggestionsOpen && (
+              <div className="px-2.5 pb-2.5 space-y-1.5 max-h-44 overflow-y-auto">
+                {suggestions.map((suggestion, idx) => (
+                  <div
+                    key={`sug-${idx}-${suggestion.slice(0, 12)}`}
+                    className="group flex items-center gap-1 rounded-lg border border-slate-200/90 dark:border-slate-700/80 bg-white dark:bg-[#141b28] hover:border-blue-400 dark:hover:border-cyan-400/60 hover:bg-blue-50/40 dark:hover:bg-cyan-500/10 transition-colors"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onSendMessage(suggestion, null)}
+                      className="flex-1 min-w-0 flex items-center justify-between gap-2 px-2.5 py-2 text-left text-xs leading-snug text-slate-700 dark:text-slate-200 group-hover:text-blue-700 dark:group-hover:text-cyan-200 cursor-pointer"
+                    >
+                      <span className="flex-1 min-w-0 break-words">{suggestion}</span>
+                      <ArrowUpRight className="w-3.5 h-3.5 shrink-0 text-slate-400 group-hover:text-blue-600 dark:group-hover:text-cyan-400 transition-colors" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInput(suggestion);
+                        setInputError('');
+                        textareaRef.current?.focus();
+                      }}
+                      title="Edit dulu di kolom chat"
+                      aria-label="Edit dulu di kolom chat"
+                      className="p-2 mr-0.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+                    >
+                      <PencilLine className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
       {/* Composer */}
       <form onSubmit={handleSubmit} className="p-3 border-t border-slate-200 dark:border-slate-800">
