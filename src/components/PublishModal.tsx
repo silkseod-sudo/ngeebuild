@@ -1,31 +1,49 @@
 import { useEffect, useMemo, useState } from 'react';
+import type { User } from 'firebase/auth';
 import {
   Check,
+  CheckCircle2,
   Copy,
   ExternalLink,
   Globe,
+  Link2,
   Loader2,
   LogIn,
+  RefreshCw,
   Trash2,
   X,
 } from 'lucide-react';
 import {
+  fetchCustomDomainBySlug,
+  isValidCustomDomain,
   isValidPublishSlug,
+  markCustomDomainVerified,
+  normalizeCustomDomain,
   publishProjectSite,
+  removeCustomDomain,
+  saveCustomDomain,
   slugifyProjectName,
   unpublishProjectSite,
+  verifyCustomDomainDns,
 } from '../services/saasStore';
 import { buildPreviewSrcDoc } from '../utils/previewBundler';
-import type { BuilderProject, PublishedSite } from '../types';
+import type {
+  BuilderProject,
+  CustomDomainRecord,
+  DomainVerifyResponse,
+  PublishedSite,
+} from '../types';
 
 interface PublishModalProps {
   open: boolean;
   project: BuilderProject;
   ownerId: string | null;
+  firebaseUser?: User | null;
   onClose: () => void;
   onSignIn: () => void;
   onPublished: (site: PublishedSite) => void;
   onUnpublished: () => void;
+  onCustomDomainChanged?: (domain: string | undefined) => void;
 }
 
 const MAX_PUBLISH_BYTES = 395_000;
@@ -34,18 +52,31 @@ export function PublishModal({
   open,
   project,
   ownerId,
+  firebaseUser,
   onClose,
   onSignIn,
   onPublished,
   onUnpublished,
+  onCustomDomainChanged,
 }: PublishModalProps) {
   const [slug, setSlug] = useState('');
   const [publishing, setPublishing] = useState(false);
   const [unpublishing, setUnpublishing] = useState(false);
   const [confirmUnpublish, setConfirmUnpublish] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [justPublishedSlug, setJustPublishedSlug] = useState<string | null>(null);
+
+  // Custom domain state
+  const [domainInput, setDomainInput] = useState('');
+  const [domainRecord, setDomainRecord] = useState<CustomDomainRecord | null>(null);
+  const [loadingDomain, setLoadingDomain] = useState(false);
+  const [savingDomain, setSavingDomain] = useState(false);
+  const [verifyingDomain, setVerifyingDomain] = useState(false);
+  const [removingDomain, setRemovingDomain] = useState(false);
+  const [domainError, setDomainError] = useState<string | null>(null);
+  const [verifyResult, setVerifyResult] = useState<DomainVerifyResponse | null>(null);
 
   const bundledHtml = useMemo(() => {
     if (!open || Object.keys(project.files).length === 0) return '';
@@ -55,23 +86,66 @@ export function PublishModal({
   const sizeKb = useMemo(() => (bundledHtml.length / 1024).toFixed(1), [bundledHtml]);
   const exceedsLimit = bundledHtml.length > MAX_PUBLISH_BYTES;
 
+  const activeSlug = justPublishedSlug || project.publishedSlug || null;
+
   useEffect(() => {
     if (!open) return;
     setSlug(project.publishedSlug || slugifyProjectName(project.name));
     setError(null);
     setCopied(false);
+    setCopiedField(null);
     setConfirmUnpublish(false);
     setJustPublishedSlug(null);
+    setDomainError(null);
+    setVerifyResult(null);
   }, [open, project.id, project.name, project.publishedSlug]);
+
+  useEffect(() => {
+    if (!open || !ownerId || !activeSlug) {
+      setDomainRecord(null);
+      setDomainInput(project.customDomain || '');
+      return;
+    }
+    let active = true;
+    setLoadingDomain(true);
+    fetchCustomDomainBySlug(ownerId, activeSlug)
+      .then((rec) => {
+        if (!active) return;
+        setDomainRecord(rec);
+        setDomainInput(rec?.domain || project.customDomain || '');
+      })
+      .catch(() => {
+        if (active) setDomainRecord(null);
+      })
+      .finally(() => {
+        if (active) setLoadingDomain(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [open, ownerId, activeSlug, project.customDomain]);
 
   if (!open) return null;
 
   const normalizedSlug = slug.trim().toLowerCase();
   const slugValid = isValidPublishSlug(normalizedSlug);
-  const activeSlug = justPublishedSlug || project.publishedSlug || null;
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const platformHost = typeof window !== 'undefined' ? window.location.hostname : 'app.ngeevibe.id';
   const previewUrl = `${origin}/sites/${normalizedSlug || 'nama-aplikasi'}`;
   const liveUrl = activeSlug ? `${origin}/sites/${activeSlug}` : null;
+
+  const cleanDomainInput = normalizeCustomDomain(domainInput);
+  const domainInputValid = isValidCustomDomain(cleanDomainInput);
+
+  const copyText = async (key: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedField(key);
+      window.setTimeout(() => setCopiedField((cur) => (cur === key ? null : cur)), 1800);
+    } catch {
+      setDomainError('Tidak dapat menyalin otomatis. Silakan salin manual.');
+    }
+  };
 
   const handlePublish = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -112,6 +186,12 @@ export function PublishModal({
     setUnpublishing(true);
     setError(null);
     try {
+      if (domainRecord) {
+        await removeCustomDomain(domainRecord.domain, activeSlug).catch(() => undefined);
+        setDomainRecord(null);
+        setDomainInput('');
+        onCustomDomainChanged?.(undefined);
+      }
       await unpublishProjectSite(project.id, activeSlug);
       setJustPublishedSlug(null);
       setConfirmUnpublish(false);
@@ -134,6 +214,76 @@ export function PublishModal({
     }
   };
 
+  const handleSaveDomain = async () => {
+    if (!ownerId || !activeSlug) return;
+    if (!domainInputValid) {
+      setDomainError('Masukkan domain yang valid (contoh: app.brandkamu.com).');
+      return;
+    }
+    setSavingDomain(true);
+    setDomainError(null);
+    setVerifyResult(null);
+    try {
+      const rec = await saveCustomDomain({
+        ownerId,
+        projectId: project.id,
+        slug: activeSlug,
+        domain: cleanDomainInput,
+        previousDomain: domainRecord?.domain,
+      });
+      setDomainRecord(rec);
+      setDomainInput(rec.domain);
+      onCustomDomainChanged?.(rec.domain);
+    } catch (err) {
+      setDomainError(err instanceof Error ? err.message : 'Gagal menyimpan domain kustom.');
+    } finally {
+      setSavingDomain(false);
+    }
+  };
+
+  const handleVerifyDomain = async () => {
+    if (!domainRecord || !firebaseUser || !activeSlug) return;
+    setVerifyingDomain(true);
+    setDomainError(null);
+    try {
+      const res = await verifyCustomDomainDns(
+        firebaseUser,
+        domainRecord.domain,
+        domainRecord.verificationToken
+      );
+      setVerifyResult(res);
+      if (res.verified) {
+        await markCustomDomainVerified(domainRecord.domain, activeSlug, project.id);
+        setDomainRecord((prev) =>
+          prev ? { ...prev, status: 'verified', verifiedAt: Date.now() } : prev
+        );
+      }
+    } catch (err) {
+      setDomainError(err instanceof Error ? err.message : 'Gagal memeriksa DNS domain.');
+    } finally {
+      setVerifyingDomain(false);
+    }
+  };
+
+  const handleRemoveDomain = async () => {
+    if (!domainRecord || !activeSlug) return;
+    setRemovingDomain(true);
+    setDomainError(null);
+    setVerifyResult(null);
+    try {
+      await removeCustomDomain(domainRecord.domain, activeSlug);
+      setDomainRecord(null);
+      setDomainInput('');
+      onCustomDomainChanged?.(undefined);
+    } catch (err) {
+      setDomainError(err instanceof Error ? err.message : 'Gagal melepas domain kustom.');
+    } finally {
+      setRemovingDomain(false);
+    }
+  };
+
+  const targetHostForDns = verifyResult?.targetHost || platformHost;
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div
@@ -141,8 +291,8 @@ export function PublishModal({
         onClick={onClose}
       />
 
-      <div className="relative w-full max-w-lg bg-white dark:bg-[#13161d] border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+      <div className="relative w-full max-w-lg max-h-[90vh] flex flex-col bg-white dark:bg-[#13161d] border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center">
               <Globe className="w-4 h-4" />
@@ -152,7 +302,7 @@ export function PublishModal({
                 Publikasikan aplikasi
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Terbitkan hasil build ke tautan publik yang bisa dibuka siapa saja
+                Terbitkan ke tautan publik atau hubungkan domain kustommu sendiri
               </p>
             </div>
           </div>
@@ -166,7 +316,7 @@ export function PublishModal({
           </button>
         </div>
 
-        <form onSubmit={handlePublish} className="p-6 space-y-5">
+        <form onSubmit={handlePublish} className="p-6 space-y-5 overflow-y-auto flex-1">
           {!ownerId && (
             <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 flex items-center justify-between gap-3">
               <p className="text-xs text-amber-800 dark:text-amber-200">
@@ -251,6 +401,165 @@ export function PublishModal({
                   <span>Buka</span>
                 </a>
               </div>
+            </div>
+          )}
+
+          {/* Custom Domain Section */}
+          {activeSlug && ownerId && (
+            <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Link2 className="w-4 h-4 text-blue-600 dark:text-cyan-400" />
+                  <h3 className="text-xs font-semibold text-slate-900 dark:text-white">
+                    Domain kustom
+                  </h3>
+                </div>
+                {domainRecord && (
+                  <span
+                    className={`inline-flex items-center gap-1 text-[11px] font-mono font-medium ${
+                      domainRecord.status === 'verified'
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-amber-600 dark:text-amber-400'
+                    }`}
+                  >
+                    {domainRecord.status === 'verified' && <CheckCircle2 className="w-3.5 h-3.5" />}
+                    {domainRecord.status === 'verified' ? 'Terverifikasi' : 'Menunggu DNS'}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={domainInput}
+                  onChange={(e) => {
+                    setDomainInput(e.target.value);
+                    if (domainError) setDomainError(null);
+                  }}
+                  placeholder="app.domainkamu.com"
+                  className="flex-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0f131a] text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+                />
+                <button
+                  type="button"
+                  disabled={savingDomain || loadingDomain || !cleanDomainInput}
+                  onClick={() => void handleSaveDomain()}
+                  className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 dark:bg-cyan-500 dark:text-slate-950 text-white hover:opacity-90 cursor-pointer disabled:opacity-50 shrink-0"
+                >
+                  {savingDomain ? 'Menyimpan...' : domainRecord ? 'Ubah' : 'Simpan'}
+                </button>
+              </div>
+
+              {loadingDomain && (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Memuat konfigurasi domain...
+                </p>
+              )}
+
+              {domainRecord && (
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#0f131a] border border-slate-200 dark:border-slate-800 space-y-3">
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                    Tambahkan 2 record DNS berikut di penyedia domainmu (Cloudflare, Niagahoster, Domainesia, Namecheap, dll):
+                  </p>
+
+                  <div className="space-y-2 text-[11px] font-mono">
+                    {/* CNAME record */}
+                    <div className="p-2.5 rounded-lg bg-white dark:bg-[#13161d] border border-slate-200 dark:border-slate-800 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-blue-600 dark:text-cyan-400">
+                          CNAME · {domainRecord.domain}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void copyText('cname', targetHostForDns)}
+                          className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                        >
+                          {copiedField === 'cname' ? (
+                            <Check className="w-3 h-3 text-emerald-500" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          <span>{copiedField === 'cname' ? 'Disalin' : 'Salin'}</span>
+                        </button>
+                      </div>
+                      <p className="text-slate-700 dark:text-slate-300 break-all">
+                        Target: {targetHostForDns}
+                      </p>
+                    </div>
+
+                    {/* TXT record */}
+                    <div className="p-2.5 rounded-lg bg-white dark:bg-[#13161d] border border-slate-200 dark:border-slate-800 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-blue-600 dark:text-cyan-400">
+                          TXT · _ngeevibe.{domainRecord.domain}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void copyText('txt', `ngeevibe-verify=${domainRecord.verificationToken}`)
+                          }
+                          className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                        >
+                          {copiedField === 'txt' ? (
+                            <Check className="w-3 h-3 text-emerald-500" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          <span>{copiedField === 'txt' ? 'Disalin' : 'Salin'}</span>
+                        </button>
+                      </div>
+                      <p className="text-slate-700 dark:text-slate-300 break-all">
+                        Value: ngeevibe-verify={domainRecord.verificationToken}
+                      </p>
+                    </div>
+                  </div>
+
+                  {verifyResult && (
+                    <div
+                      className={`p-2.5 rounded-lg border text-[11px] space-y-1 ${
+                        verifyResult.verified
+                          ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900/60 text-emerald-800 dark:text-emerald-300'
+                          : 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900/60 text-amber-800 dark:text-amber-300'
+                      }`}
+                    >
+                      <p className="font-medium">{verifyResult.message}</p>
+                      <p className="font-mono text-[10px] opacity-85">
+                        CNAME: {verifyResult.cnameMatched ? 'Cocok' : 'Belum'} · TXT:{' '}
+                        {verifyResult.txtMatched ? 'Cocok' : 'Belum'}
+                      </p>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={verifyingDomain || !firebaseUser}
+                      onClick={() => void handleVerifyDomain()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {verifyingDomain ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      )}
+                      <span>{verifyingDomain ? 'Mengecek DNS...' : 'Verifikasi DNS'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={removingDomain}
+                      onClick={() => void handleRemoveDomain()}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-red-600 dark:text-red-400 hover:underline cursor-pointer disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>{removingDomain ? 'Melepas...' : 'Lepas domain'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {domainError && (
+                <p className="text-[11px] text-red-600 dark:text-red-400">{domainError}</p>
+              )}
             </div>
           )}
 

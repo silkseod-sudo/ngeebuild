@@ -28,6 +28,7 @@ import {
   bootstrapPlatformDefaultsIfNeeded,
   ensureUserAccount,
   fetchAiCatalog,
+  fetchCustomDomain,
   fetchProjectFiles,
   recordAiUsageAndDeductCredits,
   safeIdToken,
@@ -83,10 +84,55 @@ function getPublishedSlugFromPath(): string | null {
   return match ? match[1].toLowerCase() : null;
 }
 
+function isCustomHostCandidate(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase();
+  if (!host || host === 'localhost' || host === '127.0.0.1' || /^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+    return false;
+  }
+  if (host.endsWith('.run.app') || host.endsWith('.web.app') || host.endsWith('.firebaseapp.com') || host.endsWith('.local')) {
+    return false;
+  }
+  return host.includes('.');
+}
+
 export default function App() {
   const publishedRouteSlug = getPublishedSlugFromPath();
+  const [resolvedCustomSlug, setResolvedCustomSlug] = useState<string | null>(null);
+  const [checkingCustomHost, setCheckingCustomHost] = useState(() => {
+    if (publishedRouteSlug || typeof window === 'undefined') return false;
+    return isCustomHostCandidate(window.location.hostname);
+  });
+
+  useEffect(() => {
+    if (!checkingCustomHost) return;
+    let active = true;
+    fetchCustomDomain(window.location.hostname)
+      .then((rec) => {
+        if (!active) return;
+        if (rec?.slug) {
+          setResolvedCustomSlug(rec.slug);
+        }
+      })
+      .finally(() => {
+        if (active) setCheckingCustomHost(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [checkingCustomHost]);
+
   if (publishedRouteSlug) {
     return <PublishedSiteView slug={publishedRouteSlug} />;
+  }
+  if (checkingCustomHost) {
+    return (
+      <div className="min-h-screen w-screen flex items-center justify-center bg-[#07090d] text-slate-300 text-xs font-mono">
+        Menghubungkan domain...
+      </div>
+    );
+  }
+  if (resolvedCustomSlug) {
+    return <PublishedSiteView slug={resolvedCustomSlug} />;
   }
 
   return <BuilderApp />;
@@ -1535,6 +1581,7 @@ function BuilderApp() {
         open={publishOpen}
         project={activeProject}
         ownerId={userProfile?.uid || null}
+        firebaseUser={firebaseUser}
         onClose={() => setPublishOpen(false)}
         onSignIn={() => void handleSignIn()}
         onPublished={(site) => {
@@ -1550,9 +1597,18 @@ function BuilderApp() {
           updateProjectById(activeProject.id, (proj) => ({
             ...proj,
             publishedSlug: undefined,
+            customDomain: undefined,
             updatedAt: Date.now(),
           }));
           showToast('Publikasi situs dihapus');
+        }}
+        onCustomDomainChanged={(domain) => {
+          updateProjectById(activeProject.id, (proj) => ({
+            ...proj,
+            customDomain: domain,
+            updatedAt: Date.now(),
+          }));
+          showToast(domain ? `Domain ${domain} disimpan` : 'Domain kustom dilepas');
         }}
       />
 

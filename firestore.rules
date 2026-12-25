@@ -15,6 +15,11 @@ service cloud.firestore {
       return slug is string && slug.size() >= 3 && slug.size() <= 64 && slug.matches('^[a-z0-9][a-z0-9-]*[a-z0-9]$');
     }
 
+    function isValidDomain(domain) {
+      return domain is string && domain.size() >= 4 && domain.size() <= 120 &&
+        domain.matches('^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,24}$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -210,14 +215,29 @@ service cloud.firestore {
 
     function isValidPublishedSite(data) {
       return data.keys().hasAll(['slug', 'projectId', 'ownerId', 'title', 'html', 'versionNumber', 'publishedAt', 'updatedAt']) &&
-        data.keys().hasOnly(['slug', 'projectId', 'ownerId', 'title', 'html', 'versionNumber', 'publishedAt', 'updatedAt']) &&
+        data.keys().hasOnly(['slug', 'projectId', 'ownerId', 'title', 'html', 'versionNumber', 'customDomain', 'publishedAt', 'updatedAt']) &&
         isValidSlug(data.slug) &&
         isValidId(data.projectId) &&
         isValidId(data.ownerId) &&
         isBoundedString(data.title, 1, 120) &&
         isBoundedString(data.html, 1, 400000) &&
         isNonNegativeNumber(data.versionNumber) &&
+        isOptionalBoundedString(data, 'customDomain', 120) &&
         data.publishedAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCustomDomain(data) {
+      return data.keys().hasAll(['domain', 'slug', 'projectId', 'ownerId', 'verificationToken', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['domain', 'slug', 'projectId', 'ownerId', 'verificationToken', 'status', 'verifiedAt', 'createdAt', 'updatedAt']) &&
+        isValidDomain(data.domain) &&
+        isValidSlug(data.slug) &&
+        isValidId(data.projectId) &&
+        isValidId(data.ownerId) &&
+        isBoundedString(data.verificationToken, 10, 80) &&
+        data.status in ['pending', 'verified'] &&
+        (!('verifiedAt' in data) || data.verifiedAt is timestamp) &&
+        data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
@@ -493,9 +513,30 @@ service cloud.firestore {
       allow create: if isValidSlug(slug) && isVerified() && isValidPublishedSite(incoming()) && incoming().slug == slug && incoming().ownerId == request.auth.uid && incoming().publishedAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidSlug(slug) && isVerified() && isValidPublishedSite(incoming()) && incoming().slug == existing().slug && incoming().ownerId == existing().ownerId && incoming().publishedAt == existing().publishedAt && incoming().updatedAt == request.time && (
         isAdmin() ||
-        (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'html', 'projectId', 'versionNumber', 'updatedAt']))
+        (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'html', 'projectId', 'versionNumber', 'customDomain', 'updatedAt']))
       );
       allow delete: if isValidSlug(slug) && isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // Custom Domains mapped to published sites (public single-doc get for host resolution, owner/admin write)
+    match /custom_domains/{domain} {
+      allow get: if isValidDomain(domain);
+      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow create: if isValidDomain(domain) && isVerified() && isValidCustomDomain(incoming()) &&
+        incoming().domain == domain &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidDomain(domain) && isVerified() && isValidCustomDomain(incoming()) &&
+        incoming().domain == existing().domain &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['slug', 'projectId', 'status', 'verifiedAt', 'updatedAt']))
+        );
+      allow delete: if isValidDomain(domain) && isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     // Conversations

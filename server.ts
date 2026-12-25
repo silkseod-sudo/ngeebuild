@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -341,8 +342,9 @@ async function startServer() {
         req.headers['x-signature'] ||
         ''
     );
+    const tsHeader = String(req.headers['x-neetpay-timestamp'] || '');
 
-    if (!rawBody || !verifyNeetPayWebhookSignature(rawBody, sigHeader)) {
+    if (!rawBody || !verifyNeetPayWebhookSignature(rawBody, sigHeader, tsHeader)) {
       res.status(401).json({ error: 'Invalid or missing webhook signature.' });
       return;
     }
@@ -353,6 +355,103 @@ async function startServer() {
       return;
     }
     res.status(200).json({ received: true, orderId: result.orderId, status: result.status });
+  });
+
+  // --- Custom Domain DNS Verification Route ---
+  app.post('/api/domains/verify', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu untuk memverifikasi domain.' });
+      return;
+    }
+    const rl = checkRateLimit(`domain-verify:${decoded.uid}`, 15);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Terlalu banyak pengecekan DNS. Coba lagi dalam ${rl.retryAfterSec} detik.` });
+      return;
+    }
+
+    const rawDomain = String(req.body?.domain || '')
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//, '')
+      .replace(/\/.*$/, '')
+      .replace(/\.$/, '');
+    const token = String(req.body?.verificationToken || '').trim();
+
+    const domainRegex =
+      /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/;
+    if (!rawDomain || rawDomain.length > 120 || !domainRegex.test(rawDomain)) {
+      res.status(400).json({ error: 'Format domain tidak valid (contoh: app.domainkamu.com).' });
+      return;
+    }
+    if (
+      rawDomain === 'localhost' ||
+      rawDomain.endsWith('.local') ||
+      rawDomain.endsWith('.internal') ||
+      /^\d+\.\d+\.\d+\.\d+$/.test(rawDomain)
+    ) {
+      res.status(400).json({ error: 'Domain lokal atau alamat IP tidak dapat diverifikasi.' });
+      return;
+    }
+    if (!token || !/^nv_[a-zA-Z0-9_-]{8,64}$/.test(token)) {
+      res.status(400).json({ error: 'Token verifikasi domain tidak valid.' });
+      return;
+    }
+
+    const appOrigin =
+      (process.env.APP_URL || '').trim() ||
+      `${req.headers['x-forwarded-proto'] || req.protocol}://${req.get('host')}`;
+    let targetHost = '';
+    try {
+      targetHost = new URL(appOrigin).hostname.toLowerCase();
+    } catch {
+      targetHost = String(req.get('host') || '').split(':')[0].toLowerCase();
+    }
+
+    const expectedTxt = `ngeevibe-verify=${token}`;
+    let foundCname: string[] = [];
+    let foundTxt: string[] = [];
+    let cnameMatched = false;
+    let txtMatched = false;
+
+    try {
+      foundCname = (await dns.resolveCname(rawDomain)).map((c) => c.toLowerCase().replace(/\.$/, ''));
+      cnameMatched = Boolean(targetHost) && foundCname.some((c) => c === targetHost);
+    } catch {
+      foundCname = [];
+    }
+
+    try {
+      const txtRecords = await dns.resolveTxt(`_ngeevibe.${rawDomain}`);
+      foundTxt = txtRecords.map((parts) => parts.join('').trim());
+      txtMatched = foundTxt.some((val) => val === expectedTxt);
+    } catch {
+      foundTxt = [];
+    }
+
+    const verified = txtMatched && cnameMatched;
+    let message = '';
+    if (verified) {
+      message = `Domain ${rawDomain} berhasil diverifikasi (CNAME & TXT cocok).`;
+    } else if (!txtMatched && !cnameMatched) {
+      message = 'Record CNAME dan TXT belum terdeteksi. Propagasi DNS biasanya butuh 5–60 menit.';
+    } else if (!txtMatched) {
+      message = `CNAME sudah mengarah dengan benar, tapi TXT _ngeevibe.${rawDomain} belum cocok.`;
+    } else {
+      message = `TXT kepemilikan sudah cocok, tapi CNAME ${rawDomain} belum mengarah ke ${targetHost}.`;
+    }
+
+    res.json({
+      domain: rawDomain,
+      targetHost,
+      expectedTxt,
+      cnameMatched,
+      txtMatched,
+      verified,
+      foundCname: foundCname.slice(0, 5),
+      foundTxt: foundTxt.slice(0, 5),
+      message,
+    });
   });
 
   // Safe gateway configuration status (NEVER returns secret keys)

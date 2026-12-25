@@ -76,6 +76,7 @@ export interface BuilderProject {
   activeVersionId: string;
   lastModelId?: string;
   publishedSlug?: string;
+  customDomain?: string;
 }
 
 export type ViewportMode = 'desktop' | 'tablet' | 'mobile';
@@ -257,8 +258,33 @@ export interface PublishedSite {
   title: string;
   html: string;
   versionNumber: number;
+  customDomain?: string;
   publishedAt: number;
   updatedAt: number;
+}
+
+export interface CustomDomainRecord {
+  domain: string;
+  slug: string;
+  projectId: string;
+  ownerId: string;
+  verificationToken: string;
+  status: 'pending' | 'verified';
+  verifiedAt?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DomainVerifyResponse {
+  domain: string;
+  targetHost: string;
+  expectedTxt: string;
+  cnameMatched: boolean;
+  txtMatched: boolean;
+  verified: boolean;
+  foundCname: string[];
+  foundTxt: string[];
+  message: string;
 }
 
 export interface CreditPackage {

@@ -25,6 +25,8 @@ import type {
   CreditBalance,
   CreditPackage,
   CreditTransaction,
+  CustomDomainRecord,
+  DomainVerifyResponse,
   PaymentConfiguration,
   PaymentOrder,
   ProjectFileMap,
@@ -634,6 +636,7 @@ export async function fetchPublishedSite(slug: string): Promise<PublishedSite | 
       title: data.title || 'Published App',
       html: data.html || '',
       versionNumber: Number(data.versionNumber ?? 1),
+      customDomain: typeof data.customDomain === 'string' && data.customDomain ? data.customDomain : undefined,
       publishedAt: toMillis(data.publishedAt),
       updatedAt: toMillis(data.updatedAt),
     };
@@ -742,6 +745,240 @@ export async function unpublishProjectSite(projectId: string, slug: string): Pro
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `published_sites/${cleanSlug}`);
   }
+}
+
+// --- Custom Domains ---
+export function normalizeCustomDomain(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/\/.*$/, '')
+    .replace(/:\d+$/, '')
+    .replace(/\.$/, '');
+}
+
+export function isValidCustomDomain(domain: string): boolean {
+  const clean = normalizeCustomDomain(domain);
+  if (clean.length < 4 || clean.length > 120) return false;
+  if (clean === 'localhost' || clean.endsWith('.local') || /^\d+\.\d+\.\d+\.\d+$/.test(clean)) {
+    return false;
+  }
+  return /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/.test(clean);
+}
+
+function generateVerificationToken(): string {
+  const bytes = new Uint8Array(12);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return `nv_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+}
+
+function mapCustomDomainDoc(data: Record<string, unknown>): CustomDomainRecord {
+  return {
+    domain: String(data.domain || ''),
+    slug: String(data.slug || ''),
+    projectId: String(data.projectId || ''),
+    ownerId: String(data.ownerId || ''),
+    verificationToken: String(data.verificationToken || ''),
+    status: data.status === 'verified' ? 'verified' : 'pending',
+    verifiedAt: data.verifiedAt ? toMillis(data.verifiedAt) : undefined,
+    createdAt: toMillis(data.createdAt),
+    updatedAt: toMillis(data.updatedAt),
+  };
+}
+
+export async function fetchCustomDomain(domain: string): Promise<CustomDomainRecord | null> {
+  const clean = normalizeCustomDomain(domain);
+  if (!isValidCustomDomain(clean)) return null;
+  try {
+    const snap = await getDoc(doc(db, 'custom_domains', clean));
+    if (!snap.exists()) return null;
+    return mapCustomDomainDoc(snap.data());
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchCustomDomainBySlug(
+  ownerId: string,
+  slug: string
+): Promise<CustomDomainRecord | null> {
+  const cleanSlug = slug.trim().toLowerCase();
+  if (!ownerId || !isValidPublishSlug(cleanSlug)) return null;
+  try {
+    const q = query(
+      collection(db, 'custom_domains'),
+      where('ownerId', '==', ownerId),
+      where('slug', '==', cleanSlug),
+      limit(1)
+    );
+    const snap = await getDocs(q);
+    if (snap.empty) return null;
+    return mapCustomDomainDoc(snap.docs[0].data());
+  } catch {
+    return null;
+  }
+}
+
+export async function saveCustomDomain(params: {
+  ownerId: string;
+  projectId: string;
+  slug: string;
+  domain: string;
+  previousDomain?: string;
+}): Promise<CustomDomainRecord> {
+  const cleanDomain = normalizeCustomDomain(params.domain);
+  const cleanSlug = params.slug.trim().toLowerCase();
+
+  if (!isValidCustomDomain(cleanDomain)) {
+    throw new Error('Format domain tidak valid (contoh: app.brandkamu.com).');
+  }
+  if (!isValidPublishSlug(cleanSlug)) {
+    throw new Error('Publikasikan situs terlebih dahulu sebelum menambahkan domain kustom.');
+  }
+
+  const domainRef = doc(db, 'custom_domains', cleanDomain);
+  const existing = await getDoc(domainRef);
+  if (existing.exists() && existing.data().ownerId !== params.ownerId) {
+    throw new Error(`Domain "${cleanDomain}" sudah terhubung ke akun lain.`);
+  }
+
+  const verificationToken =
+    existing.exists() && typeof existing.data().verificationToken === 'string'
+      ? existing.data().verificationToken
+      : generateVerificationToken();
+
+  try {
+    if (existing.exists()) {
+      await updateDoc(domainRef, {
+        slug: cleanSlug,
+        projectId: params.projectId,
+        status: existing.data().status === 'verified' ? 'verified' : 'pending',
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(domainRef, {
+        domain: cleanDomain,
+        slug: cleanSlug,
+        projectId: params.projectId,
+        ownerId: params.ownerId,
+        verificationToken,
+        status: 'pending',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    // Store reference on published_sites doc
+    const siteRef = doc(db, 'published_sites', cleanSlug);
+    const siteSnap = await getDoc(siteRef);
+    if (siteSnap.exists() && siteSnap.data().ownerId === params.ownerId) {
+      await updateDoc(siteRef, {
+        customDomain: cleanDomain,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    // Clean up previous domain mapping owned by this user if changed
+    if (params.previousDomain) {
+      const prevClean = normalizeCustomDomain(params.previousDomain);
+      if (prevClean && prevClean !== cleanDomain && isValidCustomDomain(prevClean)) {
+        try {
+          const prevRef = doc(db, 'custom_domains', prevClean);
+          const prevSnap = await getDoc(prevRef);
+          if (prevSnap.exists() && prevSnap.data().ownerId === params.ownerId) {
+            await deleteDoc(prevRef);
+          }
+        } catch {
+          // Non-blocking cleanup
+        }
+      }
+    }
+
+    return {
+      domain: cleanDomain,
+      slug: cleanSlug,
+      projectId: params.projectId,
+      ownerId: params.ownerId,
+      verificationToken,
+      status: existing.exists() && existing.data().status === 'verified' ? 'verified' : 'pending',
+      verifiedAt: existing.exists() && existing.data().verifiedAt ? toMillis(existing.data().verifiedAt) : undefined,
+      createdAt: existing.exists() ? toMillis(existing.data().createdAt) : Date.now(),
+      updatedAt: Date.now(),
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `custom_domains/${cleanDomain}`);
+  }
+}
+
+export async function markCustomDomainVerified(
+  domain: string,
+  slug: string,
+  projectId: string
+): Promise<void> {
+  const cleanDomain = normalizeCustomDomain(domain);
+  if (!isValidCustomDomain(cleanDomain)) return;
+  try {
+    await updateDoc(doc(db, 'custom_domains', cleanDomain), {
+      slug: slug.trim().toLowerCase(),
+      projectId,
+      status: 'verified',
+      verifiedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `custom_domains/${cleanDomain}`);
+  }
+}
+
+export async function removeCustomDomain(domain: string, slug: string): Promise<void> {
+  const cleanDomain = normalizeCustomDomain(domain);
+  const cleanSlug = slug.trim().toLowerCase();
+  try {
+    if (isValidCustomDomain(cleanDomain)) {
+      await deleteDoc(doc(db, 'custom_domains', cleanDomain));
+    }
+    if (isValidPublishSlug(cleanSlug)) {
+      const siteRef = doc(db, 'published_sites', cleanSlug);
+      const siteSnap = await getDoc(siteRef);
+      if (siteSnap.exists()) {
+        await updateDoc(siteRef, {
+          customDomain: '',
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `custom_domains/${cleanDomain}`);
+  }
+}
+
+export async function verifyCustomDomainDns(
+  firebaseUser: User,
+  domain: string,
+  verificationToken: string
+): Promise<DomainVerifyResponse> {
+  const token = await safeIdToken(firebaseUser);
+  const res = await fetch('/api/domains/verify', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      domain: normalizeCustomDomain(domain),
+      verificationToken,
+    }),
+  });
+  const data = (await res.json().catch(() => ({}))) as DomainVerifyResponse & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || 'Gagal memeriksa DNS domain.');
+  }
+  return data;
 }
 
 // --- Atomic Credit Deduction & Usage Logging ---
