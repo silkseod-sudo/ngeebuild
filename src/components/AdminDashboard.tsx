@@ -5,12 +5,17 @@ import {
   BarChart3,
   CheckCircle2,
   Coins,
+  Copy,
   Cpu,
   CreditCard,
+  Eye,
+  EyeOff,
   FolderKanban,
   KeyRound,
   LayoutDashboard,
+  Loader2,
   Plus,
+  QrCode,
   RefreshCw,
   ScrollText,
   Search,
@@ -36,11 +41,15 @@ import {
 import type { User } from 'firebase/auth';
 import type {
   ActivityLog,
+  AdminPaymentConfigStatus,
   AiModel,
   AiUsageLog,
   ApiConfiguration,
+  CreditPackage,
   CreditTransaction,
   GatewayStatusResponse,
+  PaymentConfiguration,
+  PaymentOrder,
   PlanTier,
   RoleDefinition,
   SubscriptionPlan,
@@ -53,16 +62,25 @@ import { formatRupiah, getPlanPriceIdr } from '../types';
 import {
   adminAdjustUserCredits,
   adminDeleteAiModel,
+  adminDeleteCreditPackage,
+  adminFulfillPaymentOrder,
   adminSaveAiModel,
   adminSaveApiConfig,
+  adminSaveCreditPackage,
+  adminSavePaymentConfiguration,
   adminSavePlan,
   adminSaveSystemSettings,
+  adminSeedDefaultCreditPackages,
+  adminUpdatePaymentOrderStatus,
   adminUpdateUser,
   fetchActivityLogs,
   fetchAdminUsers,
   fetchAiCatalog,
+  fetchAllPaymentOrders,
   fetchApiConfigurations,
+  fetchCreditPackages,
   fetchCreditTransactions,
+  fetchPaymentConfiguration,
   fetchProjectsFromDb,
   fetchUsageLogs,
   safeIdToken,
@@ -77,6 +95,7 @@ type AdminSection =
   | 'api_config'
   | 'credits'
   | 'plans'
+  | 'payments'
   | 'analytics'
   | 'projects'
   | 'logs'
@@ -170,6 +189,40 @@ export function AdminDashboard({
     rateLimitPerMinute: 20,
   });
 
+  // Payments / NeetPay QRIS state
+  const [creditPackages, setCreditPackages] = useState<CreditPackage[]>([]);
+  const [paymentOrders, setPaymentOrders] = useState<PaymentOrder[]>([]);
+  const [paymentConfig, setPaymentConfig] = useState<PaymentConfiguration | null>(null);
+  const [serverPaymentStatus, setServerPaymentStatus] = useState<AdminPaymentConfigStatus | null>(null);
+  const [verifiedPaidIds, setVerifiedPaidIds] = useState<Set<string>>(new Set());
+  const [paymentForm, setPaymentForm] = useState({
+    baseUrl: 'https://api.neetpay.web.id',
+    merchantName: 'NgeeVibe',
+    qrExpiryMinutes: 30,
+    enabled: true,
+    apiKey: '',
+    webhookSecret: '',
+  });
+  const [savingPayment, setSavingPayment] = useState(false);
+  const [testingPayment, setTestingPayment] = useState(false);
+  const [syncingPaidOrders, setSyncingPaidOrders] = useState(false);
+  const [fulfillingOrderId, setFulfillingOrderId] = useState<string | null>(null);
+  const [copiedWebhook, setCopiedWebhook] = useState(false);
+  const [showApiKeyInput, setShowApiKeyInput] = useState(false);
+  const [showWebhookInput, setShowWebhookInput] = useState(false);
+  const [pkgForm, setPkgForm] = useState({
+    id: '',
+    name: '',
+    description: '',
+    credits: '200',
+    bonusCredits: '0',
+    priceIdr: '25000',
+    sortOrder: '1',
+    popular: false,
+    active: true,
+  });
+  const [savingPkg, setSavingPkg] = useState(false);
+
   const notify = (type: 'ok' | 'err', text: string) => {
     setNotice({ type, text });
     window.setTimeout(() => setNotice((prev) => (prev?.text === text ? null : prev)), 4000);
@@ -178,7 +231,7 @@ export function AdminDashboard({
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [uList, catalog, configs, uLogs, txs, acts, projs] = await Promise.all([
+      const [uList, catalog, configs, uLogs, txs, acts, projs, pkgs, orders, payCfg] = await Promise.all([
         fetchAdminUsers(),
         fetchAiCatalog(),
         fetchApiConfigurations(),
@@ -186,6 +239,9 @@ export function AdminDashboard({
         fetchCreditTransactions(),
         fetchActivityLogs(),
         fetchProjectsFromDb(),
+        fetchCreditPackages(true),
+        fetchAllPaymentOrders(),
+        fetchPaymentConfiguration(),
       ]);
       setUsers(uList);
       setRoles(catalog.roles);
@@ -197,6 +253,19 @@ export function AdminDashboard({
       setActivityLogs(acts);
       setProjects(projs);
       setSettings(catalog.settings);
+      setCreditPackages(pkgs);
+      setPaymentOrders(orders);
+      setPaymentConfig(payCfg);
+
+      if (payCfg) {
+        setPaymentForm((prev) => ({
+          ...prev,
+          baseUrl: payCfg.baseUrl,
+          merchantName: payCfg.merchantName,
+          qrExpiryMinutes: payCfg.qrExpiryMinutes,
+          enabled: payCfg.enabled,
+        }));
+      }
 
       const bankaiCfg = configs.find((c) => c.id === 'bankai');
       if (bankaiCfg) {
@@ -221,11 +290,32 @@ export function AdminDashboard({
 
       const token = await safeIdToken(firebaseUser);
       if (token) {
-        const res = await fetch('/api/gateway/status', {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (res.ok) {
-          setGatewayStatus((await res.json()) as GatewayStatusResponse);
+        const headers = { Authorization: `Bearer ${token}` };
+        const [gwRes, payRes, verRes] = await Promise.all([
+          fetch('/api/gateway/status', { headers }),
+          fetch('/api/payments/admin/config', { headers }),
+          fetch('/api/payments/admin/verified', { headers }),
+        ]);
+        if (gwRes.ok) {
+          setGatewayStatus((await gwRes.json()) as GatewayStatusResponse);
+        }
+        if (payRes.ok) {
+          const cfgStatus = (await payRes.json()) as AdminPaymentConfigStatus;
+          setServerPaymentStatus(cfgStatus);
+          if (!payCfg) {
+            setPaymentForm((prev) => ({
+              ...prev,
+              baseUrl: cfgStatus.baseUrl,
+              merchantName: cfgStatus.merchantName,
+              qrExpiryMinutes: cfgStatus.qrExpiryMinutes,
+            }));
+          }
+        }
+        if (verRes.ok) {
+          const verData = (await verRes.json()) as {
+            paidOrders?: Array<{ orderId: string }>;
+          };
+          setVerifiedPaidIds(new Set((verData.paidOrders || []).map((o) => o.orderId)));
         }
       }
     } catch (err) {
@@ -485,6 +575,291 @@ export function AdminDashboard({
     }
   };
 
+  const handleSavePaymentConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (profile.role !== 'super_admin') {
+      notify('err', 'Hanya Super Admin yang bisa mengubah pengaturan NeetPay.');
+      return;
+    }
+    setSavingPayment(true);
+    try {
+      const token = await safeIdToken(firebaseUser);
+      let savedMask = '';
+      if (token) {
+        const payload: Record<string, unknown> = {
+          baseUrl: paymentForm.baseUrl.trim(),
+          merchantName: paymentForm.merchantName.trim() || 'NgeeVibe',
+          qrExpiryMinutes: Math.min(1440, Math.max(5, Number(paymentForm.qrExpiryMinutes) || 30)),
+        };
+        if (paymentForm.apiKey.trim()) payload.apiKey = paymentForm.apiKey.trim();
+        if (paymentForm.webhookSecret.trim()) payload.webhookSecret = paymentForm.webhookSecret.trim();
+
+        const res = await fetch('/api/payments/admin/config', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(payload),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          error?: string;
+          config?: AdminPaymentConfigStatus;
+        };
+        if (!res.ok) {
+          throw new Error(data.error || 'Gagal menyimpan konfigurasi NeetPay di server.');
+        }
+        if (data.config) {
+          setServerPaymentStatus(data.config);
+          if (data.config.apiKeyConfigured) {
+            savedMask = data.config.apiKeyMasked;
+          }
+        }
+      }
+
+      await adminSavePaymentConfiguration(profile, {
+        id: 'neetpay',
+        provider: 'neetpay',
+        baseUrl: paymentForm.baseUrl.trim(),
+        merchantName: paymentForm.merchantName.trim() || 'NgeeVibe',
+        enabled: paymentForm.enabled,
+        qrExpiryMinutes: Math.min(1440, Math.max(5, Number(paymentForm.qrExpiryMinutes) || 30)),
+        defaultMode: 'qris',
+        lastTestStatus: paymentConfig?.lastTestStatus || 'untested',
+        lastTestMessage: paymentConfig?.lastTestMessage,
+      });
+
+      setPaymentForm((prev) => ({ ...prev, apiKey: '', webhookSecret: '' }));
+      setShowApiKeyInput(false);
+      setShowWebhookInput(false);
+      notify(
+        'ok',
+        savedMask
+          ? `Pengaturan NeetPay disimpan. API Key aktif: ${savedMask}`
+          : 'Pengaturan NeetPay QRIS berhasil disimpan.'
+      );
+      await loadAll();
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Gagal menyimpan pengaturan NeetPay.');
+    } finally {
+      setSavingPayment(false);
+    }
+  };
+
+  const handleClearNeetPaySecret = async (field: 'apiKey' | 'webhookSecret') => {
+    if (profile.role !== 'super_admin') return;
+    setSavingPayment(true);
+    try {
+      const token = await safeIdToken(firebaseUser);
+      if (!token) throw new Error('Sesi tidak valid.');
+      const res = await fetch('/api/payments/admin/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(
+          field === 'apiKey' ? { clearApiKey: true } : { clearWebhookSecret: true }
+        ),
+      });
+      const data = (await res.json()) as { error?: string; config?: AdminPaymentConfigStatus };
+      if (!res.ok) throw new Error(data.error || 'Gagal menghapus override kunci.');
+      if (data.config) setServerPaymentStatus(data.config);
+      notify(
+        'ok',
+        field === 'apiKey'
+          ? 'Override API Key runtime dihapus.'
+          : 'Override Webhook Secret runtime dihapus.'
+      );
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Gagal menghapus override.');
+    } finally {
+      setSavingPayment(false);
+    }
+  };
+
+  const handleTestNeetPay = async () => {
+    if (profile.role !== 'super_admin') {
+      notify('err', 'Hanya Super Admin yang bisa menguji koneksi NeetPay.');
+      return;
+    }
+    setTestingPayment(true);
+    try {
+      const token = await safeIdToken(firebaseUser);
+      if (!token) throw new Error('Sesi tidak valid.');
+      const res = await fetch('/api/payments/admin/test', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const result = (await res.json()) as { ok: boolean; latencyMs?: number; message?: string; error?: string };
+      const msg = result.message || result.error || (result.ok ? 'Koneksi berhasil.' : 'Koneksi gagal.');
+      notify(result.ok ? 'ok' : 'err', msg);
+
+      await adminSavePaymentConfiguration(profile, {
+        id: 'neetpay',
+        provider: 'neetpay',
+        baseUrl: paymentForm.baseUrl.trim(),
+        merchantName: paymentForm.merchantName.trim() || 'NgeeVibe',
+        enabled: paymentForm.enabled,
+        qrExpiryMinutes: Math.min(1440, Math.max(5, Number(paymentForm.qrExpiryMinutes) || 30)),
+        defaultMode: 'qris',
+        lastTestStatus: result.ok ? 'ok' : 'error',
+        lastTestMessage: msg.slice(0, 300),
+      });
+      await loadAll();
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Gagal menguji koneksi NeetPay.');
+    } finally {
+      setTestingPayment(false);
+    }
+  };
+
+  const handleCopyWebhookUrl = async () => {
+    const url =
+      serverPaymentStatus?.webhookUrl ||
+      `${window.location.origin}/api/payments/webhook/neetpay`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedWebhook(true);
+      window.setTimeout(() => setCopiedWebhook(false), 2000);
+      notify('ok', 'Webhook URL disalin.');
+    } catch {
+      notify('err', 'Tidak dapat menyalin URL otomatis.');
+    }
+  };
+
+  const handleSaveCreditPackage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (profile.role !== 'super_admin') {
+      notify('err', 'Hanya Super Admin yang bisa mengubah paket top-up.');
+      return;
+    }
+    const rawName = pkgForm.name.trim();
+    if (!rawName) return;
+    const rawId =
+      pkgForm.id.trim() ||
+      rawName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 48) ||
+      `paket-${Date.now()}`;
+    setSavingPkg(true);
+    try {
+      await adminSaveCreditPackage(profile, {
+        id: rawId,
+        name: rawName,
+        description: pkgForm.description.trim(),
+        credits: Math.max(1, Number(pkgForm.credits) || 100),
+        bonusCredits: Math.max(0, Number(pkgForm.bonusCredits) || 0),
+        priceIdr: Math.max(1000, Number(pkgForm.priceIdr) || 10000),
+        sortOrder: Math.max(0, Number(pkgForm.sortOrder) || 0),
+        popular: pkgForm.popular,
+        active: pkgForm.active,
+      });
+      notify('ok', `Paket top-up ${rawName} disimpan.`);
+      setPkgForm({
+        id: '',
+        name: '',
+        description: '',
+        credits: '200',
+        bonusCredits: '0',
+        priceIdr: '25000',
+        sortOrder: String(creditPackages.length + 1),
+        popular: false,
+        active: true,
+      });
+      await loadAll();
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Gagal menyimpan paket top-up.');
+    } finally {
+      setSavingPkg(false);
+    }
+  };
+
+  const handleSeedDefaultPackages = async () => {
+    if (profile.role !== 'super_admin') return;
+    setSavingPkg(true);
+    try {
+      await adminSeedDefaultCreditPackages(profile);
+      notify('ok', '3 paket top-up default berhasil ditambahkan.');
+      await loadAll();
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Gagal menambahkan paket default.');
+    } finally {
+      setSavingPkg(false);
+    }
+  };
+
+  const handleDeletePackage = async (pkg: CreditPackage) => {
+    if (profile.role !== 'super_admin') return;
+    try {
+      await adminDeleteCreditPackage(profile, pkg.id);
+      notify('ok', `Paket ${pkg.name} dihapus.`);
+      await loadAll();
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Gagal menghapus paket.');
+    }
+  };
+
+  const handleFulfillOrder = async (order: PaymentOrder) => {
+    setFulfillingOrderId(order.id);
+    try {
+      const res = await adminFulfillPaymentOrder(profile, order);
+      if (res.alreadyFulfilled) {
+        notify('ok', `Order ${order.id} sudah diproses sebelumnya.`);
+      } else {
+        notify(
+          'ok',
+          order.orderType === 'subscription'
+            ? `Order lunas! Paket ${order.targetName} diaktifkan untuk ${order.userName}.`
+            : `Order lunas! +${order.creditsToGrant} kredit ditambahkan ke ${order.userName}.`
+        );
+      }
+      await loadAll();
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Gagal memproses konfirmasi pembayaran.');
+    } finally {
+      setFulfillingOrderId(null);
+    }
+  };
+
+  const handleSyncVerifiedPaidOrders = async () => {
+    setSyncingPaidOrders(true);
+    try {
+      const token = await safeIdToken(firebaseUser);
+      if (!token) throw new Error('Sesi tidak valid.');
+      const res = await fetch('/api/payments/admin/verified', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        const d = (await res.json()) as { error?: string };
+        throw new Error(d.error || 'Gagal memeriksa daftar lunas NeetPay.');
+      }
+      const data = (await res.json()) as { paidOrders?: Array<{ orderId: string }> };
+      const paidSet = new Set((data.paidOrders || []).map((o) => o.orderId));
+      setVerifiedPaidIds(paidSet);
+
+      const toFulfill = paymentOrders.filter((o) => !o.fulfilled && paidSet.has(o.id));
+      if (toFulfill.length === 0) {
+        notify('ok', 'Tidak ada order tertunda yang baru terverifikasi lunas di NeetPay.');
+        return;
+      }
+      let fulfilledCount = 0;
+      for (const order of toFulfill) {
+        const r = await adminFulfillPaymentOrder(profile, order);
+        if (!r.alreadyFulfilled) fulfilledCount += 1;
+      }
+      notify('ok', `${fulfilledCount} pembayaran terverifikasi NeetPay berhasil diaktifkan.`);
+      await loadAll();
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Gagal menyinkronkan pembayaran lunas.');
+    } finally {
+      setSyncingPaidOrders(false);
+    }
+  };
+
   const navItems: Array<{ id: AdminSection; label: string; icon: typeof LayoutDashboard }> = [
     { id: 'overview', label: 'Ringkasan', icon: LayoutDashboard },
     { id: 'users', label: 'Pengguna', icon: Users },
@@ -493,6 +868,7 @@ export function AdminDashboard({
     { id: 'api_config', label: 'Konfigurasi API', icon: KeyRound },
     { id: 'credits', label: 'Buku Besar Kredit', icon: Coins },
     { id: 'plans', label: 'Paket & Harga', icon: CreditCard },
+    { id: 'payments', label: 'Pembayaran QRIS', icon: QrCode },
     { id: 'analytics', label: 'Analitik AI', icon: BarChart3 },
     { id: 'projects', label: 'Monitoring Proyek', icon: FolderKanban },
     { id: 'logs', label: 'Log Aktivitas', icon: ScrollText },
@@ -594,8 +970,23 @@ export function AdminDashboard({
           <div className="flex items-center gap-3">
             {gatewayStatus && (
               <span className="hidden sm:inline text-xs font-mono text-slate-500 dark:text-slate-400">
-                BankAI: {gatewayStatus.bankaiKeyConfigured ? 'Aktif' : 'Kunci belum diisi'} · Gemini:{' '}
-                {gatewayStatus.geminiKeyConfigured ? 'Aktif' : 'Kunci belum diisi'}
+                BankAI: {gatewayStatus.bankaiKeyConfigured ? 'Aktif' : 'Belum diisi'} · Gemini:{' '}
+                {gatewayStatus.geminiKeyConfigured ? 'Aktif' : 'Belum diisi'}
+                {profile.role === 'super_admin' && (
+                  <>
+                    {' '}
+                    · NeetPay:{' '}
+                    <span
+                      className={
+                        serverPaymentStatus?.apiKeyConfigured
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-amber-600 dark:text-amber-400'
+                      }
+                    >
+                      {serverPaymentStatus?.apiKeyConfigured ? 'Aktif' : 'Belum diisi'}
+                    </span>
+                  </>
+                )}
               </span>
             )}
             <button
@@ -1174,6 +1565,171 @@ export function AdminDashboard({
                   </p>
                 )}
               </form>
+
+              {/* Direct NeetPay QRIS API Key Card */}
+              <form
+                onSubmit={handleSavePaymentConfig}
+                className="bg-white dark:bg-[#13161d] border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold flex items-center gap-2">
+                      <QrCode className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                      <span>API Key NeetPay QRIS</span>
+                    </h2>
+                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      Masukkan API Key NeetPay langsung di sini untuk mengaktifkan pembayaran QRIS langganan &amp; top-up kredit.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSection('payments')}
+                    className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                  >
+                    Kelola paket &amp; pesanan →
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap gap-4 font-mono text-[11px]">
+                  <span
+                    className={
+                      serverPaymentStatus?.apiKeyConfigured
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-amber-600 dark:text-amber-400'
+                    }
+                  >
+                    NEETPAY_API_KEY:{' '}
+                    {serverPaymentStatus?.apiKeyConfigured
+                      ? `Terpasang (${serverPaymentStatus.apiKeyMasked} · ${serverPaymentStatus.apiKeySource})`
+                      : 'Belum diisi'}
+                  </span>
+                  <span
+                    className={
+                      serverPaymentStatus?.webhookSecretConfigured
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-slate-500'
+                    }
+                  >
+                    NEETPAY_WEBHOOK_SECRET:{' '}
+                    {serverPaymentStatus?.webhookSecretConfigured
+                      ? `Terpasang (${serverPaymentStatus.webhookSecretMasked})`
+                      : 'Opsional'}
+                  </span>
+                </div>
+
+                {profile.role === 'super_admin' ? (
+                  <>
+                    <div>
+                      <label className="block text-xs text-slate-500 mb-1">Base URL NeetPay (HTTPS)</label>
+                      <input
+                        required
+                        value={paymentForm.baseUrl}
+                        onChange={(e) => setPaymentForm((p) => ({ ...p, baseUrl: e.target.value }))}
+                        placeholder="https://api.neetpay.web.id"
+                        className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-xs text-slate-500">API Key NeetPay</label>
+                        {serverPaymentStatus?.apiKeySource === 'runtime' && (
+                          <button
+                            type="button"
+                            onClick={() => void handleClearNeetPaySecret('apiKey')}
+                            className="text-[11px] text-red-500 hover:underline cursor-pointer"
+                          >
+                            Reset override
+                          </button>
+                        )}
+                      </div>
+                      <div className="relative">
+                        <input
+                          type={showApiKeyInput ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          value={paymentForm.apiKey}
+                          onChange={(e) => setPaymentForm((p) => ({ ...p, apiKey: e.target.value }))}
+                          placeholder={
+                            serverPaymentStatus?.apiKeyConfigured
+                              ? `Tersimpan (${serverPaymentStatus.apiKeyMasked}) — isi untuk mengganti`
+                              : 'Masukkan API Key NeetPay (mis. np_live_...)'
+                          }
+                          className="w-full pl-3 pr-9 py-2 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowApiKeyInput((v) => !v)}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                          aria-label={showApiKeyInput ? 'Sembunyikan API Key' : 'Tampilkan API Key'}
+                        >
+                          {showApiKeyInput ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-xs text-slate-500">Webhook Secret NeetPay (opsional)</label>
+                        {serverPaymentStatus?.webhookSecretSource === 'runtime' && (
+                          <button
+                            type="button"
+                            onClick={() => void handleClearNeetPaySecret('webhookSecret')}
+                            className="text-[11px] text-red-500 hover:underline cursor-pointer"
+                          >
+                            Reset override
+                          </button>
+                        )}
+                      </div>
+                      <div className="relative">
+                        <input
+                          type={showWebhookInput ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          value={paymentForm.webhookSecret}
+                          onChange={(e) => setPaymentForm((p) => ({ ...p, webhookSecret: e.target.value }))}
+                          placeholder={
+                            serverPaymentStatus?.webhookSecretConfigured
+                              ? `Tersimpan (${serverPaymentStatus.webhookSecretMasked}) — isi untuk mengganti`
+                              : 'Masukkan Webhook Secret NeetPay'
+                          }
+                          className="w-full pl-3 pr-9 py-2 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowWebhookInput((v) => !v)}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                          aria-label={showWebhookInput ? 'Sembunyikan Webhook Secret' : 'Tampilkan Webhook Secret'}
+                        >
+                          {showWebhookInput ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 pt-1">
+                      <button
+                        type="submit"
+                        disabled={savingPayment}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-slate-900 dark:bg-blue-600 text-white cursor-pointer disabled:opacity-50"
+                      >
+                        {savingPayment && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        <span>Simpan API Key NeetPay</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={testingPayment}
+                        onClick={() => void handleTestNeetPay()}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                      >
+                        {testingPayment && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        <span>Uji koneksi NeetPay</span>
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-slate-500 leading-relaxed">
+                      Kunci disimpan aman di memori server dan langsung aktif tanpa restart. Untuk tetap tersimpan setelah server dimulai ulang, tambahkan juga di <strong>Settings &gt; Secrets</strong>.
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-xs text-amber-700 dark:text-amber-400">
+                    Hanya Super Admin yang dapat mengubah API Key NeetPay.
+                  </p>
+                )}
+              </form>
             </div>
           )}
 
@@ -1300,6 +1856,558 @@ export function AdminDashboard({
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {/* PAYMENTS / QRIS */}
+          {section === 'payments' && (
+            <div className="space-y-6">
+              {/* 1. NeetPay API Configuration */}
+              <form
+                onSubmit={handleSavePaymentConfig}
+                className="bg-white dark:bg-[#13161d] border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-950 dark:text-white flex items-center gap-2">
+                      <QrCode className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                      <span>Konfigurasi API NeetPay QRIS</span>
+                    </h2>
+                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      Kunci rahasia disimpan di memori server selama berjalan &amp; tidak pernah dikirim ulang ke peramban. Untuk persistensi permanen, tambahkan{' '}
+                      <code className="font-mono bg-slate-100 dark:bg-slate-800 px-1 py-0.5 rounded">NEETPAY_API_KEY</code>{' '}
+                      dan{' '}
+                      <code className="font-mono bg-slate-100 dark:bg-slate-800 px-1 py-0.5 rounded">NEETPAY_WEBHOOK_SECRET</code>{' '}
+                      di <strong>Settings &gt; Secrets</strong>.
+                    </p>
+                  </div>
+                  <div className="flex flex-col items-end gap-1 text-[11px] font-mono">
+                    <span
+                      className={
+                        serverPaymentStatus?.apiKeyConfigured
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-amber-600 dark:text-amber-400'
+                      }
+                    >
+                      API Key:{' '}
+                      {serverPaymentStatus?.apiKeyConfigured
+                        ? `${serverPaymentStatus.apiKeyMasked} (${serverPaymentStatus.apiKeySource})`
+                        : 'Belum terpasang'}
+                    </span>
+                    <span
+                      className={
+                        serverPaymentStatus?.webhookSecretConfigured
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-slate-500'
+                      }
+                    >
+                      Webhook Secret:{' '}
+                      {serverPaymentStatus?.webhookSecretConfigured
+                        ? `${serverPaymentStatus.webhookSecretMasked} (${serverPaymentStatus.webhookSecretSource})`
+                        : 'Belum terpasang'}
+                    </span>
+                  </div>
+                </div>
+
+                {profile.role !== 'super_admin' && (
+                  <p className="text-xs text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 rounded-lg px-3 py-2">
+                    Hanya akun Super Admin yang dapat mengubah API Key NeetPay dan paket top-up. Anda tetap bisa memverifikasi pesanan QRIS di bawah.
+                  </p>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block text-xs text-slate-500 mb-1">Base URL NeetPay (HTTPS)</label>
+                    <input
+                      required
+                      disabled={profile.role !== 'super_admin'}
+                      value={paymentForm.baseUrl}
+                      onChange={(e) => setPaymentForm((p) => ({ ...p, baseUrl: e.target.value }))}
+                      placeholder="https://api.neetpay.web.id"
+                      className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent disabled:opacity-60"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-500 mb-1">Nama Merchant</label>
+                    <input
+                      required
+                      disabled={profile.role !== 'super_admin'}
+                      value={paymentForm.merchantName}
+                      onChange={(e) => setPaymentForm((p) => ({ ...p, merchantName: e.target.value }))}
+                      placeholder="NgeeVibe"
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent disabled:opacity-60"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-500 mb-1">Kedaluwarsa QRIS (menit)</label>
+                    <input
+                      type="number"
+                      min="5"
+                      max="1440"
+                      disabled={profile.role !== 'super_admin'}
+                      value={paymentForm.qrExpiryMinutes}
+                      onChange={(e) =>
+                        setPaymentForm((p) => ({ ...p, qrExpiryMinutes: Number(e.target.value) }))
+                      }
+                      className="w-full px-3 py-2 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent disabled:opacity-60"
+                    />
+                  </div>
+                </div>
+
+                {profile.role === 'super_admin' && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-xs text-slate-500">API Key NeetPay (kosongkan jika tidak diubah)</label>
+                        {serverPaymentStatus?.apiKeySource === 'runtime' && (
+                          <button
+                            type="button"
+                            onClick={() => void handleClearNeetPaySecret('apiKey')}
+                            className="text-[11px] text-red-500 hover:underline cursor-pointer"
+                          >
+                            Reset override
+                          </button>
+                        )}
+                      </div>
+                      <div className="relative">
+                        <input
+                          type={showApiKeyInput ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          value={paymentForm.apiKey}
+                          onChange={(e) => setPaymentForm((p) => ({ ...p, apiKey: e.target.value }))}
+                          placeholder={
+                            serverPaymentStatus?.apiKeyConfigured
+                              ? `Tersimpan (${serverPaymentStatus.apiKeyMasked})`
+                              : 'np_live_...'
+                          }
+                          className="w-full pl-3 pr-9 py-2 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowApiKeyInput((v) => !v)}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                          aria-label={showApiKeyInput ? 'Sembunyikan API Key' : 'Tampilkan API Key'}
+                        >
+                          {showApiKeyInput ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-xs text-slate-500">Webhook Secret (kosongkan jika tidak diubah)</label>
+                        {serverPaymentStatus?.webhookSecretSource === 'runtime' && (
+                          <button
+                            type="button"
+                            onClick={() => void handleClearNeetPaySecret('webhookSecret')}
+                            className="text-[11px] text-red-500 hover:underline cursor-pointer"
+                          >
+                            Reset override
+                          </button>
+                        )}
+                      </div>
+                      <div className="relative">
+                        <input
+                          type={showWebhookInput ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          value={paymentForm.webhookSecret}
+                          onChange={(e) => setPaymentForm((p) => ({ ...p, webhookSecret: e.target.value }))}
+                          placeholder={
+                            serverPaymentStatus?.webhookSecretConfigured
+                              ? `Tersimpan (${serverPaymentStatus.webhookSecretMasked})`
+                              : 'Masukkan webhook secret NeetPay'
+                          }
+                          className="w-full pl-3 pr-9 py-2 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-transparent"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowWebhookInput((v) => !v)}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                          aria-label={showWebhookInput ? 'Sembunyikan Webhook Secret' : 'Tampilkan Webhook Secret'}
+                        >
+                          {showWebhookInput ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                  <div className="flex-1 min-w-0">
+                    <div className="text-[11px] text-slate-500 mb-1">URL Webhook NeetPay (salin ke dashboard NeetPay)</div>
+                    <div className="flex items-center gap-2">
+                      <code className="flex-1 truncate px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[11px] font-mono text-slate-700 dark:text-slate-300">
+                        {serverPaymentStatus?.webhookUrl || `${window.location.origin}/api/payments/webhook/neetpay`}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyWebhookUrl()}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>{copiedWebhook ? 'Disalin' : 'Salin'}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={profile.role !== 'super_admin'}
+                      checked={paymentForm.enabled}
+                      onChange={(e) => setPaymentForm((p) => ({ ...p, enabled: e.target.checked }))}
+                    />
+                    <span>Aktifkan pembayaran QRIS untuk pengguna</span>
+                  </label>
+
+                  {profile.role === 'super_admin' && (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={testingPayment}
+                        onClick={() => void handleTestNeetPay()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                      >
+                        {testingPayment && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        <span>Uji Koneksi NeetPay</span>
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={savingPayment}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-slate-900 dark:bg-blue-600 text-white cursor-pointer disabled:opacity-50"
+                      >
+                        {savingPayment && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        <span>Simpan Pengaturan</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {paymentConfig?.lastTestMessage && (
+                  <p className="text-xs font-mono text-slate-500">
+                    Uji terakhir ({paymentConfig.lastTestStatus}): {paymentConfig.lastTestMessage}
+                  </p>
+                )}
+              </form>
+
+              {/* 2. Credit Top-Up Packages CRUD */}
+              <div className="bg-white dark:bg-[#13161d] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-semibold">Kelola Paket Top-Up Kredit</h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Atur paket kredit yang bisa dibeli pengguna via QRIS.
+                    </p>
+                  </div>
+                  {profile.role === 'super_admin' && creditPackages.length === 0 && (
+                    <button
+                      type="button"
+                      disabled={savingPkg}
+                      onClick={() => void handleSeedDefaultPackages()}
+                      className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/30 cursor-pointer disabled:opacity-50"
+                    >
+                      Isi 3 Paket Default
+                    </button>
+                  )}
+                </div>
+
+                {profile.role === 'super_admin' && (
+                  <form
+                    onSubmit={handleSaveCreditPackage}
+                    className="p-5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/30 space-y-3"
+                  >
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                      <input
+                        placeholder="ID paket (opsional, mis. hemat)"
+                        value={pkgForm.id}
+                        onChange={(e) => setPkgForm((p) => ({ ...p, id: e.target.value }))}
+                        className="px-3 py-2 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#13161d]"
+                      />
+                      <input
+                        required
+                        placeholder="Nama paket (mis. Paket Hemat)"
+                        value={pkgForm.name}
+                        onChange={(e) => setPkgForm((p) => ({ ...p, name: e.target.value }))}
+                        className="px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#13161d]"
+                      />
+                      <input
+                        type="number"
+                        required
+                        min="1"
+                        placeholder="Kredit utama"
+                        value={pkgForm.credits}
+                        onChange={(e) => setPkgForm((p) => ({ ...p, credits: e.target.value }))}
+                        className="px-3 py-2 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#13161d]"
+                      />
+                      <input
+                        type="number"
+                        min="0"
+                        placeholder="Bonus kredit"
+                        value={pkgForm.bonusCredits}
+                        onChange={(e) => setPkgForm((p) => ({ ...p, bonusCredits: e.target.value }))}
+                        className="px-3 py-2 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#13161d]"
+                      />
+                      <input
+                        type="number"
+                        required
+                        min="1000"
+                        step="500"
+                        placeholder="Harga (Rp)"
+                        value={pkgForm.priceIdr}
+                        onChange={(e) => setPkgForm((p) => ({ ...p, priceIdr: e.target.value }))}
+                        className="px-3 py-2 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#13161d]"
+                      />
+                      <input
+                        type="number"
+                        min="0"
+                        placeholder="Urutan tampil"
+                        value={pkgForm.sortOrder}
+                        onChange={(e) => setPkgForm((p) => ({ ...p, sortOrder: e.target.value }))}
+                        className="px-3 py-2 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#13161d]"
+                      />
+                      <input
+                        placeholder="Deskripsi singkat"
+                        value={pkgForm.description}
+                        onChange={(e) => setPkgForm((p) => ({ ...p, description: e.target.value }))}
+                        className="px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#13161d] sm:col-span-2"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-4 text-xs">
+                        <label className="inline-flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={pkgForm.popular}
+                            onChange={(e) => setPkgForm((p) => ({ ...p, popular: e.target.checked }))}
+                          />
+                          <span>Tandai terpopuler</span>
+                        </label>
+                        <label className="inline-flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={pkgForm.active}
+                            onChange={(e) => setPkgForm((p) => ({ ...p, active: e.target.checked }))}
+                          />
+                          <span>Aktif</span>
+                        </label>
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={savingPkg}
+                        className="px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white cursor-pointer disabled:opacity-50"
+                      >
+                        {pkgForm.id ? 'Perbarui Paket' : 'Tambah Paket'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50 dark:bg-slate-900/60 text-slate-500">
+                      <tr>
+                        <th className="text-left px-4 py-3 font-medium">Paket</th>
+                        <th className="text-right px-4 py-3 font-medium">Kredit</th>
+                        <th className="text-right px-4 py-3 font-medium">Harga</th>
+                        <th className="text-left px-4 py-3 font-medium">Status</th>
+                        {profile.role === 'super_admin' && (
+                          <th className="text-right px-4 py-3 font-medium">Aksi</th>
+                        )}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                      {creditPackages.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="px-4 py-8 text-center text-slate-400">
+                            Belum ada paket top-up tersimpan. Klik &ldquo;Isi 3 Paket Default&rdquo; atau tambahkan manual.
+                          </td>
+                        </tr>
+                      ) : (
+                        creditPackages.map((pkg) => (
+                          <tr key={pkg.id}>
+                            <td className="px-4 py-3">
+                              <div className="font-semibold text-slate-900 dark:text-white">
+                                {pkg.name}
+                                {pkg.popular && (
+                                  <span className="ml-2 text-[11px] font-medium text-blue-600 dark:text-blue-400">
+                                    · Populer
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-slate-500 font-mono text-[11px]">{pkg.id}</div>
+                            </td>
+                            <td className="px-4 py-3 text-right font-mono tabular-nums">
+                              {pkg.credits.toLocaleString('id-ID')}
+                              {pkg.bonusCredits > 0 ? ` + ${pkg.bonusCredits.toLocaleString('id-ID')}` : ''} kr
+                            </td>
+                            <td className="px-4 py-3 text-right font-mono tabular-nums font-semibold">
+                              {formatRupiah(pkg.priceIdr)}
+                            </td>
+                            <td className="px-4 py-3">
+                              <span className={pkg.active ? 'text-emerald-600' : 'text-slate-400'}>
+                                {pkg.active ? 'Aktif' : 'Nonaktif'}
+                              </span>
+                            </td>
+                            {profile.role === 'super_admin' && (
+                              <td className="px-4 py-3 text-right space-x-3 whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPkgForm({
+                                      id: pkg.id,
+                                      name: pkg.name,
+                                      description: pkg.description || '',
+                                      credits: String(pkg.credits),
+                                      bonusCredits: String(pkg.bonusCredits),
+                                      priceIdr: String(pkg.priceIdr),
+                                      sortOrder: String(pkg.sortOrder),
+                                      popular: pkg.popular,
+                                      active: pkg.active,
+                                    })
+                                  }
+                                  className="text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeletePackage(pkg)}
+                                  className="text-red-500 hover:text-red-700 cursor-pointer align-middle"
+                                  aria-label={`Hapus ${pkg.name}`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5 inline" />
+                                </button>
+                              </td>
+                            )}
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* 3. QRIS Payment Orders */}
+              <div className="bg-white dark:bg-[#13161d] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-semibold">Pesanan Pembayaran QRIS</h2>
+                    <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                      {paymentOrders.length} total pesanan ·{' '}
+                      {paymentOrders.filter((o) => !o.fulfilled && o.status === 'pending').length} menunggu
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={syncingPaidOrders}
+                    onClick={() => void handleSyncVerifiedPaidOrders()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${syncingPaidOrders ? 'animate-spin' : ''}`} />
+                    <span>Sinkronkan Semua Lunas NeetPay</span>
+                  </button>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50 dark:bg-slate-900/60 text-slate-500">
+                      <tr>
+                        <th className="text-left px-4 py-3 font-medium">Order ID</th>
+                        <th className="text-left px-4 py-3 font-medium">Pengguna</th>
+                        <th className="text-left px-4 py-3 font-medium">Item</th>
+                        <th className="text-right px-4 py-3 font-medium">Nominal</th>
+                        <th className="text-right px-4 py-3 font-medium">Kredit</th>
+                        <th className="text-left px-4 py-3 font-medium">Status</th>
+                        <th className="text-right px-4 py-3 font-medium">Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                      {paymentOrders.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
+                            Belum ada transaksi QRIS tercatat.
+                          </td>
+                        </tr>
+                      ) : (
+                        paymentOrders.map((o) => {
+                          const verified = verifiedPaidIds.has(o.id);
+                          return (
+                            <tr key={o.id}>
+                              <td className="px-4 py-3 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                                {o.id}
+                              </td>
+                              <td className="px-4 py-3">
+                                <div className="font-medium text-slate-900 dark:text-white">{o.userName}</div>
+                                <div className="text-[11px] font-mono text-slate-500">
+                                  {o.userId.slice(0, 10)}...
+                                </div>
+                              </td>
+                              <td className="px-4 py-3">
+                                <div className="font-medium">{o.targetName}</div>
+                                <div className="text-[11px] text-slate-500">
+                                  {o.orderType === 'subscription' ? 'Langganan' : 'Top-Up Kredit'}
+                                </div>
+                              </td>
+                              <td className="px-4 py-3 text-right font-mono tabular-nums font-semibold">
+                                {formatRupiah(o.amountIdr)}
+                              </td>
+                              <td className="px-4 py-3 text-right font-mono tabular-nums">
+                                +{o.creditsToGrant.toLocaleString('id-ID')}
+                              </td>
+                              <td className="px-4 py-3">
+                                {o.fulfilled || o.status === 'paid' ? (
+                                  <span className="text-emerald-600 dark:text-emerald-400 font-medium">
+                                    Lunas{o.fulfilled ? ' & Aktif' : ''}
+                                  </span>
+                                ) : verified ? (
+                                  <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                                    Terverifikasi NeetPay
+                                  </span>
+                                ) : o.status === 'expired' ? (
+                                  <span className="text-slate-400">Kedaluwarsa</span>
+                                ) : o.status === 'failed' ? (
+                                  <span className="text-red-500">Gagal</span>
+                                ) : (
+                                  <span className="text-amber-600 dark:text-amber-400">Menunggu</span>
+                                )}
+                              </td>
+                              <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
+                                {!o.fulfilled && o.status !== 'failed' && (
+                                  <button
+                                    type="button"
+                                    disabled={fulfillingOrderId === o.id}
+                                    onClick={() => void handleFulfillOrder(o)}
+                                    className="text-emerald-600 dark:text-emerald-400 font-semibold hover:underline cursor-pointer disabled:opacity-50"
+                                  >
+                                    {fulfillingOrderId === o.id
+                                      ? 'Memproses...'
+                                      : 'Konfirmasi Lunas'}
+                                  </button>
+                                )}
+                                {!o.fulfilled && o.status === 'pending' && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void adminUpdatePaymentOrderStatus(profile, o.id, 'expired').then(() => {
+                                        notify('ok', `Order ${o.id} ditandai kedaluwarsa.`);
+                                        return loadAll();
+                                      })
+                                    }
+                                    className="text-slate-500 hover:text-red-500 hover:underline cursor-pointer"
+                                  >
+                                    Kedaluwarsa
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
             </div>
           )}
 

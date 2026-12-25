@@ -72,12 +72,37 @@
 }
 
 .vibe-hero-surface {
-  background-color: #f6f5f0;
-  background-image: radial-gradient(rgba(17, 17, 16, 0.08) 1px, transparent 1px);
-  background-size: 24px 24px;
+  background-color: #f4f8fc;
+  background-image:
+    radial-gradient(ellipse 65% 50% at 82% 22%, rgba(49, 120, 198, 0.14), transparent 70%),
+    radial-gradient(ellipse 50% 45% at 15% 10%, rgba(0, 194, 255, 0.10), transparent 65%),
+    linear-gradient(rgba(30, 41, 59, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(30, 41, 59, 0.05) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 36px 36px, 36px 36px;
 }
 
 .dark .vibe-hero-surface {
-  background-color: #0c0d0e;
-  background-image: radial-gradient(rgba(244, 243, 238, 0.08) 1px, transparent 1px);
+  background-color: #07090d;
+  background-image:
+    radial-gradient(ellipse 60% 52% at 80% 24%, rgba(0, 229, 255, 0.14), transparent 70%),
+    radial-gradient(ellipse 55% 48% at 18% 12%, rgba(49, 120, 198, 0.22), transparent 68%),
+    linear-gradient(rgba(56, 189, 248, 0.065) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(56, 189, 248, 0.065) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 36px 36px, 36px 36px;
+}
+
+.neon-ts-glow {
+  box-shadow: 0 0 0 1px rgba(49, 120, 198, 0.2), 0 18px 40px -24px rgba(49, 120, 198, 0.35);
+}
+
+.dark .neon-ts-glow {
+  box-shadow: 0 0 0 1px rgba(0, 229, 255, 0.2), 0 20px 48px -22px rgba(0, 229, 255, 0.28);
+}
+
+.neon-cta-glow {
+  box-shadow: 0 0 22px -6px rgba(49, 120, 198, 0.55);
+}
+
+.dark .neon-cta-glow {
+  box-shadow: 0 0 24px -5px rgba(0, 229, 255, 0.52);
 }

@@ -7,15 +7,18 @@ import {
   ExternalLink,
   FolderKanban,
   LayoutDashboard,
+  Loader2,
   LogOut,
   MessageSquareText,
   Plus,
+  QrCode,
   RefreshCw,
   Settings,
   Shield,
   Sparkles,
   Activity,
 } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import {
   Bar,
   BarChart,
@@ -30,22 +33,30 @@ import type {
   AiUsageLog,
   BuilderProject,
   CreditBalance,
+  CreditPackage,
   CreditTransaction,
+  PaymentOrder,
   SubscriptionPlan,
   UserProfile,
 } from '../types';
 import { canUserAccessModel, formatRupiah, getPlanPriceIdr } from '../types';
 import {
+  createPendingPaymentOrder,
+  fetchCreditPackages,
   fetchCreditTransactions,
   fetchProjectsFromDb,
   fetchUsageLogs,
+  fetchUserPaymentOrders,
+  safeIdToken,
   updateOwnDisplayName,
 } from '../services/saasStore';
-import { formatRelativeTime } from '../utils/storage';
+import { createId, formatRelativeTime } from '../utils/storage';
+import { QrisPaymentModal } from './QrisPaymentModal';
 
 type UserSection = 'overview' | 'projects' | 'models' | 'credits' | 'usage' | 'subscription' | 'settings';
 
 interface UserDashboardProps {
+  firebaseUser: User | null;
   profile: UserProfile;
   balance: CreditBalance;
   models: AiModel[];
@@ -58,9 +69,11 @@ interface UserDashboardProps {
   onOpenAdmin?: () => void;
   onSignOut: () => void;
   onProfileUpdated: (displayName: string) => void;
+  onAccountRefreshed?: () => void;
 }
 
 export function UserDashboard({
+  firebaseUser,
   profile,
   balance,
   models,
@@ -73,6 +86,7 @@ export function UserDashboard({
   onOpenAdmin,
   onSignOut,
   onProfileUpdated,
+  onAccountRefreshed,
 }: UserDashboardProps) {
   const [section, setSection] = useState<UserSection>('overview');
   const [loading, setLoading] = useState(true);
@@ -96,18 +110,38 @@ export function UserDashboard({
   const [displayName, setDisplayName] = useState(profile.displayName);
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileNotice, setProfileNotice] = useState('');
+  const [packages, setPackages] = useState<CreditPackage[]>([]);
+  const [paymentOrders, setPaymentOrders] = useState<PaymentOrder[]>([]);
+  const [qrisEnabled, setQrisEnabled] = useState<boolean>(false);
+  const [creatingOrderKey, setCreatingOrderKey] = useState<string | null>(null);
+  const [paymentError, setPaymentError] = useState('');
+  const [activeOrder, setActiveOrder] = useState<PaymentOrder | null>(null);
 
   const loadData = async () => {
     setLoading(true);
     try {
-      const [uLogs, txs, projs] = await Promise.all([
+      const [uLogs, txs, projs, pkgs, orders] = await Promise.all([
         fetchUsageLogs(profile.uid),
         fetchCreditTransactions(profile.uid),
         fetchProjectsFromDb(profile.uid),
+        fetchCreditPackages(false),
+        fetchUserPaymentOrders(profile.uid),
       ]);
       setUsageLogs(uLogs);
       setTransactions(txs);
       setCloudProjects(projs);
+      setPackages(pkgs);
+      setPaymentOrders(orders);
+
+      try {
+        const res = await fetch('/api/payments/public-status');
+        if (res.ok) {
+          const st = (await res.json()) as { qrisEnabled?: boolean };
+          setQrisEnabled(Boolean(st.qrisEnabled));
+        }
+      } catch {
+        // Ignore status probe errors
+      }
     } catch (err) {
       console.error('Failed loading user dashboard:', err);
     } finally {
@@ -118,6 +152,84 @@ export function UserDashboard({
   useEffect(() => {
     void loadData();
   }, [profile.uid]);
+
+  const handleStartQrisPayment = async (opts: {
+    orderType: 'subscription' | 'credit_topup';
+    targetId: string;
+    targetName: string;
+    amountIdr: number;
+    creditsToGrant: number;
+    targetRole?: SubscriptionPlan['minRole'];
+  }) => {
+    if (!firebaseUser) {
+      setPaymentError('Silakan masuk ulang untuk membuat pembayaran QRIS.');
+      return;
+    }
+    setPaymentError('');
+    const key = `${opts.orderType}:${opts.targetId}`;
+    setCreatingOrderKey(key);
+    try {
+      const token = await safeIdToken(firebaseUser);
+      if (!token) throw new Error('Token sesi tidak valid. Silakan masuk kembali.');
+
+      const orderId = `NV-${Date.now().toString(36).toUpperCase()}-${createId('o').slice(-5).toUpperCase()}`;
+      const res = await fetch('/api/payments/create', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          orderId,
+          amountIdr: Math.round(opts.amountIdr),
+          customerName: profile.displayName || 'Pelanggan NgeeVibe',
+          description:
+            opts.orderType === 'subscription'
+              ? `Langganan NgeeVibe ${opts.targetName}`
+              : `Top-Up Kredit NgeeVibe ${opts.targetName}`,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error || 'Gagal membuat transaksi QRIS NeetPay.');
+      }
+
+      const newOrder: Omit<PaymentOrder, 'createdAt' | 'updatedAt' | 'paidAt' | 'status' | 'fulfilled'> = {
+        id: orderId,
+        userId: profile.uid,
+        userName: profile.displayName || 'Pelanggan NgeeVibe',
+        orderType: opts.orderType,
+        targetId: opts.targetId,
+        targetName: opts.targetName,
+        amountIdr: Math.round(opts.amountIdr),
+        creditsToGrant: Math.round(opts.creditsToGrant),
+        targetRole: opts.targetRole,
+        paymentMethod: 'qris',
+        provider: 'neetpay',
+        providerTxId: data.providerTxId,
+        qrString: data.qrString,
+        qrImageUrl: data.qrImageUrl,
+        checkoutUrl: data.checkoutUrl,
+        expiresAt: Number(data.expiresAt) || Date.now() + 30 * 60_000,
+      };
+
+      await createPendingPaymentOrder(newOrder);
+      const hydrated: PaymentOrder = {
+        ...newOrder,
+        status: 'pending',
+        fulfilled: false,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      setPaymentOrders((prev) => [hydrated, ...prev]);
+      setActiveOrder(hydrated);
+    } catch (err) {
+      setPaymentError(err instanceof Error ? err.message : 'Gagal membuat tagihan QRIS.');
+    } finally {
+      setCreatingOrderKey(null);
+    }
+  };
 
   const totalTokens = useMemo(
     () => usageLogs.reduce((acc, item) => acc + item.totalTokens, 0),
@@ -530,6 +642,168 @@ export function UserDashboard({
                 </div>
               </div>
 
+              {paymentError && (
+                <div className="px-4 py-3 rounded-xl text-xs font-medium bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300">
+                  {paymentError}
+                </div>
+              )}
+
+              {/* Top-Up Kredit via QRIS NeetPay */}
+              <div className="bg-white dark:bg-[#13161d] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold">Top-Up Kredit via QRIS</h2>
+                    <p className="text-xs text-slate-500">
+                      Bayar pakai semua e-wallet &amp; mobile banking QRIS melalui NeetPay.
+                    </p>
+                  </div>
+                  <span className={`text-xs font-medium ${qrisEnabled ? 'text-emerald-600' : 'text-amber-600'}`}>
+                    {qrisEnabled ? 'QRIS NeetPay aktif' : 'Menunggu aktivasi API NeetPay oleh admin'}
+                  </span>
+                </div>
+
+                {packages.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-4 text-center">
+                    Belum ada paket top-up aktif. Admin dapat menambahkan paket melalui Panel Admin &gt; Pembayaran QRIS.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    {packages.map((pkg) => {
+                      const totalCredits = pkg.credits + pkg.bonusCredits;
+                      const busy = creatingOrderKey === `credit_topup:${pkg.id}`;
+                      return (
+                        <div
+                          key={pkg.id}
+                          className={`rounded-xl border p-4 flex flex-col justify-between gap-4 ${
+                            pkg.popular
+                              ? 'border-blue-600 bg-blue-50/40 dark:bg-blue-950/20'
+                              : 'border-slate-200 dark:border-slate-800'
+                          }`}
+                        >
+                          <div>
+                            <div className="flex items-center justify-between gap-2">
+                              <h3 className="text-sm font-semibold">{pkg.name}</h3>
+                              {pkg.popular && (
+                                <span className="text-[11px] font-semibold text-blue-600 dark:text-blue-400">
+                                  Favorit
+                                </span>
+                              )}
+                            </div>
+                            <p className="mt-2 text-2xl font-bold font-mono tabular-nums">
+                              {totalCredits.toLocaleString('id-ID')}{' '}
+                              <span className="text-xs font-sans font-normal text-slate-500">kredit</span>
+                            </p>
+                            {pkg.bonusCredits > 0 && (
+                              <p className="text-[11px] text-emerald-600 font-medium">
+                                Termasuk bonus +{pkg.bonusCredits.toLocaleString('id-ID')} kredit
+                              </p>
+                            )}
+                            {pkg.description && (
+                              <p className="mt-2 text-xs text-slate-500 leading-relaxed">
+                                {pkg.description}
+                              </p>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              void handleStartQrisPayment({
+                                orderType: 'credit_topup',
+                                targetId: pkg.id,
+                                targetName: pkg.name,
+                                amountIdr: pkg.priceIdr,
+                                creditsToGrant: totalCredits,
+                              })
+                            }
+                            className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg text-xs font-semibold bg-slate-900 dark:bg-blue-600 hover:opacity-90 text-white cursor-pointer disabled:opacity-50"
+                          >
+                            {busy ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <QrCode className="w-3.5 h-3.5" />
+                            )}
+                            <span>{formatRupiah(pkg.priceIdr)} · Bayar QRIS</span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Riwayat Pesanan QRIS */}
+              {paymentOrders.length > 0 && (
+                <div className="bg-white dark:bg-[#13161d] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                  <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 text-sm font-semibold">
+                    Riwayat pembayaran QRIS
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead className="bg-slate-50 dark:bg-slate-900/60 text-slate-500">
+                        <tr>
+                          <th className="text-left px-4 py-2.5 font-medium">Order ID</th>
+                          <th className="text-left px-4 py-2.5 font-medium">Item</th>
+                          <th className="text-right px-4 py-2.5 font-medium">Nominal</th>
+                          <th className="text-left px-4 py-2.5 font-medium">Status</th>
+                          <th className="text-right px-4 py-2.5 font-medium">Aksi</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                        {paymentOrders.map((ord) => (
+                          <tr key={ord.id}>
+                            <td className="px-4 py-2.5 font-mono">{ord.id}</td>
+                            <td className="px-4 py-2.5">
+                              {ord.targetName}{' '}
+                              <span className="text-slate-400">
+                                ({ord.orderType === 'subscription' ? 'Langganan' : 'Top-Up'})
+                              </span>
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono tabular-nums">
+                              {formatRupiah(ord.amountIdr)}
+                            </td>
+                            <td className="px-4 py-2.5">
+                              <span
+                                className={
+                                  ord.status === 'paid'
+                                    ? 'text-emerald-600 font-medium'
+                                    : ord.status === 'pending'
+                                      ? 'text-amber-600 font-medium'
+                                      : 'text-slate-500'
+                                }
+                              >
+                                {ord.status === 'paid'
+                                  ? ord.fulfilled
+                                    ? 'Lunas & Aktif'
+                                    : 'Terverifikasi'
+                                  : ord.status === 'pending'
+                                    ? 'Menunggu bayar'
+                                    : ord.status === 'expired'
+                                      ? 'Kedaluwarsa'
+                                      : 'Gagal'}
+                              </span>
+                            </td>
+                            <td className="px-4 py-2.5 text-right">
+                              {ord.status === 'pending' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveOrder(ord)}
+                                  className="text-blue-600 dark:text-blue-400 font-semibold hover:underline cursor-pointer"
+                                >
+                                  Lihat QR
+                                </button>
+                              ) : (
+                                <span className="text-slate-400">{formatRelativeTime(ord.createdAt)}</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
               <div className="bg-white dark:bg-[#13161d] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
                 <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 text-sm font-semibold">
                   Transaksi kredit
@@ -637,52 +911,91 @@ export function UserDashboard({
           )}
 
           {section === 'subscription' && (
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-              {plans.map((plan) => {
-                const isCurrent = plan.id === profile.planId;
-                return (
-                  <div
-                    key={plan.id}
-                    className={`bg-white dark:bg-[#13161d] border rounded-xl p-6 flex flex-col justify-between gap-5 ${
-                      isCurrent ? 'border-blue-600' : 'border-slate-200 dark:border-slate-800'
-                    }`}
-                  >
-                    <div>
-                      <div className="flex items-center justify-between">
-                        <h3 className="text-lg font-semibold text-slate-950 dark:text-white">
-                          {plan.name}
-                        </h3>
-                        {isCurrent && (
-                          <span className="text-xs font-semibold text-blue-600 dark:text-blue-400">
-                            Aktif
-                          </span>
-                        )}
-                      </div>
-                      <p className="mt-2 text-2xl font-bold font-mono tabular-nums">
-                        {formatRupiah(getPlanPriceIdr(plan))}
-                        <span className="text-xs font-sans font-normal text-slate-500"> / bln</span>
-                      </p>
-                      <p className="mt-2 text-xs text-slate-600 dark:text-slate-400">
-                        {plan.description}
-                      </p>
-                      <div className="mt-4 space-y-1.5 text-xs text-slate-700 dark:text-slate-300">
-                        <div className="font-mono tabular-nums">
-                          {plan.monthlyCredits.toLocaleString('id-ID')} kredit / bulan
+            <div className="space-y-4">
+              {paymentError && (
+                <div className="px-4 py-3 rounded-xl text-xs font-medium bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300">
+                  {paymentError}
+                </div>
+              )}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+                {plans.map((plan) => {
+                  const isCurrent = plan.id === profile.planId;
+                  const priceIdr = getPlanPriceIdr(plan);
+                  const busy = creatingOrderKey === `subscription:${plan.id}`;
+                  return (
+                    <div
+                      key={plan.id}
+                      className={`bg-white dark:bg-[#13161d] border rounded-xl p-6 flex flex-col justify-between gap-5 ${
+                        isCurrent ? 'border-blue-600' : 'border-slate-200 dark:border-slate-800'
+                      }`}
+                    >
+                      <div>
+                        <div className="flex items-center justify-between">
+                          <h3 className="text-lg font-semibold text-slate-950 dark:text-white">
+                            {plan.name}
+                          </h3>
+                          {isCurrent && (
+                            <span className="text-xs font-semibold text-blue-600 dark:text-blue-400">
+                              Aktif
+                            </span>
+                          )}
                         </div>
-                        <div className="font-mono tabular-nums">
-                          Hingga {plan.maxProjects} proyek tersimpan
+                        <p className="mt-2 text-2xl font-bold font-mono tabular-nums">
+                          {formatRupiah(priceIdr)}
+                          <span className="text-xs font-sans font-normal text-slate-500"> / bln</span>
+                        </p>
+                        <p className="mt-2 text-xs text-slate-600 dark:text-slate-400">
+                          {plan.description}
+                        </p>
+                        <div className="mt-4 space-y-1.5 text-xs text-slate-700 dark:text-slate-300">
+                          <div className="font-mono tabular-nums">
+                            {plan.monthlyCredits.toLocaleString('id-ID')} kredit / bulan
+                          </div>
+                          <div className="font-mono tabular-nums">
+                            Hingga {plan.maxProjects} proyek tersimpan
+                          </div>
+                          <div>Akses model hingga paket {plan.minRole}</div>
                         </div>
-                        <div>Akses model hingga paket {plan.minRole}</div>
                       </div>
+                      {isCurrent ? (
+                        <p className="text-[11px] text-slate-500">
+                          Paket langganan Anda saat ini.
+                        </p>
+                      ) : priceIdr > 0 ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            void handleStartQrisPayment({
+                              orderType: 'subscription',
+                              targetId: plan.id,
+                              targetName: plan.name,
+                              amountIdr: priceIdr,
+                              creditsToGrant: plan.monthlyCredits,
+                              targetRole: plan.minRole,
+                            })
+                          }
+                          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white cursor-pointer disabled:opacity-50"
+                        >
+                          {busy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <QrCode className="w-3.5 h-3.5" />
+                          )}
+                          <span>Langganan via QRIS</span>
+                        </button>
+                      ) : (
+                        <p className="text-[11px] text-slate-500">
+                          Paket gratis bawaan.
+                        </p>
+                      )}
                     </div>
-                    <p className="text-[11px] text-slate-500">
-                      {isCurrent
-                        ? 'Paket langganan Anda saat ini.'
-                        : 'Hubungi admin platform untuk meningkatkan paket.'}
-                    </p>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Pembayaran QRIS diproses melalui gateway NeetPay. Setelah pembayaran berhasil diverifikasi, admin atau sistem sinkronisasi mengaktifkan paket &amp; kredit bonus Anda.
+              </p>
             </div>
           )}
 
@@ -733,6 +1046,21 @@ export function UserDashboard({
           )}
         </main>
       </div>
+      <QrisPaymentModal
+        open={Boolean(activeOrder)}
+        order={activeOrder}
+        firebaseUser={firebaseUser}
+        userProfile={profile}
+        onClose={() => setActiveOrder(null)}
+        onOrderUpdated={(updated) => {
+          setActiveOrder(updated);
+          setPaymentOrders((prev) => prev.map((o) => (o.id === updated.id ? updated : o)));
+        }}
+        onFulfilled={() => {
+          void loadData();
+          onAccountRefreshed?.();
+        }}
+      />
     </div>
   );
 }

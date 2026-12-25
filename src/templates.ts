@@ -10,10 +10,10 @@ export interface StarterTemplate {
 }
 
 export const PROMPT_SUGGESTIONS = [
-  'Buat pencatat keuangan pribadi dengan anggaran bulanan, kategori pengeluaran, dan grafik SVG interaktif',
-  'Buat katalog resep minimalis dengan pengaturan porsi, timer memasak, dan filter menu',
-  'Desain portofolio studio arsitektur dengan galeri lightbox proyek dan formulir kontak',
-  'Buat studio fokus pomodoro dengan daftar tugas, riwayat sesi, dan pintasan keyboard',
+  'Bikin game neon snake arcade dengan skor tertinggi, mode cepat, dan kontrol swipe HP',
+  'Bikin aplikasi catat jajan Rupiah dengan limit bulanan, kategori, dan grafik interaktif',
+  'Bikin website portofolio kreatif mode gelap dengan galeri proyek dan form kontak',
+  'Bikin aplikasi timer fokus pomodoro dengan list tugas, streak harian, dan shortcut keyboard',
 ];
 
 export const STARTER_TEMPLATES: StarterTemplate[] = [

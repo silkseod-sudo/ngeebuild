@@ -2,11 +2,15 @@ import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUp,
+  Check,
+  ClipboardCheck,
   Crosshair,
   Globe,
   History,
   ImagePlus,
   Loader2,
+  PencilLine,
+  Play,
   Square,
   Wrench,
   X,
@@ -44,6 +48,73 @@ interface ChatPanelProps {
   onStopGeneration: () => void;
   onRestoreVersion: (versionId: string) => void;
   onPublish?: () => void;
+  reviewBeforeBuild: boolean;
+  onToggleReviewBeforeBuild: () => void;
+  onApproveReview: (msgId: string) => void;
+  onReviseReview: (msgId: string, revisionNote: string) => void;
+  onCancelReview: (msgId: string) => void;
+}
+
+function renderInlineMarkdown(text: string): React.ReactNode[] {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold text-slate-900 dark:text-white">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return (
+        <code
+          key={idx}
+          className="px-1 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 font-mono text-[11px] text-blue-700 dark:text-cyan-300"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return part;
+  });
+}
+
+function ReviewPlanBody({ text }: { text: string }) {
+  const lines = text.split('\n');
+  return (
+    <div className="space-y-1.5 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+      {lines.map((rawLine, idx) => {
+        const line = rawLine.trim();
+        if (!line) return <div key={idx} className="h-1" />;
+        if (line.startsWith('### ') || line.startsWith('## ') || line.startsWith('# ')) {
+          const clean = line.replace(/^#{1,3}\s+/, '');
+          return (
+            <p
+              key={idx}
+              className="pt-1 font-semibold text-slate-900 dark:text-white text-[12px]"
+            >
+              {renderInlineMarkdown(clean)}
+            </p>
+          );
+        }
+        if (/^[-*]\s+/.test(line)) {
+          return (
+            <div key={idx} className="flex items-start gap-2 pl-0.5">
+              <span className="mt-1.5 w-1 h-1 rounded-full bg-blue-500 dark:bg-cyan-400 shrink-0" />
+              <span className="flex-1 min-w-0 break-words">
+                {renderInlineMarkdown(line.replace(/^[-*]\s+/, ''))}
+              </span>
+            </div>
+          );
+        }
+        return (
+          <p key={idx} className="break-words">
+            {renderInlineMarkdown(line)}
+          </p>
+        );
+      })}
+    </div>
+  );
 }
 
 export function ChatPanel({
@@ -69,10 +140,17 @@ export function ChatPanel({
   onStopGeneration,
   onRestoreVersion,
   onPublish,
+  reviewBeforeBuild,
+  onToggleReviewBeforeBuild,
+  onApproveReview,
+  onReviseReview,
+  onCancelReview,
 }: ChatPanelProps) {
   const [input, setInput] = useState('');
   const [attachment, setAttachment] = useState<ChatAttachment | null>(null);
   const [inputError, setInputError] = useState('');
+  const [revisingMsgId, setRevisingMsgId] = useState<string | null>(null);
+  const [revisionDraft, setRevisionDraft] = useState('');
   const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -166,6 +244,154 @@ export function ChatPanel({
                 <div className="bg-slate-900 dark:bg-slate-800 text-white text-sm leading-relaxed px-3.5 py-2.5 rounded-2xl rounded-br-md max-w-[92%] whitespace-pre-wrap break-words">
                   {msg.content}
                 </div>
+              </div>
+            );
+          }
+
+          if (msg.kind === 'plan_review' && msg.review) {
+            const rv = msg.review;
+            const statusText =
+              rv.status === 'streaming'
+                ? 'Menyusun rencana...'
+                : rv.status === 'approved'
+                  ? 'Disetujui'
+                  : rv.status === 'cancelled'
+                    ? 'Dibatalkan'
+                    : rv.status === 'error'
+                      ? 'Gagal membuat review'
+                      : 'Menunggu persetujuan';
+            const statusClass =
+              rv.status === 'approved'
+                ? 'text-emerald-600 dark:text-emerald-400'
+                : rv.status === 'cancelled'
+                  ? 'text-slate-400'
+                  : rv.status === 'error'
+                    ? 'text-red-600 dark:text-red-400'
+                    : 'text-blue-600 dark:text-cyan-400';
+
+            return (
+              <div
+                key={msg.id}
+                className="rounded-xl border border-blue-200/80 dark:border-cyan-500/30 bg-blue-50/40 dark:bg-[#0d1422] p-3.5 space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-white min-w-0">
+                    <ClipboardCheck className="w-3.5 h-3.5 text-blue-600 dark:text-cyan-400 shrink-0" />
+                    <span className="truncate">Tinjau rencana sebelum build</span>
+                  </div>
+                  <span className={`text-[11px] font-medium whitespace-nowrap shrink-0 ${statusClass}`}>
+                    {statusText}
+                  </span>
+                </div>
+
+                {rv.revisionNote && (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 italic">
+                    Revisi diminta: &ldquo;{rv.revisionNote}&rdquo;
+                  </p>
+                )}
+
+                {rv.planText ? (
+                  <ReviewPlanBody text={rv.planText} />
+                ) : rv.status === 'streaming' ? (
+                  <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 dark:text-cyan-400" />
+                    <span>AI sedang merangkum rancangan aplikasi...</span>
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-600 dark:text-slate-400">{msg.content}</p>
+                )}
+
+                {rv.status === 'ready' && !isGenerating && (
+                  <div className="space-y-2.5 pt-2 border-t border-blue-200/60 dark:border-slate-700/80">
+                    {revisingMsgId === msg.id ? (
+                      <div className="space-y-2">
+                        <textarea
+                          rows={2}
+                          value={revisionDraft}
+                          onChange={(e) => setRevisionDraft(e.target.value)}
+                          placeholder="Tulis perubahan yang diinginkan pada rencana (mis. tambah halaman harga, ubah nuansa jadi lebih minimalis)..."
+                          className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0b101b] text-slate-900 dark:text-slate-100 resize-none focus:outline-none focus:border-blue-500"
+                        />
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={!revisionDraft.trim()}
+                            onClick={() => {
+                              const note = revisionDraft.trim();
+                              if (!note) return;
+                              setRevisingMsgId(null);
+                              setRevisionDraft('');
+                              onReviseReview(msg.id, note);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-40 cursor-pointer"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Perbarui rencana</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRevisingMsgId(null);
+                              setRevisionDraft('');
+                            }}
+                            className="px-3 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            Batal
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onApproveReview(msg.id)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white transition-colors cursor-pointer"
+                        >
+                          <Play className="w-3 h-3 fill-current" />
+                          <span>Setuju &amp; Build</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRevisingMsgId(msg.id);
+                            setRevisionDraft('');
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-300 dark:border-slate-700 bg-white dark:bg-transparent text-slate-700 dark:text-slate-200 hover:border-blue-500 transition-colors cursor-pointer"
+                        >
+                          <PencilLine className="w-3.5 h-3.5" />
+                          <span>Revisi rencana</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onCancelReview(msg.id)}
+                          className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-500 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
+                        >
+                          Batal
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {rv.status === 'error' && !isGenerating && (
+                  <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-red-200/60 dark:border-red-900/50">
+                    <button
+                      type="button"
+                      onClick={() => onApproveReview(msg.id)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
+                    >
+                      <Play className="w-3 h-3 fill-current" />
+                      <span>Langsung Build</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onReviseReview(msg.id, '')}
+                      className="px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
+                    >
+                      Coba review ulang
+                    </button>
+                  </div>
+                )}
               </div>
             );
           }
@@ -418,6 +644,19 @@ export function ChatPanel({
                 aria-label="Pilih elemen di pratinjau"
               >
                 <Crosshair className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={onToggleReviewBeforeBuild}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  reviewBeforeBuild
+                    ? 'bg-blue-50 dark:bg-cyan-500/15 text-blue-700 dark:text-cyan-300 border border-blue-200 dark:border-cyan-500/30'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800 border border-transparent'
+                }`}
+                title="Tampilkan rencana AI untuk direview sebelum membuild"
+              >
+                <ClipboardCheck className="w-3.5 h-3.5" />
+                <span>Review dulu</span>
               </button>
             </div>
 

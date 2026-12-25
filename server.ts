@@ -15,6 +15,17 @@ import {
   testProviderConnection,
   verifyBearerToken,
 } from './server/aiGateway.ts';
+import {
+  checkNeetPayOrderStatus,
+  createNeetPayQrisTransaction,
+  getAdminPaymentConfigStatus,
+  getPublicPaymentStatus,
+  listVerifiedPaidOrders,
+  recordWebhookPaidEvent,
+  testNeetPayConnection,
+  updateRuntimeNeetPayConfig,
+  verifyNeetPayWebhookSignature,
+} from './server/neetpay.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -157,10 +168,191 @@ function buildTextPrompt(body: BuildRequestBody): string {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '12mb' }));
+  app.use(
+    express.json({
+      limit: '12mb',
+      verify: (req, _res, buf) => {
+        (req as express.Request & { rawBody?: Buffer }).rawBody = buf;
+      },
+    })
+  );
+
+  const isBootstrapAdmin = (decoded: { email?: string; email_verified?: boolean }) =>
+    decoded.email_verified === true && decoded.email === 'ezzaheni@gmail.com';
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
+  });
+
+  // --- NeetPay QRIS Payment Routes ---
+  app.get('/api/payments/public-status', (_req, res) => {
+    res.json(getPublicPaymentStatus());
+  });
+
+  app.get('/api/payments/admin/config', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!isBootstrapAdmin(decoded)) {
+      res.status(403).json({ error: 'Akses khusus Super Admin.' });
+      return;
+    }
+    const origin =
+      (process.env.APP_URL || '').trim() ||
+      `${req.headers['x-forwarded-proto'] || req.protocol}://${req.get('host')}`;
+    res.json(getAdminPaymentConfigStatus(origin));
+  });
+
+  app.post('/api/payments/admin/config', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!isBootstrapAdmin(decoded)) {
+      res.status(403).json({ error: 'Hanya Super Admin yang bisa mengubah API Key NeetPay.' });
+      return;
+    }
+    const result = updateRuntimeNeetPayConfig({
+      baseUrl: typeof req.body?.baseUrl === 'string' ? req.body.baseUrl : undefined,
+      apiKey: typeof req.body?.apiKey === 'string' ? req.body.apiKey : undefined,
+      webhookSecret: typeof req.body?.webhookSecret === 'string' ? req.body.webhookSecret : undefined,
+      merchantName: typeof req.body?.merchantName === 'string' ? req.body.merchantName : undefined,
+      qrExpiryMinutes:
+        typeof req.body?.qrExpiryMinutes === 'number' ? req.body.qrExpiryMinutes : undefined,
+      clearApiKey: req.body?.clearApiKey === true,
+      clearWebhookSecret: req.body?.clearWebhookSecret === true,
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    const origin =
+      (process.env.APP_URL || '').trim() ||
+      `${req.headers['x-forwarded-proto'] || req.protocol}://${req.get('host')}`;
+    res.json({ ok: true, config: getAdminPaymentConfigStatus(origin) });
+  });
+
+  app.post('/api/payments/admin/test', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!isBootstrapAdmin(decoded)) {
+      res.status(403).json({ error: 'Hanya Super Admin yang bisa menguji koneksi NeetPay.' });
+      return;
+    }
+    const rl = checkRateLimit(`neetpay-test:${decoded.uid}`, 10);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Terlalu banyak pengujian. Tunggu ${rl.retryAfterSec} detik.` });
+      return;
+    }
+    const result = await testNeetPayConnection();
+    res.json(result);
+  });
+
+  app.get('/api/payments/admin/verified', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!isBootstrapAdmin(decoded)) {
+      res.status(403).json({ error: 'Akses khusus Super Admin.' });
+      return;
+    }
+    res.json({ paidOrders: listVerifiedPaidOrders() });
+  });
+
+  app.post('/api/payments/create', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu untuk melakukan pembayaran QRIS.' });
+      return;
+    }
+    const rl = checkRateLimit(`pay-create:${decoded.uid}`, 10);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Terlalu banyak transaksi. Coba lagi dalam ${rl.retryAfterSec} detik.` });
+      return;
+    }
+
+    const orderId = String(req.body?.orderId || '').trim();
+    const amountIdr = Number(req.body?.amountIdr);
+    const customerName = String(req.body?.customerName || decoded.name || 'Pelanggan NgeeVibe').trim();
+    const customerPhone = String(req.body?.customerPhone || '080000000000').trim();
+    const description = String(req.body?.description || 'Pembayaran NgeeVibe QRIS').trim();
+
+    if (!/^[a-zA-Z0-9_-]{3,128}$/.test(orderId)) {
+      res.status(400).json({ error: 'Order ID tidak valid.' });
+      return;
+    }
+    if (!Number.isFinite(amountIdr) || amountIdr < 1000 || amountIdr > 50_000_000) {
+      res.status(400).json({ error: 'Nominal pembayaran harus antara Rp 1.000 dan Rp 50.000.000.' });
+      return;
+    }
+
+    const origin =
+      (process.env.APP_URL || '').trim() ||
+      `${req.headers['x-forwarded-proto'] || req.protocol}://${req.get('host')}`;
+    const callbackUrl = `${origin.replace(/\/+$/, '')}/api/payments/webhook/neetpay`;
+
+    try {
+      const result = await createNeetPayQrisTransaction({
+        orderId,
+        ownerId: decoded.uid,
+        amountIdr,
+        customerName,
+        customerEmail: decoded.email,
+        customerPhone,
+        description,
+        callbackUrl,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(502).json({ error: sanitizeErrorMessage(err) });
+    }
+  });
+
+  app.get('/api/payments/status/:orderId', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const orderId = String(req.params.orderId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{3,128}$/.test(orderId)) {
+      res.status(400).json({ error: 'Order ID tidak valid.' });
+      return;
+    }
+    const providerTxId =
+      typeof req.query.providerTxId === 'string' ? req.query.providerTxId : undefined;
+    const status = await checkNeetPayOrderStatus(orderId, providerTxId);
+    res.json(status);
+  });
+
+  app.post('/api/payments/webhook/neetpay', (req, res) => {
+    const rawBody = (req as express.Request & { rawBody?: Buffer }).rawBody;
+    const sigHeader = String(
+      req.headers['x-neetpay-signature'] ||
+        req.headers['x-webhook-signature'] ||
+        req.headers['x-signature'] ||
+        ''
+    );
+
+    if (!rawBody || !verifyNeetPayWebhookSignature(rawBody, sigHeader)) {
+      res.status(401).json({ error: 'Invalid or missing webhook signature.' });
+      return;
+    }
+
+    const result = recordWebhookPaidEvent(req.body);
+    if (!result.ok) {
+      res.status(400).json({ error: result.reason || 'Invalid webhook payload.' });
+      return;
+    }
+    res.status(200).json({ received: true, orderId: result.orderId, status: result.status });
   });
 
   // Safe gateway configuration status (NEVER returns secret keys)

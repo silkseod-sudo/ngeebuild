@@ -182,7 +182,7 @@ service cloud.firestore {
       return data.keys().hasAll(['userId', 'type', 'amount', 'balanceAfter', 'note', 'actorId', 'createdAt']) &&
         data.keys().hasOnly(['userId', 'type', 'amount', 'balanceAfter', 'requestId', 'modelId', 'note', 'actorId', 'createdAt']) &&
         isValidId(data.userId) &&
-        data.type in ['grant', 'deduct', 'usage', 'refund', 'plan_bonus'] &&
+        data.type in ['grant', 'deduct', 'usage', 'refund', 'plan_bonus', 'topup'] &&
         (data.amount is int || data.amount is float) &&
         isNonNegativeNumber(data.balanceAfter) &&
         isOptionalBoundedString(data, 'requestId', 128) &&
@@ -300,6 +300,67 @@ service cloud.firestore {
         isBoundedString(data.defaultPlanId, 1, 64) &&
         isNonNegativeNumber(data.welcomeCredits) &&
         isNonNegativeNumber(data.rateLimitPerMinute) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCreditPackage(data) {
+      return data.keys().hasAll(['id', 'name', 'credits', 'bonusCredits', 'priceIdr', 'popular', 'active', 'sortOrder', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'description', 'credits', 'bonusCredits', 'priceIdr', 'popular', 'active', 'sortOrder', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isBoundedString(data.name, 1, 64) &&
+        isOptionalBoundedString(data, 'description', 240) &&
+        isNonNegativeNumber(data.credits) &&
+        data.credits > 0 &&
+        isNonNegativeNumber(data.bonusCredits) &&
+        isNonNegativeNumber(data.priceIdr) &&
+        data.priceIdr >= 1000 &&
+        data.popular is bool &&
+        data.active is bool &&
+        isNonNegativeNumber(data.sortOrder) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentConfiguration(data) {
+      return data.keys().hasAll(['id', 'provider', 'baseUrl', 'merchantName', 'enabled', 'qrExpiryMinutes', 'defaultMode', 'lastTestStatus', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'provider', 'baseUrl', 'merchantName', 'enabled', 'qrExpiryMinutes', 'defaultMode', 'lastTestStatus', 'lastTestMessage', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isBoundedString(data.provider, 1, 32) &&
+        isBoundedString(data.baseUrl, 8, 240) &&
+        isBoundedString(data.merchantName, 1, 100) &&
+        data.enabled is bool &&
+        isNonNegativeNumber(data.qrExpiryMinutes) &&
+        data.qrExpiryMinutes >= 5 &&
+        data.qrExpiryMinutes <= 1440 &&
+        isBoundedString(data.defaultMode, 1, 32) &&
+        data.lastTestStatus in ['untested', 'ok', 'error'] &&
+        isOptionalBoundedString(data, 'lastTestMessage', 300) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentOrder(data) {
+      return data.keys().hasAll(['id', 'userId', 'userName', 'orderType', 'targetId', 'targetName', 'amountIdr', 'creditsToGrant', 'paymentMethod', 'provider', 'status', 'fulfilled', 'expiresAt', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'userId', 'userName', 'orderType', 'targetId', 'targetName', 'amountIdr', 'creditsToGrant', 'targetRole', 'paymentMethod', 'provider', 'providerTxId', 'qrString', 'qrImageUrl', 'checkoutUrl', 'status', 'fulfilled', 'expiresAt', 'paidAt', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.userId) &&
+        isBoundedString(data.userName, 1, 100) &&
+        data.orderType in ['subscription', 'credit_topup'] &&
+        isValidId(data.targetId) &&
+        isBoundedString(data.targetName, 1, 100) &&
+        isNonNegativeNumber(data.amountIdr) &&
+        data.amountIdr >= 1000 &&
+        isNonNegativeNumber(data.creditsToGrant) &&
+        (!('targetRole' in data) || data.targetRole in ['free', 'pro', 'premium']) &&
+        data.paymentMethod == 'qris' &&
+        isBoundedString(data.provider, 1, 32) &&
+        isOptionalBoundedString(data, 'providerTxId', 128) &&
+        isOptionalBoundedString(data, 'qrString', 2000) &&
+        isOptionalBoundedString(data, 'qrImageUrl', 500) &&
+        isOptionalBoundedString(data, 'checkoutUrl', 500) &&
+        data.status in ['pending', 'paid', 'expired', 'failed'] &&
+        data.fulfilled is bool &&
+        data.expiresAt is timestamp &&
+        (!('paidAt' in data) || data.paidAt is timestamp) &&
+        data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
@@ -490,6 +551,37 @@ service cloud.firestore {
       allow list: if isSignedIn();
       allow create, update: if isValidId(settingId) && isSuperAdmin() && isValidSystemSettings(incoming()) && incoming().updatedAt == request.time;
       allow delete: if isValidId(settingId) && isSuperAdmin();
+    }
+
+    // Credit Top-Up Packages (public-safe for signed-in users, editable by Super Admin)
+    match /credit_packages/{packageId} {
+      allow get: if isValidId(packageId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create, update: if isValidId(packageId) && isSuperAdmin() && isValidCreditPackage(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(packageId) && isSuperAdmin();
+    }
+
+    // Non-secret QRIS Payment Gateway Config (Admin read, Super Admin write — secrets NEVER stored here)
+    match /payment_configurations/{configId} {
+      allow get: if isValidId(configId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isValidId(configId) && isSuperAdmin() && isValidPaymentConfiguration(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(configId) && isSuperAdmin();
+    }
+
+    // QRIS Payment Orders (users can ONLY create pending/unfulfilled orders; only Admin can mark paid/fulfilled)
+    match /payment_orders/{orderId} {
+      allow get: if isValidId(orderId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isValidId(orderId) && isVerified() && isValidPaymentOrder(incoming()) && incoming().id == orderId && incoming().createdAt == request.time && incoming().updatedAt == request.time && (
+        isAdmin() ||
+        (incoming().userId == request.auth.uid && incoming().status == 'pending' && incoming().fulfilled == false)
+      );
+      allow update: if isValidId(orderId) && isVerified() && isValidPaymentOrder(incoming()) && incoming().id == existing().id && incoming().userId == existing().userId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (
+        isAdmin() ||
+        (existing().userId == request.auth.uid && existing().status == 'pending' && incoming().status == 'expired' && incoming().fulfilled == false && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+      );
+      allow delete: if isValidId(orderId) && isSuperAdmin();
     }
   }
 }

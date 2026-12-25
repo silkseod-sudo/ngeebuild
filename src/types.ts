@@ -25,6 +25,15 @@ export interface ChatAttachment {
   dataUrl: string;
 }
 
+export interface PendingBuildReview {
+  prompt: string;
+  attachment?: ChatAttachment | null;
+  elementContext?: SelectedElement | null;
+  planText: string;
+  status: 'streaming' | 'ready' | 'approved' | 'cancelled' | 'error';
+  revisionNote?: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -41,6 +50,8 @@ export interface ChatMessage {
   creditsUsed?: number;
   totalTokens?: number;
   status?: 'streaming' | 'done' | 'error';
+  kind?: 'default' | 'plan_review';
+  review?: PendingBuildReview;
 }
 
 export interface ProjectVersion {
@@ -180,7 +191,7 @@ export interface CreditBalance {
 export interface CreditTransaction {
   id: string;
   userId: string;
-  type: 'grant' | 'deduct' | 'usage' | 'refund' | 'plan_bonus';
+  type: 'grant' | 'deduct' | 'usage' | 'refund' | 'plan_bonus' | 'topup';
   amount: number;
   balanceAfter: number;
   requestId?: string;
@@ -250,6 +261,71 @@ export interface PublishedSite {
   updatedAt: number;
 }
 
+export interface CreditPackage {
+  id: string;
+  name: string;
+  description?: string;
+  credits: number;
+  bonusCredits: number;
+  priceIdr: number;
+  popular: boolean;
+  active: boolean;
+  sortOrder: number;
+  updatedAt: number;
+}
+
+export interface PaymentConfiguration {
+  id: string;
+  provider: string;
+  baseUrl: string;
+  merchantName: string;
+  enabled: boolean;
+  qrExpiryMinutes: number;
+  defaultMode: string;
+  lastTestStatus: 'untested' | 'ok' | 'error';
+  lastTestMessage?: string;
+  updatedAt: number;
+}
+
+export interface PaymentOrder {
+  id: string;
+  userId: string;
+  userName: string;
+  orderType: 'subscription' | 'credit_topup';
+  targetId: string;
+  targetName: string;
+  amountIdr: number;
+  creditsToGrant: number;
+  targetRole?: PlanTier;
+  paymentMethod: 'qris';
+  provider: string;
+  providerTxId?: string;
+  qrString?: string;
+  qrImageUrl?: string;
+  checkoutUrl?: string;
+  status: 'pending' | 'paid' | 'expired' | 'failed';
+  fulfilled: boolean;
+  expiresAt: number;
+  paidAt?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AdminPaymentConfigStatus {
+  provider: string;
+  baseUrl: string;
+  merchantName: string;
+  qrExpiryMinutes: number;
+  apiKeyConfigured: boolean;
+  apiKeyMasked: string;
+  apiKeySource: 'runtime' | 'env' | 'none';
+  webhookSecretConfigured: boolean;
+  webhookSecretMasked: string;
+  webhookSecretSource: 'runtime' | 'env' | 'none';
+  webhookUrl: string;
+  updatedAt: number;
+}
+
 export type PlaygroundPresetId = 'santai' | 'coding' | 'konten' | 'riset';
 
 export interface PlaygroundMessage {
@@ -287,7 +363,15 @@ export interface StreamChatEvent {
   error?: string;
 }
 
-export type AppView = 'home' | 'builder' | 'playground' | 'user_dashboard' | 'admin_dashboard';
+export type LegalSection = 'terms' | 'privacy' | 'refund' | 'security';
+
+export type AppView =
+  | 'home'
+  | 'builder'
+  | 'playground'
+  | 'user_dashboard'
+  | 'admin_dashboard'
+  | 'legal';
 
 export const TIER_RANK: Record<string, number> = {
   free: 0,

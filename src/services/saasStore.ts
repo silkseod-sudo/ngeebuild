@@ -23,7 +23,10 @@ import type {
   ApiConfiguration,
   BuilderProject,
   CreditBalance,
+  CreditPackage,
   CreditTransaction,
+  PaymentConfiguration,
+  PaymentOrder,
   ProjectFileMap,
   PublishedSite,
   RoleDefinition,
@@ -1051,5 +1054,383 @@ export async function updateOwnDisplayName(uid: string, displayName: string): Pr
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+// --- Credit Top-Up Packages & NeetPay QRIS Payment Helpers ---
+
+export const DEFAULT_CREDIT_PACKAGES: Array<Omit<CreditPackage, 'updatedAt'>> = [
+  {
+    id: 'hemat',
+    name: 'Paket Hemat',
+    description: 'Cocok buat cobain bikin beberapa landing page & ngobrol santai di Playground AI.',
+    credits: 200,
+    bonusCredits: 0,
+    priceIdr: 25000,
+    popular: false,
+    active: true,
+    sortOrder: 1,
+  },
+  {
+    id: 'kreator',
+    name: 'Paket Kreator',
+    description: 'Paling pas buat rutin ngoding, revisi visual, dan eksperimen multi-model AI.',
+    credits: 600,
+    bonusCredits: 100,
+    priceIdr: 65000,
+    popular: true,
+    active: true,
+    sortOrder: 2,
+  },
+  {
+    id: 'sultan',
+    name: 'Paket Sultan',
+    description: 'Stok kredit lega buat tim, agensi, dan produksi aplikasi skala besar.',
+    credits: 1500,
+    bonusCredits: 400,
+    priceIdr: 149000,
+    popular: false,
+    active: true,
+    sortOrder: 3,
+  },
+];
+
+export async function fetchCreditPackages(includeInactive = false): Promise<CreditPackage[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'credit_packages'), limit(50)));
+    const items: CreditPackage[] = snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        name: String(data.name || d.id),
+        description: data.description ? String(data.description) : undefined,
+        credits: Number(data.credits ?? 0),
+        bonusCredits: Number(data.bonusCredits ?? 0),
+        priceIdr: Number(data.priceIdr ?? 0),
+        popular: Boolean(data.popular),
+        active: Boolean(data.active),
+        sortOrder: Number(data.sortOrder ?? 0),
+        updatedAt: toMillis(data.updatedAt),
+      };
+    });
+    const filtered = includeInactive ? items : items.filter((p) => p.active);
+    return filtered.sort((a, b) => a.sortOrder - b.sortOrder || a.priceIdr - b.priceIdr);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'credit_packages');
+    return [];
+  }
+}
+
+export async function adminSaveCreditPackage(
+  actor: UserProfile,
+  pkg: Omit<CreditPackage, 'updatedAt'>
+): Promise<void> {
+  const id = pkg.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+  try {
+    await setDoc(doc(db, 'credit_packages', id), {
+      id,
+      name: pkg.name.trim().slice(0, 64),
+      description: (pkg.description || '').trim().slice(0, 240),
+      credits: Math.max(1, Math.round(pkg.credits)),
+      bonusCredits: Math.max(0, Math.round(pkg.bonusCredits)),
+      priceIdr: Math.max(1000, Math.round(pkg.priceIdr)),
+      popular: Boolean(pkg.popular),
+      active: Boolean(pkg.active),
+      sortOrder: Math.max(0, Math.round(pkg.sortOrder)),
+      updatedAt: serverTimestamp(),
+    });
+    await logAdminActivity(
+      actor,
+      'credit_package.save',
+      'credit_packages',
+      id,
+      `Menyimpan paket top-up ${pkg.name} (${pkg.credits}+${pkg.bonusCredits} kr, Rp ${pkg.priceIdr.toLocaleString('id-ID')})`
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `credit_packages/${id}`);
+  }
+}
+
+export async function adminSeedDefaultCreditPackages(actor: UserProfile): Promise<void> {
+  for (const pkg of DEFAULT_CREDIT_PACKAGES) {
+    await adminSaveCreditPackage(actor, pkg);
+  }
+}
+
+export async function adminDeleteCreditPackage(actor: UserProfile, packageId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'credit_packages', packageId));
+    await logAdminActivity(
+      actor,
+      'credit_package.delete',
+      'credit_packages',
+      packageId,
+      `Menghapus paket top-up ${packageId}`
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `credit_packages/${packageId}`);
+  }
+}
+
+export async function fetchPaymentConfiguration(): Promise<PaymentConfiguration | null> {
+  try {
+    const snap = await getDoc(doc(db, 'payment_configurations', 'neetpay'));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    return {
+      id: snap.id,
+      provider: String(data.provider || 'neetpay'),
+      baseUrl: String(data.baseUrl || 'https://api.neetpay.web.id'),
+      merchantName: String(data.merchantName || 'NgeeVibe'),
+      enabled: Boolean(data.enabled),
+      qrExpiryMinutes: Number(data.qrExpiryMinutes ?? 30),
+      defaultMode: String(data.defaultMode || 'qris'),
+      lastTestStatus: (data.lastTestStatus as 'untested' | 'ok' | 'error') || 'untested',
+      lastTestMessage: data.lastTestMessage ? String(data.lastTestMessage) : undefined,
+      updatedAt: toMillis(data.updatedAt),
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, 'payment_configurations/neetpay');
+    return null;
+  }
+}
+
+export async function adminSavePaymentConfiguration(
+  actor: UserProfile,
+  config: Omit<PaymentConfiguration, 'updatedAt'>
+): Promise<void> {
+  try {
+    await setDoc(doc(db, 'payment_configurations', config.id), {
+      id: config.id,
+      provider: config.provider.slice(0, 32),
+      baseUrl: config.baseUrl.trim().slice(0, 240),
+      merchantName: config.merchantName.trim().slice(0, 100) || 'NgeeVibe',
+      enabled: Boolean(config.enabled),
+      qrExpiryMinutes: Math.min(1440, Math.max(5, Math.round(config.qrExpiryMinutes || 30))),
+      defaultMode: 'qris',
+      lastTestStatus: config.lastTestStatus,
+      ...(config.lastTestMessage ? { lastTestMessage: config.lastTestMessage.slice(0, 300) } : {}),
+      updatedAt: serverTimestamp(),
+    });
+    await logAdminActivity(
+      actor,
+      'payment_config.update',
+      'payment_configurations',
+      config.id,
+      `Memperbarui konfigurasi NeetPay (${config.baseUrl}, aktif=${config.enabled})`
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `payment_configurations/${config.id}`);
+  }
+}
+
+function mapPaymentOrder(id: string, data: Record<string, unknown>): PaymentOrder {
+  return {
+    id,
+    userId: String(data.userId || ''),
+    userName: String(data.userName || 'Pengguna'),
+    orderType: data.orderType === 'subscription' ? 'subscription' : 'credit_topup',
+    targetId: String(data.targetId || ''),
+    targetName: String(data.targetName || ''),
+    amountIdr: Number(data.amountIdr ?? 0),
+    creditsToGrant: Number(data.creditsToGrant ?? 0),
+    targetRole: data.targetRole ? (String(data.targetRole) as PaymentOrder['targetRole']) : undefined,
+    paymentMethod: 'qris',
+    provider: String(data.provider || 'neetpay'),
+    providerTxId: data.providerTxId ? String(data.providerTxId) : undefined,
+    qrString: data.qrString ? String(data.qrString) : undefined,
+    qrImageUrl: data.qrImageUrl ? String(data.qrImageUrl) : undefined,
+    checkoutUrl: data.checkoutUrl ? String(data.checkoutUrl) : undefined,
+    status: (data.status as PaymentOrder['status']) || 'pending',
+    fulfilled: Boolean(data.fulfilled),
+    expiresAt: toMillis(data.expiresAt),
+    paidAt: data.paidAt ? toMillis(data.paidAt) : undefined,
+    createdAt: toMillis(data.createdAt),
+    updatedAt: toMillis(data.updatedAt),
+  };
+}
+
+export async function createPendingPaymentOrder(
+  order: Omit<PaymentOrder, 'createdAt' | 'updatedAt' | 'paidAt' | 'status' | 'fulfilled'>
+): Promise<void> {
+  const payload: Record<string, unknown> = {
+    id: order.id,
+    userId: order.userId,
+    userName: order.userName.slice(0, 100) || 'Pengguna',
+    orderType: order.orderType,
+    targetId: order.targetId.slice(0, 64),
+    targetName: order.targetName.slice(0, 100),
+    amountIdr: Math.max(1000, Math.round(order.amountIdr)),
+    creditsToGrant: Math.max(0, Math.round(order.creditsToGrant)),
+    paymentMethod: 'qris',
+    provider: order.provider.slice(0, 32),
+    status: 'pending',
+    fulfilled: false,
+    expiresAt: Timestamp.fromMillis(order.expiresAt),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (order.targetRole) payload.targetRole = order.targetRole;
+  if (order.providerTxId) payload.providerTxId = order.providerTxId.slice(0, 128);
+  if (order.qrString) payload.qrString = order.qrString.slice(0, 2000);
+  if (order.qrImageUrl) payload.qrImageUrl = order.qrImageUrl.slice(0, 500);
+  if (order.checkoutUrl) payload.checkoutUrl = order.checkoutUrl.slice(0, 500);
+
+  try {
+    await setDoc(doc(db, 'payment_orders', order.id), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `payment_orders/${order.id}`);
+  }
+}
+
+export async function fetchUserPaymentOrders(userId: string): Promise<PaymentOrder[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'payment_orders'), where('userId', '==', userId), limit(50))
+    );
+    return snap.docs
+      .map((d) => mapPaymentOrder(d.id, d.data() as Record<string, unknown>))
+      .sort((a, b) => b.createdAt - a.createdAt);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'payment_orders');
+    return [];
+  }
+}
+
+export async function fetchAllPaymentOrders(): Promise<PaymentOrder[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'payment_orders'), limit(200)));
+    return snap.docs
+      .map((d) => mapPaymentOrder(d.id, d.data() as Record<string, unknown>))
+      .sort((a, b) => b.createdAt - a.createdAt);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'payment_orders');
+    return [];
+  }
+}
+
+export async function markPaymentOrderExpired(orderId: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'payment_orders', orderId), {
+      status: 'expired',
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Ignore benign race if admin already marked paid
+  }
+}
+
+export async function adminUpdatePaymentOrderStatus(
+  actor: UserProfile,
+  orderId: string,
+  status: 'pending' | 'expired' | 'failed'
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'payment_orders', orderId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+    await logAdminActivity(
+      actor,
+      'payment_order.status',
+      'payment_orders',
+      orderId,
+      `Mengubah status order QRIS menjadi ${status}`
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `payment_orders/${orderId}`);
+  }
+}
+
+export async function adminFulfillPaymentOrder(
+  actor: UserProfile,
+  order: PaymentOrder
+): Promise<{ alreadyFulfilled: boolean }> {
+  const orderRef = doc(db, 'payment_orders', order.id);
+  const balRef = doc(db, 'credit_balances', order.userId);
+  const userRef = doc(db, 'users', order.userId);
+  const subRef = doc(db, 'subscriptions', order.userId);
+  const txRef = doc(db, 'credit_transactions', makeDocId('txpay'));
+
+  let alreadyFulfilled = false;
+  try {
+    await runTransaction(db, async (tx) => {
+      const orderSnap = await tx.get(orderRef);
+      if (!orderSnap.exists()) throw new Error('Pesanan tidak ditemukan.');
+      const existingOrder = orderSnap.data();
+      if (existingOrder.fulfilled === true) {
+        alreadyFulfilled = true;
+        return;
+      }
+
+      const balSnap = await tx.get(balRef);
+      const userSnap = await tx.get(userRef);
+
+      const curBal = balSnap.exists() ? Number(balSnap.data().balance ?? 0) : 0;
+      const curGranted = balSnap.exists() ? Number(balSnap.data().totalGranted ?? 0) : 0;
+      const curSpent = balSnap.exists() ? Number(balSnap.data().totalSpent ?? 0) : 0;
+      const grant = Math.max(0, Number(order.creditsToGrant ?? 0));
+      const nextBal = Math.round((curBal + grant) * 100) / 100;
+
+      if (grant > 0) {
+        tx.set(balRef, {
+          userId: order.userId,
+          balance: nextBal,
+          totalGranted: Math.round((curGranted + grant) * 100) / 100,
+          totalSpent: curSpent,
+          updatedAt: serverTimestamp(),
+        });
+        tx.set(txRef, {
+          userId: order.userId,
+          type: order.orderType === 'subscription' ? 'plan_bonus' : 'topup',
+          amount: grant,
+          balanceAfter: nextBal,
+          requestId: order.id,
+          note: `${order.orderType === 'subscription' ? 'Bonus paket' : 'Top-up QRIS'} ${order.targetName} (Rp ${order.amountIdr.toLocaleString('id-ID')})`,
+          actorId: actor.uid,
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      if (order.orderType === 'subscription' && userSnap.exists()) {
+        const curRole = String(userSnap.data().role || 'free');
+        const nextRole =
+          curRole === 'super_admin' || curRole === 'admin'
+            ? curRole
+            : order.targetRole || curRole;
+        tx.update(userRef, {
+          role: nextRole,
+          planId: order.targetId,
+          updatedAt: serverTimestamp(),
+        });
+        tx.set(subRef, {
+          userId: order.userId,
+          planId: order.targetId,
+          status: 'active',
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      tx.update(orderRef, {
+        status: 'paid',
+        fulfilled: true,
+        paidAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    if (!alreadyFulfilled) {
+      await logAdminActivity(
+        actor,
+        'payment_order.fulfill',
+        'payment_orders',
+        order.id,
+        `Konfirmasi lunas QRIS ${order.orderType} ${order.targetName} untuk ${order.userName} (Rp ${order.amountIdr.toLocaleString('id-ID')})`
+      );
+    }
+    return { alreadyFulfilled };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `payment_orders/${order.id}`);
+    return { alreadyFulfilled: false };
   }
 }

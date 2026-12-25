@@ -40,6 +40,7 @@ import type {
   ChatAttachment,
   ChatMessage,
   CreditBalance,
+  LegalSection,
   RuntimeLogEntry,
   SelectedElement,
   StreamBuildEvent,
@@ -60,6 +61,7 @@ import { PublishedSiteView } from './components/PublishedSiteView';
 import { UserDashboard } from './components/UserDashboard';
 import { AdminDashboard } from './components/AdminDashboard';
 import { PlaygroundView } from './components/PlaygroundView';
+import { LegalPage } from './components/LegalPage';
 import {
   createEmptyProject,
   createId,
@@ -115,6 +117,7 @@ function BuilderApp() {
   const [exportOpen, setExportOpen] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
   const [playgroundInitialPrompt, setPlaygroundInitialPrompt] = useState<string>('');
+  const [legalSection, setLegalSection] = useState<LegalSection>('terms');
   const [toast, setToast] = useState<string | null>(null);
 
   const [logs, setLogs] = useState<RuntimeLogEntry[]>([]);
@@ -126,6 +129,7 @@ function BuilderApp() {
   const [activeStreamFile, setActiveStreamFile] = useState('');
   const [streamCharCount, setStreamCharCount] = useState(0);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [reviewBeforeBuild, setReviewBeforeBuild] = useState(true);
 
   const abortRef = useRef<AbortController | null>(null);
   const exportMenuRef = useRef<HTMLDivElement>(null);
@@ -270,6 +274,8 @@ function BuilderApp() {
         attachment?: ChatAttachment | null;
         elementContext?: SelectedElement | null;
         errorContext?: string | null;
+        approvedPlan?: string;
+        skipUserMessage?: boolean;
       }
     ) => {
       if (!firebaseUser || !userProfile) {
@@ -314,6 +320,7 @@ function BuilderApp() {
       const attachment = options?.attachment ?? null;
       const elementContext = options?.elementContext ?? null;
       const errorContext = options?.errorContext ?? null;
+      const approvedPlan = options?.approvedPlan?.trim() || '';
       const requestId = createId('req');
 
       const userMessage: ChatMessage = {
@@ -330,16 +337,27 @@ function BuilderApp() {
         errorContext: errorContext ?? undefined,
       };
 
-      const history = targetProject.messages
-        .filter((m) => m.status !== 'error')
+      const baseHistory = targetProject.messages
+        .filter((m) => m.status !== 'error' && m.kind !== 'plan_review')
         .slice(-6)
         .map((m) => ({ role: m.role, content: m.content }));
+      const history = approvedPlan
+        ? [
+            ...baseHistory,
+            {
+              role: 'assistant' as const,
+              content: `Rencana build yang sudah disetujui pengguna:\n${approvedPlan}`,
+            },
+          ]
+        : baseHistory;
 
-      updateProjectById(targetProject.id, (proj) => ({
-        ...proj,
-        updatedAt: Date.now(),
-        messages: [...proj.messages, userMessage],
-      }));
+      if (!options?.skipUserMessage) {
+        updateProjectById(targetProject.id, (proj) => ({
+          ...proj,
+          updatedAt: Date.now(),
+          messages: [...proj.messages, userMessage],
+        }));
+      }
 
       setSelectedElement(null);
       setInspectEnabled(false);
@@ -556,6 +574,225 @@ function BuilderApp() {
     [activeModel, creditBalance, firebaseUser, handleSignIn, showToast, updateProjectById, userProfile]
   );
 
+  const runReviewBeforeBuild = useCallback(
+    async (
+      targetProject: BuilderProject,
+      prompt: string,
+      options?: {
+        attachment?: ChatAttachment | null;
+        elementContext?: SelectedElement | null;
+        revisionNote?: string;
+        skipUserMessage?: boolean;
+      }
+    ) => {
+      if (!firebaseUser || !userProfile) {
+        showToast('Silakan masuk terlebih dahulu untuk melihat review rencana AI.');
+        await handleSignIn();
+        return;
+      }
+      if (userProfile.status === 'suspended') {
+        showToast('Akun Anda sedang ditangguhkan. Hubungi administrator.');
+        return;
+      }
+      const providerId: 'bankai' | 'gemini' =
+        activeModel?.providerId === 'bankai' ? 'bankai' : 'gemini';
+      const modelId = activeModel?.modelId || (providerId === 'bankai' ? 'auto' : 'gemini-helium');
+      if (activeModel && !canUserAccessModel(userProfile.role, activeModel.minTier)) {
+        showToast(`Model ini memerlukan paket ${activeModel.minTier}.`);
+        return;
+      }
+
+      const attachment = options?.attachment ?? null;
+      const elementContext = options?.elementContext ?? null;
+      const revisionNote = options?.revisionNote?.trim() || '';
+      const reviewMsgId = createId('msg');
+
+      const userMessage: ChatMessage = {
+        id: createId('msg'),
+        role: 'user',
+        content: prompt || 'Buat aplikasi dari gambar ini.',
+        timestamp: Date.now(),
+        attachment: attachment ?? undefined,
+        elementContext: elementContext ?? undefined,
+      };
+
+      const reviewMessage: ChatMessage = {
+        id: reviewMsgId,
+        role: 'assistant',
+        kind: 'plan_review',
+        content: '',
+        timestamp: Date.now(),
+        providerId,
+        modelId,
+        status: 'streaming',
+        review: {
+          prompt,
+          attachment,
+          elementContext,
+          planText: '',
+          status: 'streaming',
+          ...(revisionNote ? { revisionNote } : {}),
+        },
+      };
+
+      updateProjectById(targetProject.id, (proj) => ({
+        ...proj,
+        updatedAt: Date.now(),
+        messages: [
+          ...proj.messages,
+          ...(options?.skipUserMessage ? [] : [userMessage]),
+          reviewMessage,
+        ],
+      }));
+
+      setSelectedElement(null);
+      setInspectEnabled(false);
+      setIsGenerating(true);
+      setStatusMessage('Menyusun review rencana sebelum build...');
+      setActiveStreamFile('');
+      setStreamCharCount(0);
+
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      const existingFiles = Object.keys(targetProject.files);
+      const reviewSystem =
+        'Kamu adalah arsitek produk NgeeVibe. Sebelum kode dibangun, buat ringkasan rencana singkat, padat, dan jelas dalam Bahasa Indonesia agar pengguna bisa meninjau dulu. Jangan menulis kode penuh. Gunakan format Markdown ringan dengan 4 bagian singkat:\n### Ringkasan\n(1-2 kalimat tujuan)\n### Fitur & Struktur\n(3-5 poin singkat)\n### Tampilan & Responsif\n(1-2 kalimat warna, tipografi, mobile)\n### File yang Disiapkan\n(daftar singkat nama file seperti `index.html`, `styles.css`, `app.js`).';
+
+      const reviewPrompt = [
+        `Permintaan pengguna: ${prompt || 'Buat aplikasi berdasarkan gambar terlampir.'}`,
+        existingFiles.length > 0
+          ? `File proyek saat ini: ${existingFiles.join(', ')}`
+          : 'Proyek baru (belum ada file).',
+        elementContext ? `Elemen terpilih untuk diubah: ${elementContext.selector}` : '',
+        revisionNote ? `Catatan revisi tambahan dari pengguna: ${revisionNote}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      try {
+        const token = await safeIdToken(firebaseUser);
+        if (!token) throw new Error('Token sesi tidak dapat diverifikasi. Silakan masuk kembali.');
+
+        const res = await fetch('/api/chat', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          signal: controller.signal,
+          body: JSON.stringify({
+            prompt: reviewPrompt,
+            systemInstruction: reviewSystem,
+            providerId,
+            modelId,
+            attachment,
+            temperature: 0.4,
+            history: [],
+          }),
+        });
+
+        if (!res.ok || !res.body) {
+          let errText = 'Gagal membuat review rencana AI.';
+          try {
+            const data = await res.json();
+            if (data?.error) errText = data.error;
+          } catch {
+            // Keep default
+          }
+          throw new Error(errText);
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let accumulated = '';
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const events = buffer.split('\n\n');
+          buffer = events.pop() ?? '';
+
+          for (const rawEvent of events) {
+            const line = rawEvent.trim();
+            if (!line.startsWith('data:')) continue;
+            const jsonStr = line.slice(5).trim();
+            if (!jsonStr) continue;
+            const evt = JSON.parse(jsonStr) as {
+              type: 'delta' | 'done' | 'error';
+              text?: string;
+              error?: string;
+            };
+            if (evt.type === 'delta' && evt.text) {
+              accumulated += evt.text;
+              setStreamCharCount(accumulated.length);
+              const snapshot = accumulated;
+              updateProjectById(targetProject.id, (proj) => ({
+                ...proj,
+                messages: proj.messages.map((m) =>
+                  m.id === reviewMsgId && m.review
+                    ? {
+                        ...m,
+                        content: snapshot,
+                        review: { ...m.review, planText: snapshot },
+                      }
+                    : m
+                ),
+              }));
+            } else if (evt.type === 'error') {
+              throw new Error(evt.error || 'Review rencana AI gagal.');
+            }
+          }
+        }
+
+        updateProjectById(targetProject.id, (proj) => ({
+          ...proj,
+          messages: proj.messages.map((m) =>
+            m.id === reviewMsgId && m.review
+              ? {
+                  ...m,
+                  content: accumulated,
+                  status: 'done',
+                  review: { ...m.review, planText: accumulated, status: 'ready' },
+                }
+              : m
+          ),
+        }));
+      } catch (err) {
+        const isAbort = (err as Error).name === 'AbortError';
+        const message = isAbort
+          ? 'Review rencana dibatalkan.'
+          : err instanceof Error
+            ? err.message
+            : 'Gagal memuat review rencana.';
+        updateProjectById(targetProject.id, (proj) => ({
+          ...proj,
+          messages: proj.messages.map((m) =>
+            m.id === reviewMsgId && m.review
+              ? {
+                  ...m,
+                  content: message,
+                  status: isAbort ? 'done' : 'error',
+                  review: {
+                    ...m.review,
+                    status: isAbort ? 'cancelled' : 'error',
+                  },
+                }
+              : m
+          ),
+        }));
+      } finally {
+        abortRef.current = null;
+        setIsGenerating(false);
+        setStatusMessage('');
+        setStreamCharCount(0);
+      }
+    },
+    [activeModel, firebaseUser, handleSignIn, showToast, updateProjectById, userProfile]
+  );
+
   const handleStartFromPrompt = (prompt: string, attachment: ChatAttachment | null) => {
     const newProject = createEmptyProject(prompt || 'App from image');
     if (userProfile) newProject.ownerId = userProfile.uid;
@@ -563,11 +800,16 @@ function BuilderApp() {
     setActiveProjectId(newProject.id);
     setAppView('builder');
     setWorkspaceTab('preview');
+    setMobilePane('chat');
     setLogs([]);
     setDismissedErrorId(null);
     setSelectedElement(null);
     setInspectEnabled(false);
-    void runBuildRequest(newProject, prompt, { attachment });
+    if (reviewBeforeBuild) {
+      void runReviewBeforeBuild(newProject, prompt, { attachment });
+    } else {
+      void runBuildRequest(newProject, prompt, { attachment });
+    }
   };
 
   const handleOpenTemplate = (template: StarterTemplate) => {
@@ -648,10 +890,79 @@ function BuilderApp() {
 
   const handleSendMessage = (text: string, attachment: ChatAttachment | null) => {
     if (!activeProject || isGenerating) return;
-    void runBuildRequest(activeProject, text, {
-      attachment,
-      elementContext: selectedElement,
+    if (reviewBeforeBuild) {
+      void runReviewBeforeBuild(activeProject, text, {
+        attachment,
+        elementContext: selectedElement,
+      });
+    } else {
+      void runBuildRequest(activeProject, text, {
+        attachment,
+        elementContext: selectedElement,
+      });
+    }
+  };
+
+  const handleApproveReview = (msgId: string) => {
+    if (!activeProject || isGenerating) return;
+    const targetMsg = activeProject.messages.find((m) => m.id === msgId);
+    if (!targetMsg?.review) return;
+    const rv = targetMsg.review;
+
+    updateProjectById(activeProject.id, (proj) => ({
+      ...proj,
+      messages: proj.messages.map((m) =>
+        m.id === msgId && m.review
+          ? { ...m, review: { ...m.review, status: 'approved' } }
+          : m
+      ),
+    }));
+
+    const buildPrompt = rv.revisionNote
+      ? `${rv.prompt}\n\nPenyesuaian yang disetujui: ${rv.revisionNote}`
+      : rv.prompt;
+    void runBuildRequest(activeProject, buildPrompt, {
+      attachment: rv.attachment ?? null,
+      elementContext: rv.elementContext ?? null,
+      approvedPlan: rv.planText,
+      skipUserMessage: true,
     });
+  };
+
+  const handleReviseReview = (msgId: string, revisionNote: string) => {
+    if (!activeProject || isGenerating) return;
+    const targetMsg = activeProject.messages.find((m) => m.id === msgId);
+    if (!targetMsg?.review) return;
+    const rv = targetMsg.review;
+
+    updateProjectById(activeProject.id, (proj) => ({
+      ...proj,
+      messages: proj.messages.map((m) =>
+        m.id === msgId && m.review
+          ? { ...m, review: { ...m.review, status: 'cancelled' } }
+          : m
+      ),
+    }));
+
+    void runReviewBeforeBuild(activeProject, rv.prompt, {
+      attachment: rv.attachment ?? null,
+      elementContext: rv.elementContext ?? null,
+      revisionNote: revisionNote || rv.revisionNote,
+      skipUserMessage: true,
+    });
+  };
+
+  const handleCancelReview = (msgId: string) => {
+    if (!activeProject) return;
+    updateProjectById(activeProject.id, (proj) => ({
+      ...proj,
+      messages: proj.messages.map((m) =>
+        m.id === msgId && m.review
+          ? { ...m, review: { ...m.review, status: 'cancelled' } }
+          : m
+      ),
+    }));
+    showToast('Rencana build dibatalkan.');
   };
 
   const handleFixError = (errorEntry: RuntimeLogEntry) => {
@@ -801,10 +1112,27 @@ function BuilderApp() {
     );
   }
 
+  // LEGAL PAGES
+  if (appView === 'legal') {
+    return (
+      <LegalPage
+        activeSection={legalSection}
+        theme={theme}
+        onSelectSection={setLegalSection}
+        onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+        onBackHome={() => {
+          setAppView('home');
+          window.scrollTo({ top: 0 });
+        }}
+      />
+    );
+  }
+
   // USER DASHBOARD
   if (appView === 'user_dashboard' && userProfile && creditBalance) {
     return (
       <UserDashboard
+        firebaseUser={firebaseUser}
         profile={userProfile}
         balance={creditBalance}
         models={models}
@@ -832,6 +1160,14 @@ function BuilderApp() {
         onProfileUpdated={(nextName) =>
           setUserProfile((p) => (p ? { ...p, displayName: nextName } : p))
         }
+        onAccountRefreshed={() => {
+          if (firebaseUser) {
+            void ensureUserAccount(firebaseUser).then(({ profile, balance }) => {
+              setUserProfile(profile);
+              setCreditBalance(balance);
+            });
+          }
+        }}
       />
     );
   }
@@ -852,6 +1188,11 @@ function BuilderApp() {
           onOpenPlayground={(initialPrompt) => {
             setPlaygroundInitialPrompt(initialPrompt || '');
             setAppView('playground');
+          }}
+          onOpenLegal={(section) => {
+            setLegalSection(section);
+            setAppView('legal');
+            window.scrollTo({ top: 0 });
           }}
           onStartFromPrompt={handleStartFromPrompt}
           onOpenTemplate={handleOpenTemplate}
@@ -1139,6 +1480,11 @@ function BuilderApp() {
             onStopGeneration={handleStopGeneration}
             onRestoreVersion={handleRestoreVersion}
             onPublish={hasProjectFiles ? () => setPublishOpen(true) : undefined}
+            reviewBeforeBuild={reviewBeforeBuild}
+            onToggleReviewBeforeBuild={() => setReviewBeforeBuild((v) => !v)}
+            onApproveReview={handleApproveReview}
+            onReviseReview={handleReviseReview}
+            onCancelReview={handleCancelReview}
           />
         </div>
 
