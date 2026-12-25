@@ -8,6 +8,7 @@ import {
   FolderKanban,
   LayoutDashboard,
   LogOut,
+  MessageSquareText,
   Plus,
   RefreshCw,
   Settings,
@@ -52,6 +53,7 @@ interface UserDashboardProps {
   localProjects: BuilderProject[];
   onBackHome: () => void;
   onOpenBuilder: (project?: BuilderProject) => void;
+  onOpenPlayground?: () => void;
   onOpenCloudProject: (projectId: string, name: string, description: string, publishedSlug?: string) => void;
   onOpenAdmin?: () => void;
   onSignOut: () => void;
@@ -66,6 +68,7 @@ export function UserDashboard({
   localProjects,
   onBackHome,
   onOpenBuilder,
+  onOpenPlayground,
   onOpenCloudProject,
   onOpenAdmin,
   onSignOut,
@@ -183,7 +186,7 @@ export function UserDashboard({
             className="text-lg font-bold tracking-tight text-slate-950 dark:text-white cursor-pointer"
             style={{ fontFamily: 'var(--font-display)' }}
           >
-            Builder
+            NgeeVibe
           </button>
           <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 uppercase">
             {profile.planId}
@@ -214,8 +217,18 @@ export function UserDashboard({
               className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 cursor-pointer"
             >
               <Sparkles className="w-4 h-4 shrink-0" />
-              <span>AI Builder</span>
+              <span>NgeeVibe Studio</span>
             </button>
+            {onOpenPlayground && (
+              <button
+                type="button"
+                onClick={onOpenPlayground}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <MessageSquareText className="w-4 h-4 shrink-0" />
+                <span>Playground AI</span>
+              </button>
+            )}
             {isAdmin && onOpenAdmin && (
               <button
                 type="button"
@@ -383,7 +396,7 @@ export function UserDashboard({
                     onClick={() => onOpenBuilder()}
                     className="mt-4 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 text-white cursor-pointer"
                   >
-                    Buka AI Builder
+                    Buka NgeeVibe Studio
                   </button>
                 </div>
               ) : (

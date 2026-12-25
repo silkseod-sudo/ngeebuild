@@ -59,6 +59,7 @@ import { PublishModal } from './components/PublishModal';
 import { PublishedSiteView } from './components/PublishedSiteView';
 import { UserDashboard } from './components/UserDashboard';
 import { AdminDashboard } from './components/AdminDashboard';
+import { PlaygroundView } from './components/PlaygroundView';
 import {
   createEmptyProject,
   createId,
@@ -113,6 +114,7 @@ function BuilderApp() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
+  const [playgroundInitialPrompt, setPlaygroundInitialPrompt] = useState<string>('');
   const [toast, setToast] = useState<string | null>(null);
 
   const [logs, setLogs] = useState<RuntimeLogEntry[]>([]);
@@ -177,8 +179,13 @@ function BuilderApp() {
           const wantsAdmin =
             window.location.hash === '#admin' ||
             window.location.pathname.replace(/\/+$/, '') === '/admin';
+          const wantsPlayground =
+            window.location.hash === '#playground' ||
+            window.location.pathname.replace(/\/+$/, '') === '/playground';
           if (wantsAdmin && (profile.role === 'super_admin' || profile.role === 'admin')) {
             setAppView('admin_dashboard');
+          } else if (wantsPlayground) {
+            setAppView('playground');
           }
         } catch (err) {
           console.error('Failed to initialize SaaS account:', err);
@@ -757,6 +764,43 @@ function BuilderApp() {
     );
   }
 
+  // AI CHAT PLAYGROUND
+  if (appView === 'playground') {
+    return (
+      <>
+        <PlaygroundView
+          firebaseUser={firebaseUser}
+          userProfile={userProfile}
+          creditBalance={creditBalance}
+          models={models}
+          selectedModelDocId={selectedModelDocId}
+          onSelectModel={setSelectedModelDocId}
+          onBalanceUpdated={setCreditBalance}
+          theme={theme}
+          onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+          onSignIn={() => void handleSignIn()}
+          onBackHome={() => setAppView('home')}
+          onOpenUserDashboard={() => {
+            if (!userProfile) {
+              void handleSignIn();
+              return;
+            }
+            setAppView('user_dashboard');
+          }}
+          onBuildFromIdea={(ideaPrompt) => handleStartFromPrompt(ideaPrompt, null)}
+          initialPrompt={playgroundInitialPrompt}
+          onConsumeInitialPrompt={() => setPlaygroundInitialPrompt('')}
+          onToast={showToast}
+        />
+        {toast && (
+          <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg bg-[#111110] dark:bg-slate-800 text-white text-xs font-medium shadow-lg">
+            {toast}
+          </div>
+        )}
+      </>
+    );
+  }
+
   // USER DASHBOARD
   if (appView === 'user_dashboard' && userProfile && creditBalance) {
     return (
@@ -775,6 +819,7 @@ function BuilderApp() {
             setAppView('home');
           }
         }}
+        onOpenPlayground={() => setAppView('playground')}
         onOpenCloudProject={(id, name, desc, slug) =>
           void handleOpenCloudProject(id, name, desc, slug)
         }
@@ -804,13 +849,17 @@ function BuilderApp() {
           onSignIn={() => void handleSignIn()}
           onOpenUserDashboard={() => setAppView('user_dashboard')}
           onOpenAdminDashboard={() => setAppView('admin_dashboard')}
+          onOpenPlayground={(initialPrompt) => {
+            setPlaygroundInitialPrompt(initialPrompt || '');
+            setAppView('playground');
+          }}
           onStartFromPrompt={handleStartFromPrompt}
           onOpenTemplate={handleOpenTemplate}
           onOpenProject={handleOpenProject}
           onDeleteProject={handleDeleteProject}
         />
         {toast && (
-          <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg bg-slate-900 dark:bg-slate-800 text-white text-xs font-medium shadow-lg">
+          <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg bg-[#111110] dark:bg-slate-800 text-white text-xs font-medium shadow-lg">
             {toast}
           </div>
         )}

@@ -75,7 +75,7 @@ export async function ensureUserAccount(user: User): Promise<{
       const assignedRole: UserRole = isBootstrapAdmin ? 'super_admin' : 'free';
       const payload = {
         uid,
-        displayName: (user.displayName || user.email?.split('@')[0] || 'Builder User').slice(0, 100),
+        displayName: (user.displayName || user.email?.split('@')[0] || 'NgeeVibe User').slice(0, 100),
         photoUrl: (user.photoURL || '').slice(0, 500),
         role: assignedRole,
         status: 'active' as UserStatus,
@@ -161,7 +161,7 @@ export async function ensureUserAccount(user: User): Promise<{
       }
       profile = {
         uid,
-        displayName: data.displayName || 'Builder User',
+        displayName: data.displayName || 'NgeeVibe User',
         photoUrl: data.photoUrl || undefined,
         email,
         role: currentRole,
@@ -197,7 +197,7 @@ export async function bootstrapPlatformDefaultsIfNeeded(actor: UserProfile): Pro
     if (settingsSnap.exists()) return;
 
     await setDoc(settingsRef, {
-      platformName: 'Builder Cloud',
+      platformName: 'NgeeVibe',
       allowRegistration: true,
       maintenanceMode: false,
       defaultPlanId: 'free',
@@ -1046,7 +1046,7 @@ export async function adminSaveSystemSettings(
 export async function updateOwnDisplayName(uid: string, displayName: string): Promise<void> {
   try {
     await updateDoc(doc(db, 'users', uid), {
-      displayName: displayName.trim().slice(0, 100) || 'Builder User',
+      displayName: displayName.trim().slice(0, 100) || 'NgeeVibe User',
       updatedAt: serverTimestamp(),
     });
   } catch (err) {

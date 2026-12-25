@@ -392,6 +392,8 @@ export async function streamBankAiChat(params: {
   modelId: string;
   systemInstruction: string;
   userText: string;
+  messages?: Array<{ role: 'user' | 'assistant'; content: string }>;
+  temperature?: number;
   attachmentDataUrl?: string | null;
   retryAttempts?: number;
   timeoutMs?: number;
@@ -400,13 +402,13 @@ export async function streamBankAiChat(params: {
 }): Promise<StreamUsageResult> {
   if (!isBankAiConfigured()) {
     throw new Error(
-      'BANKAI_API_KEY is not configured yet. Please add BANKAI_API_KEY in Settings > Secrets, or switch to the Gemini provider in Super Admin > AI Engine.'
+      'BANKAI_API_KEY belum dikonfigurasi. Tambahkan BANKAI_API_KEY di Settings > Secrets, atau pilih provider Gemini di Admin > AI Engine.'
     );
   }
 
   const checkUrl = validateSafeBaseUrl(params.baseUrl || getDefaultBankAiBaseUrl());
   if (!checkUrl.valid || !checkUrl.normalized) {
-    throw new Error(checkUrl.error || 'Invalid BankAI base URL.');
+    throw new Error(checkUrl.error || 'Base URL BankAI tidak valid.');
   }
 
   const userContent = params.attachmentDataUrl
@@ -415,6 +417,28 @@ export async function streamBankAiChat(params: {
         { type: 'image_url', image_url: { url: params.attachmentDataUrl } },
       ]
     : params.userText;
+
+  const chatMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: unknown }> = [
+    { role: 'system', content: params.systemInstruction },
+  ];
+  if (Array.isArray(params.messages) && params.messages.length > 0) {
+    for (const m of params.messages.slice(-20)) {
+      chatMessages.push({
+        role: m.role === 'assistant' ? 'assistant' : 'user',
+        content: m.content,
+      });
+    }
+  }
+  chatMessages.push({ role: 'user', content: userContent });
+
+  const bodyPayload: Record<string, unknown> = {
+    model: params.modelId || 'auto',
+    stream: true,
+    messages: chatMessages,
+  };
+  if (typeof params.temperature === 'number' && Number.isFinite(params.temperature)) {
+    bodyPayload.temperature = Math.min(2, Math.max(0, params.temperature));
+  }
 
   const response = await fetchWithRetry(
     `${checkUrl.normalized}/chat/completions`,
@@ -425,14 +449,7 @@ export async function streamBankAiChat(params: {
         Authorization: `Bearer ${process.env.BANKAI_API_KEY}`,
       },
       signal: params.signal,
-      body: JSON.stringify({
-        model: params.modelId || 'auto',
-        stream: true,
-        messages: [
-          { role: 'system', content: params.systemInstruction },
-          { role: 'user', content: userContent },
-        ],
-      }),
+      body: JSON.stringify(bodyPayload),
     },
     params.retryAttempts ?? 2,
     params.timeoutMs ?? 90_000

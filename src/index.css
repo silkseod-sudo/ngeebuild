@@ -2,8 +2,8 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
@@ -34,12 +34,16 @@
   }
 
   ::-webkit-scrollbar-thumb {
-    background: rgba(148, 163, 184, 0.35);
+    background: rgba(17, 17, 16, 0.22);
     border-radius: 9999px;
   }
 
+  .dark ::-webkit-scrollbar-thumb {
+    background: rgba(244, 243, 238, 0.2);
+  }
+
   ::-webkit-scrollbar-thumb:hover {
-    background: rgba(100, 116, 139, 0.55);
+    background: rgba(17, 17, 16, 0.38);
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -59,10 +63,21 @@
 }
 
 .builder-grid-bg {
-  background-image: radial-gradient(rgba(15, 23, 42, 0.08) 1px, transparent 1px);
-  background-size: 20px 20px;
+  background-image: radial-gradient(rgba(17, 17, 16, 0.09) 1px, transparent 1px);
+  background-size: 22px 22px;
 }
 
 .dark .builder-grid-bg {
-  background-image: radial-gradient(rgba(226, 232, 240, 0.08) 1px, transparent 1px);
+  background-image: radial-gradient(rgba(244, 243, 238, 0.09) 1px, transparent 1px);
+}
+
+.vibe-hero-surface {
+  background-color: #f6f5f0;
+  background-image: radial-gradient(rgba(17, 17, 16, 0.08) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+.dark .vibe-hero-surface {
+  background-color: #0c0d0e;
+  background-image: radial-gradient(rgba(244, 243, 238, 0.08) 1px, transparent 1px);
 }

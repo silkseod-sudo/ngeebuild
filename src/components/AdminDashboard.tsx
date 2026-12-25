@@ -162,7 +162,7 @@ export function AdminDashboard({
   });
 
   const [settingsForm, setSettingsForm] = useState({
-    platformName: 'Builder Cloud',
+    platformName: 'NgeeVibe',
     allowRegistration: true,
     maintenanceMode: false,
     defaultPlanId: 'free',
@@ -513,7 +513,7 @@ export function AdminDashboard({
             onClick={onBackHome}
             className="mt-5 px-4 py-2 text-xs font-semibold rounded-lg bg-slate-900 text-white cursor-pointer"
           >
-            Kembali ke Builder
+            Kembali ke NgeeVibe
           </button>
         </div>
       </div>
@@ -531,7 +531,7 @@ export function AdminDashboard({
             className="text-base font-bold tracking-tight text-slate-950 dark:text-white cursor-pointer"
             style={{ fontFamily: 'var(--font-display)' }}
           >
-            Builder Admin
+            NgeeVibe Admin
           </button>
           <span className="text-[11px] font-mono text-slate-500 uppercase">
             {profile.role === 'super_admin' ? 'Root' : 'Admin'}
@@ -569,7 +569,7 @@ export function AdminDashboard({
             onClick={onBackHome}
             className="w-full px-3 py-2 text-left text-xs font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/30 rounded-lg cursor-pointer"
           >
-            Buka AI Builder
+            Buka NgeeVibe Studio
           </button>
         </div>
       </aside>

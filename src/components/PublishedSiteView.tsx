@@ -70,7 +70,7 @@ export function PublishedSiteView({ slug }: PublishedSiteViewProps) {
             className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold bg-slate-900 dark:bg-blue-600 text-white hover:opacity-90 transition-opacity"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Kembali ke Builder</span>
+            <span>Kembali ke NgeeVibe</span>
           </a>
         </div>
       </div>

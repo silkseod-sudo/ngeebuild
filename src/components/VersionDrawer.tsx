@@ -50,7 +50,7 @@ export function VersionDrawer({
         <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80">
           {sortedVersions.length === 0 ? (
             <p className="px-5 py-10 text-xs text-slate-500 dark:text-slate-400 text-center">
-              Versi tersimpan otomatis setiap kali Builder membuat atau memperbarui aplikasi Anda.
+              Versi tersimpan otomatis setiap kali NgeeVibe membuat atau memperbarui aplikasi Anda.
             </p>
           ) : (
             sortedVersions.map((ver) => {

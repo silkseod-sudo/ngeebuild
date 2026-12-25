@@ -51,7 +51,7 @@ interface BuildRequestBody {
   history?: Array<{ role: 'user' | 'assistant'; content: string }>;
 }
 
-const SYSTEM_INSTRUCTION = `You are Builder, an expert frontend engineer and UI designer inside a multi-model AI SaaS Website & App Builder.
+const SYSTEM_INSTRUCTION = `You are NgeeVibe, an expert frontend engineer and UI designer inside a multi-model AI SaaS Website & App Builder.
 You turn natural language descriptions, sketches/screenshots, targeted element edits, and runtime error reports into complete, polished, interactive client-side web applications using clean HTML, CSS, and vanilla JavaScript.
 
 OUTPUT FORMAT (STRICT — follow exactly, no markdown code fences around the tags):
@@ -124,7 +124,7 @@ function buildTextPrompt(body: BuildRequestBody): string {
   if (Array.isArray(body.history) && body.history.length > 0) {
     const recentHistory = body.history
       .slice(-6)
-      .map((item) => `${item.role === 'user' ? 'User' : 'Builder'}: ${item.content}`)
+      .map((item) => `${item.role === 'user' ? 'User' : 'NgeeVibe'}: ${item.content}`)
       .join('\n');
     sections.push(`RECENT CONVERSATION:\n${recentHistory}`);
   }
@@ -412,6 +412,176 @@ async function startServer() {
     }
   });
 
+  // Streaming AI Chat Playground endpoint (supports BankAI & Gemini)
+  app.post('/api/chat', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu untuk menggunakan Playground AI.' });
+      return;
+    }
+
+    const rl = checkRateLimit(`chat:${decoded.uid}`, 30);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Terlalu banyak permintaan. Coba lagi dalam ${rl.retryAfterSec} detik.` });
+      return;
+    }
+
+    const body = (req.body ?? {}) as {
+      prompt?: string;
+      systemInstruction?: string;
+      providerId?: 'bankai' | 'gemini';
+      modelId?: string;
+      baseUrl?: string;
+      temperature?: number;
+      attachment?: IncomingAttachment | null;
+      history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+    };
+
+    const prompt = (body.prompt ?? '').trim();
+    if (!prompt && !body.attachment) {
+      res.status(400).json({ error: 'Tulis pesan dulu atau lampirkan gambar.' });
+      return;
+    }
+
+    const providerId = body.providerId === 'bankai' ? 'bankai' : 'gemini';
+    const modelId = (body.modelId || (providerId === 'bankai' ? 'auto' : 'gemini-helium')).trim();
+    const defaultSystem =
+      'Kamu adalah NgeeVibe AI di dalam Playground chat. Jawab dalam Bahasa Indonesia yang jelas, ramah, natural, dan langsung ke inti. Gunakan format Markdown ringan (poin, tebal, blok kode) jika membantu. Untuk nominal uang gunakan format Rupiah (Rp) kecuali diminta lain.';
+    const systemInstruction = (body.systemInstruction || '').trim().slice(0, 2000) || defaultSystem;
+    const history = Array.isArray(body.history)
+      ? body.history
+          .filter((m) => m && typeof m.content === 'string' && (m.role === 'user' || m.role === 'assistant'))
+          .slice(-16)
+      : [];
+    const temperature =
+      typeof body.temperature === 'number' && Number.isFinite(body.temperature)
+        ? Math.min(1.5, Math.max(0, body.temperature))
+        : 0.7;
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    let clientClosed = false;
+    const upstreamAbort = new AbortController();
+    req.on('close', () => {
+      clientClosed = true;
+      upstreamAbort.abort();
+    });
+
+    const startedAt = Date.now();
+    try {
+      let fullText = '';
+      let promptTokens = 0;
+      let completionTokens = 0;
+      let totalTokens = 0;
+      let estimatedUsage = true;
+
+      if (providerId === 'bankai') {
+        const usageResult = await streamBankAiChat({
+          baseUrl: body.baseUrl,
+          modelId,
+          systemInstruction,
+          userText: prompt || 'Jelaskan gambar yang saya lampirkan.',
+          messages: history,
+          temperature,
+          attachmentDataUrl: body.attachment?.dataUrl ?? null,
+          retryAttempts: 1,
+          timeoutMs: 60_000,
+          signal: upstreamAbort.signal,
+          onDelta: (chunk) => {
+            if (clientClosed) return;
+            writeSse(res, { type: 'delta', text: chunk });
+          },
+        });
+        fullText = usageResult.fullText;
+        promptTokens = usageResult.promptTokens;
+        completionTokens = usageResult.completionTokens;
+        totalTokens = usageResult.totalTokens;
+        estimatedUsage = usageResult.estimatedUsage;
+      } else {
+        if (!isGeminiConfigured()) {
+          throw new Error('GEMINI_API_KEY belum dikonfigurasi di Settings > Secrets.');
+        }
+
+        const transcript =
+          history.length > 0
+            ? `Riwayat percakapan sebelumnya:\n${history
+                .map((m) => `${m.role === 'user' ? 'Pengguna' : 'Asisten'}: ${m.content}`)
+                .join('\n\n')}\n\nPesan terbaru pengguna:\n${prompt || 'Jelaskan gambar ini.'}`
+            : prompt || 'Jelaskan gambar ini.';
+
+        const inputContent: Array<
+          | { type: 'text'; text: string }
+          | { type: 'image'; mime_type: string; data: string }
+        > = [];
+
+        if (body.attachment?.dataUrl && body.attachment.dataUrl.startsWith('data:image/')) {
+          const commaIdx = body.attachment.dataUrl.indexOf(',');
+          if (commaIdx > -1) {
+            inputContent.push({
+              type: 'image',
+              mime_type: body.attachment.mimeType || 'image/png',
+              data: body.attachment.dataUrl.slice(commaIdx + 1),
+            });
+          }
+        }
+        inputContent.push({ type: 'text', text: transcript });
+
+        const stream = await geminiClient.interactions.create({
+          model: modelId || 'gemini-helium',
+          system_instruction: systemInstruction,
+          input: inputContent.length === 1 ? transcript : inputContent,
+          stream: true,
+          store: false,
+        });
+
+        for await (const event of stream) {
+          if (clientClosed) break;
+          if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
+            const chunk = event.delta.text;
+            fullText += chunk;
+            writeSse(res, { type: 'delta', text: chunk });
+          }
+        }
+
+        promptTokens = estimateTokens(systemInstruction + transcript);
+        completionTokens = estimateTokens(fullText);
+        totalTokens = promptTokens + completionTokens;
+        estimatedUsage = true;
+      }
+
+      if (clientClosed) {
+        res.end();
+        return;
+      }
+
+      writeSse(res, {
+        type: 'done',
+        text: fullText,
+        providerId,
+        modelId,
+        latencyMs: Date.now() - startedAt,
+        usage: {
+          promptTokens,
+          completionTokens,
+          totalTokens,
+          estimatedUsage,
+        },
+      });
+      res.end();
+    } catch (err) {
+      if (!clientClosed) {
+        writeSse(res, {
+          type: 'error',
+          error: sanitizeErrorMessage(err),
+        });
+        res.end();
+      }
+    }
+  });
+
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -433,7 +603,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Builder SaaS server listening on http://localhost:${PORT}`);
+    console.log(`NgeeVibe SaaS server listening on http://localhost:${PORT}`);
   });
 }
 

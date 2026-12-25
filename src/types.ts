@@ -250,7 +250,44 @@ export interface PublishedSite {
   updatedAt: number;
 }
 
-export type AppView = 'home' | 'builder' | 'user_dashboard' | 'admin_dashboard';
+export type PlaygroundPresetId = 'santai' | 'coding' | 'konten' | 'riset';
+
+export interface PlaygroundMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  timestamp: number;
+  attachment?: ChatAttachment;
+  providerId?: string;
+  modelId?: string;
+  latencyMs?: number;
+  totalTokens?: number;
+  creditsUsed?: number;
+  status?: 'streaming' | 'done' | 'error';
+}
+
+export interface PlaygroundThread {
+  id: string;
+  title: string;
+  preset: PlaygroundPresetId;
+  systemPrompt: string;
+  temperature: number;
+  messages: PlaygroundMessage[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface StreamChatEvent {
+  type: 'delta' | 'done' | 'error';
+  text?: string;
+  providerId?: 'bankai' | 'gemini';
+  modelId?: string;
+  latencyMs?: number;
+  usage?: StreamUsageStats;
+  error?: string;
+}
+
+export type AppView = 'home' | 'builder' | 'playground' | 'user_dashboard' | 'admin_dashboard';
 
 export const TIER_RANK: Record<string, number> = {
   free: 0,

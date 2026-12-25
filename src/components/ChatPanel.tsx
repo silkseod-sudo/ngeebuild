@@ -174,7 +174,7 @@ export function ChatPanel({
             <div key={msg.id} className="space-y-2">
               <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                 <span className="font-semibold text-slate-800 dark:text-slate-200">
-                  {msg.modelId ? msg.modelId : 'Builder'}
+                  {msg.modelId ? msg.modelId : 'NgeeVibe'}
                 </span>
                 {typeof msg.durationMs === 'number' && (
                   <>
@@ -383,7 +383,7 @@ export function ChatPanel({
             placeholder={
               selectedElement
                 ? `Jelaskan perubahan untuk <${selectedElement.tagName}> ini...`
-                : 'Minta Builder menambah fitur, mengubah tampilan, atau memperbaiki bug...'
+                : 'Minta NgeeVibe menambah fitur, mengubah tampilan, atau memperbaiki bug...'
             }
             className="w-full px-3.5 pt-3 pb-1.5 bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 resize-none focus:outline-none disabled:opacity-60"
           />
