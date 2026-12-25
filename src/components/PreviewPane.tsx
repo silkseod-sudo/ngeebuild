@@ -269,10 +269,10 @@ export function PreviewPane({
               <span>Perbaiki otomatis dengan AI</span>
             </button>
           </div>
-        ) : isReactTs && isBundling && !srcDoc ? (
+        ) : isReactTs && !srcDoc ? (
           <div className="flex-1 flex flex-col items-center justify-center text-center px-6 bg-white/80 dark:bg-[#11141b]/80 border border-slate-200 dark:border-slate-800 rounded-xl">
             <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-              Mengompilasi modul React + TypeScript...
+              {isBundling ? 'Mengompilasi modul React + TypeScript...' : 'Menyiapkan pratinjau langsung...'}
             </p>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
               Menyusun komponen, style, dan pratinjau terisolasi.

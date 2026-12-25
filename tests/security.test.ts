@@ -112,3 +112,16 @@ test('buildPreviewSrcDoc escapes inline </script and </style tags', () => {
   assert.ok(html.includes('<\\/style>'));
   assert.ok(html.includes('<\\/script>'));
 });
+
+test('injectBridgeIntoHtml injects sandbox storage polyfill after importmap', async () => {
+  const { injectBridgeIntoHtml } = await import('../src/utils/previewBundler.ts');
+  const input =
+    '<!doctype html><html><head><title>App</title><script type="importmap">{"imports":{"react":"https://esm.sh/react@19.0.1"}}</script></head><body><script type="module">console.log(1)</script></body></html>';
+  const out = injectBridgeIntoHtml(input);
+  const mapIdx = out.indexOf('type="importmap"');
+  const polyIdx = out.indexOf('makeMemoryStorage');
+  const modIdx = out.indexOf('type="module"');
+  assert.ok(mapIdx > -1 && polyIdx > mapIdx && modIdx > polyIdx);
+  assert.ok(out.includes('localStorage'));
+  assert.ok(out.includes('pushState'));
+});

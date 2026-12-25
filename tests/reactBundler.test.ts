@@ -108,3 +108,24 @@ test('repairBrokenReactEntry fixes empty StrictMode wrapper inside render()', ()
   assert.ok(fixed.content.includes('<StrictMode><App /></StrictMode>'));
   assert.equal(detectBrokenReactEntry('src/main.tsx', fixed.content), null);
 });
+
+test('bundleVirtualReactProject ensures React singleton importmap, subpath imports, env defines, named App export, and Tailwind v4 CSS', async () => {
+  const res = await bundleVirtualReactProject({
+    'index.html': '<!doctype html><html><head><title>Pro App</title></head><body><div id="root"></div></body></html>',
+    'src/index.css': '@import "tailwindcss";\n@theme { --color-brand: #00e5ff; }\n.btn { @apply px-4 py-2; }',
+    'src/App.tsx':
+      "import { id } from 'date-fns/locale';\nexport function App() { const mode = import.meta.env.MODE; const env = process.env.NODE_ENV; return <div>{String(Boolean(id))}:{mode}:{env}</div>; }",
+    'src/main.tsx':
+      "import { createRoot } from 'react-dom/client';\nimport './index.css';\nimport App from './App';\ncreateRoot(document.getElementById('root')!).render(<React.StrictMode><App /></React.StrictMode>);",
+  });
+
+  assert.equal(res.ok, true);
+  assert.ok(res.html);
+  assert.ok(res.html.includes('?external=react,react-dom'));
+  assert.ok(res.html.includes('"date-fns/locale": "https://esm.sh/date-fns@4.1.0/locale"'));
+  assert.ok(res.html.includes(':root {'));
+  assert.ok(res.html.includes('type="text/tailwindcss"'));
+  assert.ok(res.js && !res.js.includes('process.env.NODE_ENV'));
+  assert.ok(res.js && res.js.includes('export default') === false);
+  assert.ok(res.warnings.some((w) => w.includes('export default App')));
+});

@@ -17,20 +17,48 @@ const MAX_FILE_BYTES = 200_000;
 const MAX_TOTAL_BYTES = 1_000_000;
 
 // Explicit allowlist of browser-safe ESM packages resolved via esm.sh in sandboxed preview
+// Using ?external=react,react-dom guarantees every package shares ONE exact React 19 singleton.
 const ALLOWED_EXTERNAL_PACKAGES: Record<string, string> = {
   react: 'https://esm.sh/react@19.0.1',
-  'react-dom': 'https://esm.sh/react-dom@19.0.1',
-  'react-dom/client': 'https://esm.sh/react-dom@19.0.1/client',
-  'react/jsx-runtime': 'https://esm.sh/react@19.0.1/jsx-runtime',
-  'react/jsx-dev-runtime': 'https://esm.sh/react@19.0.1/jsx-dev-runtime',
-  'lucide-react': 'https://esm.sh/lucide-react@0.546.0?deps=react@19.0.1',
-  recharts: 'https://esm.sh/recharts@3.1.2?deps=react@19.0.1,react-dom@19.0.1',
+  'react-dom': 'https://esm.sh/react-dom@19.0.1?external=react',
+  'react-dom/client': 'https://esm.sh/react-dom@19.0.1/client?external=react,react-dom',
+  'react/jsx-runtime': 'https://esm.sh/react@19.0.1/jsx-runtime?external=react',
+  'react/jsx-dev-runtime': 'https://esm.sh/react@19.0.1/jsx-dev-runtime?external=react',
+  'lucide-react': 'https://esm.sh/lucide-react@0.546.0?external=react',
+  recharts: 'https://esm.sh/recharts@3.1.2?external=react,react-dom',
   clsx: 'https://esm.sh/clsx@2.1.1',
   'tailwind-merge': 'https://esm.sh/tailwind-merge@2.6.0',
   'date-fns': 'https://esm.sh/date-fns@4.1.0',
-  'framer-motion': 'https://esm.sh/framer-motion@12.0.0?deps=react@19.0.1,react-dom@19.0.1',
+  'framer-motion': 'https://esm.sh/framer-motion@12.0.0?external=react,react-dom',
   zod: 'https://esm.sh/zod@3.24.2',
 };
+
+const ALLOWED_EXTERNAL_META: Record<string, { version: string; external?: string }> = {
+  react: { version: '19.0.1' },
+  'react-dom': { version: '19.0.1', external: 'react' },
+  'lucide-react': { version: '0.546.0', external: 'react' },
+  recharts: { version: '3.1.2', external: 'react,react-dom' },
+  clsx: { version: '2.1.1' },
+  'tailwind-merge': { version: '2.6.0' },
+  'date-fns': { version: '4.1.0' },
+  'framer-motion': { version: '12.0.0', external: 'react,react-dom' },
+  zod: { version: '3.24.2' },
+};
+
+function resolveExternalImportMapUrl(spec: string): string | null {
+  if (spec in ALLOWED_EXTERNAL_PACKAGES) {
+    return ALLOWED_EXTERNAL_PACKAGES[spec];
+  }
+  const basePkg = getBasePackageName(spec);
+  const meta = ALLOWED_EXTERNAL_META[basePkg];
+  if (!meta) return null;
+  const subPath = spec.slice(basePkg.length);
+  if (!subPath.startsWith('/') || subPath.includes('..') || /[^a-zA-Z0-9._/\-]/.test(subPath)) {
+    return null;
+  }
+  const qs = meta.external ? `?external=${meta.external}` : '';
+  return `https://esm.sh/${basePkg}@${meta.version}${subPath}${qs}`;
+}
 
 const BLOCKED_NODE_BUILTINS = new Set([
   'fs',
@@ -236,6 +264,15 @@ export function repairBrokenReactEntry(
   );
   next = replacedStrict;
 
+  // Ensure React identifier is imported if code references React.StrictMode / React.*
+  if (
+    /\bReact\.[A-Za-z]/.test(next) &&
+    !/import\s+(?:\*\s+as\s+React\b|React\b)/.test(next)
+  ) {
+    next = `import React from 'react';\n${next}`;
+    repaired = true;
+  }
+
   return { content: repaired ? next : content, repaired };
 }
 
@@ -320,7 +357,15 @@ function loaderForPath(filePath: string): esbuild.Loader {
   if (filePath.endsWith('.jsx')) return 'jsx';
   if (filePath.endsWith('.css')) return 'css';
   if (filePath.endsWith('.json')) return 'json';
+  if (filePath.endsWith('.svg')) return 'dataurl';
   return 'js';
+}
+
+function normalizePreviewCss(css: string): string {
+  return css
+    .replace(/@import\s+["']tailwindcss(?:\/[^"']*)?["']\s*;/gi, '/* tailwind handled by CDN */')
+    .replace(/@(?:plugin|source|custom-variant)\b[^;]*;/gi, '/* tailwind directive skipped in preview */')
+    .replace(/@theme(?:\s+inline)?\s*\{/gi, ':root {');
 }
 
 function escapeInlineScript(js: string): string {
@@ -424,8 +469,26 @@ export async function bundleVirtualReactProject(
     if (entryFix.repaired) {
       virtualFiles[entryFile] = entryFix.content;
       entryWarnings.push(
-        `${entryFile}: Perbaikan otomatis menambahkan <App /> ke dalam createRoot(...).render().`
+        `${entryFile}: Perbaikan otomatis pada entry React (mount <App /> / import React).`
       );
+    }
+    // If entry imports default App from ./App, ensure named-only export function App() also exports default
+    const entryAppName = extractImportedAppName(virtualFiles[entryFile]);
+    if (
+      entryAppName &&
+      /import\s+[A-Za-z_$][A-Za-z0-9_$]*\s+from\s+['"]\.\/App/.test(virtualFiles[entryFile])
+    ) {
+      const appPath = ['src/App.tsx', 'src/App.jsx'].find((f) => f in virtualFiles);
+      if (appPath) {
+        const appSrc = virtualFiles[appPath];
+        if (
+          !/\bexport\s+default\b/.test(appSrc) &&
+          /\bexport\s+(?:function|const|class)\s+App\b/.test(appSrc)
+        ) {
+          virtualFiles[appPath] = `${appSrc}\nexport default App;\n`;
+          entryWarnings.push(`${appPath}: Menambahkan export default App otomatis untuk pratinjau.`);
+        }
+      }
     }
   }
 
@@ -474,8 +537,8 @@ export async function bundleVirtualReactProject(
           return { path: resolved, namespace: 'nv' };
         }
 
-        // Allow base allowlisted subpaths only if explicitly mapped
-        if (basePkg in ALLOWED_EXTERNAL_PACKAGES) {
+        // Allow allowlisted subpaths only when resolvable in esm.sh importmap
+        if (resolveExternalImportMapUrl(spec)) {
           usedExternals.add(spec);
           return { path: spec, external: true };
         }
@@ -494,9 +557,9 @@ export async function bundleVirtualReactProject(
         if (typeof content !== 'string') {
           return { errors: [{ text: `File virtual tidak ditemukan: ${args.path}` }] };
         }
-        // Strip Tailwind v4 @import "tailwindcss"; since Play CDN handles utilities in standalone preview
+        // Normalize Tailwind v4 directives so Play CDN previews cleanly
         const cleaned = args.path.endsWith('.css')
-          ? content.replace(/@import\s+["']tailwindcss["']\s*;/gi, '/* tailwind handled by CDN */')
+          ? normalizePreviewCss(content)
           : content;
         return {
           contents: cleaned,
@@ -520,6 +583,10 @@ export async function bundleVirtualReactProject(
       sourcemap: false,
       minify: false,
       logLevel: 'silent',
+      define: {
+        'process.env.NODE_ENV': '"production"',
+        'import.meta.env': '{"MODE":"production","DEV":false,"PROD":true,"SSR":false}',
+      },
       plugins: [virtualPlugin],
     });
 
@@ -528,8 +595,9 @@ export async function bundleVirtualReactProject(
 
     const importMapObj: Record<string, string> = {};
     for (const pkg of usedExternals) {
-      if (pkg in ALLOWED_EXTERNAL_PACKAGES) {
-        importMapObj[pkg] = ALLOWED_EXTERNAL_PACKAGES[pkg];
+      const mappedUrl = resolveExternalImportMapUrl(pkg);
+      if (mappedUrl) {
+        importMapObj[pkg] = mappedUrl;
       }
     }
 
@@ -551,6 +619,10 @@ export async function bundleVirtualReactProject(
     const safeTitle = title.replace(/[<>]/g, '');
     const safeCss = escapeInlineStyle(cssOutput);
     const safeJs = escapeInlineScript(jsOutput);
+    const cssUsesApply = /@apply\b/.test(cssOutput);
+    const styleTag = safeCss
+      ? `<style${cssUsesApply ? ' type="text/tailwindcss"' : ''} data-source="virtual-bundle.css">\n${safeCss}\n</style>`
+      : '';
     const importMapJson = JSON.stringify({ imports: importMapObj }, null, 2).replace(/<\/script/gi, '<\\/script');
 
     const html = `<!doctype html>
@@ -561,7 +633,7 @@ export async function bundleVirtualReactProject(
   <title>${safeTitle}</title>
   ${safeFontLinks}
   ${usesTailwind ? '<script src="https://cdn.tailwindcss.com"></script>' : ''}
-  ${safeCss ? `<style data-source="virtual-bundle.css">\n${safeCss}\n</style>` : ''}
+  ${styleTag}
   <script type="importmap">
 ${importMapJson}
   </script>
