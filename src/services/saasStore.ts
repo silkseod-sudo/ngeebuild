@@ -38,6 +38,11 @@ import type {
   UserRole,
   UserStatus,
 } from '../types';
+import {
+  buildWhatsappUrl,
+  DEFAULT_SUPPORT_HOURS,
+  DEFAULT_SUPPORT_WHATSAPP,
+} from '../types';
 
 export const BOOTSTRAP_SUPER_ADMIN_EMAIL = 'ezzaheni@gmail.com';
 
@@ -208,8 +213,8 @@ export async function bootstrapPlatformDefaultsIfNeeded(actor: UserProfile): Pro
       defaultPlanId: 'free',
       welcomeCredits: 100,
       rateLimitPerMinute: 20,
-      supportWhatsapp: '',
-      supportHours: 'Senin–Minggu, 09.00–21.00 WIB',
+      supportWhatsapp: DEFAULT_SUPPORT_WHATSAPP,
+      supportHours: DEFAULT_SUPPORT_HOURS,
       updatedAt: serverTimestamp(),
     });
 
@@ -415,15 +420,23 @@ export async function fetchPublicSupportSettings(): Promise<{
   try {
     const snap = await getDoc(doc(db, 'system_settings', 'global'));
     if (!snap.exists()) {
-      return { supportWhatsapp: '', supportHours: '' };
+      return {
+        supportWhatsapp: DEFAULT_SUPPORT_WHATSAPP,
+        supportHours: DEFAULT_SUPPORT_HOURS,
+      };
     }
     const data = snap.data();
+    const rawWa = typeof data.supportWhatsapp === 'string' ? data.supportWhatsapp.trim() : '';
+    const rawHours = typeof data.supportHours === 'string' ? data.supportHours.trim() : '';
     return {
-      supportWhatsapp: typeof data.supportWhatsapp === 'string' ? data.supportWhatsapp.trim() : '',
-      supportHours: typeof data.supportHours === 'string' ? data.supportHours.trim() : '',
+      supportWhatsapp: buildWhatsappUrl(rawWa) ? rawWa : DEFAULT_SUPPORT_WHATSAPP,
+      supportHours: rawHours || DEFAULT_SUPPORT_HOURS,
     };
   } catch {
-    return { supportWhatsapp: '', supportHours: '' };
+    return {
+      supportWhatsapp: DEFAULT_SUPPORT_WHATSAPP,
+      supportHours: DEFAULT_SUPPORT_HOURS,
+    };
   }
 }
 

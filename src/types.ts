@@ -464,6 +464,9 @@ export function formatRupiah(amount: number): string {
   }).format(Math.max(0, Number(amount) || 0));
 }
 
+export const DEFAULT_SUPPORT_WHATSAPP = '08212465484';
+export const DEFAULT_SUPPORT_HOURS = 'Senin–Minggu, 09.00–21.00 WIB';
+
 export function normalizeWhatsappNumber(raw?: string): string {
   const digits = String(raw || '').replace(/[^\d]/g, '');
   if (!digits) return '';

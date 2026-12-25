@@ -53,7 +53,13 @@ import type {
   ViewportMode,
   WorkspaceTab,
 } from './types';
-import { calculateCreditCost, canUserAccessModel } from './types';
+import {
+  buildWhatsappUrl,
+  calculateCreditCost,
+  canUserAccessModel,
+  DEFAULT_SUPPORT_HOURS,
+  DEFAULT_SUPPORT_WHATSAPP,
+} from './types';
 import type { StarterTemplate } from './templates';
 import { HomeView } from './components/HomeView';
 import { ChatPanel } from './components/ChatPanel';
@@ -192,8 +198,8 @@ function BuilderApp() {
   const [models, setModels] = useState<AiModel[]>([]);
   const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
   const [selectedModelDocId, setSelectedModelDocId] = useState<string>('');
-  const [supportWhatsapp, setSupportWhatsapp] = useState<string>('');
-  const [supportHours, setSupportHours] = useState<string>('');
+  const [supportWhatsapp, setSupportWhatsapp] = useState<string>(DEFAULT_SUPPORT_WHATSAPP);
+  const [supportHours, setSupportHours] = useState<string>(DEFAULT_SUPPORT_HOURS);
 
   // Workspace UI state
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('preview');
@@ -251,8 +257,9 @@ function BuilderApp() {
       setModels(catalog.models);
       setPlans(catalog.plans);
       if (catalog.settings) {
-        setSupportWhatsapp(catalog.settings.supportWhatsapp || '');
-        setSupportHours(catalog.settings.supportHours || '');
+        const rawWa = (catalog.settings.supportWhatsapp || '').trim();
+        setSupportWhatsapp(buildWhatsappUrl(rawWa) ? rawWa : DEFAULT_SUPPORT_WHATSAPP);
+        setSupportHours((catalog.settings.supportHours || '').trim() || DEFAULT_SUPPORT_HOURS);
       }
       const def = catalog.models.find((m) => m.enabled && m.isDefault) || catalog.models.find((m) => m.enabled);
       if (def) {

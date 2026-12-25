@@ -19,7 +19,12 @@ import type {
   LegalSection,
   UserProfile,
 } from '../types';
-import { buildWhatsappUrl, formatWhatsappDisplay } from '../types';
+import {
+  buildWhatsappUrl,
+  DEFAULT_SUPPORT_HOURS,
+  DEFAULT_SUPPORT_WHATSAPP,
+  formatWhatsappDisplay,
+} from '../types';
 import { PROMPT_SUGGESTIONS, STARTER_TEMPLATES, type StarterTemplate } from '../templates';
 import { formatRelativeTime } from '../utils/storage';
 import { BrandLogo } from './BrandLogo';
@@ -239,8 +244,8 @@ export function HomeView({
   theme,
   userProfile,
   creditBalance,
-  supportWhatsapp = '',
-  supportHours = '',
+  supportWhatsapp = DEFAULT_SUPPORT_WHATSAPP,
+  supportHours = DEFAULT_SUPPORT_HOURS,
   onToggleTheme,
   onSignIn,
   onOpenUserDashboard,
@@ -1121,11 +1126,14 @@ export function HomeView({
                   Butuh bantuan cepat? Hubungi Customer Service kami lewat WhatsApp.
                 </p>
                 {(() => {
+                  const activeWa = buildWhatsappUrl(supportWhatsapp)
+                    ? supportWhatsapp
+                    : DEFAULT_SUPPORT_WHATSAPP;
                   const waUrl = buildWhatsappUrl(
-                    supportWhatsapp,
+                    activeWa,
                     'Halo CS NgeeVibe, saya ingin bertanya seputar layanan NgeeVibe.'
                   );
-                  const displayWa = formatWhatsappDisplay(supportWhatsapp);
+                  const displayWa = formatWhatsappDisplay(activeWa);
                   if (waUrl && displayWa) {
                     return (
                       <a

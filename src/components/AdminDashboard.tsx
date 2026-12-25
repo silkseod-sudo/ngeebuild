@@ -58,7 +58,13 @@ import type {
   UserRole,
   UserStatus,
 } from '../types';
-import { formatRupiah, formatWhatsappDisplay, getPlanPriceIdr } from '../types';
+import {
+  DEFAULT_SUPPORT_HOURS,
+  DEFAULT_SUPPORT_WHATSAPP,
+  formatRupiah,
+  formatWhatsappDisplay,
+  getPlanPriceIdr,
+} from '../types';
 import {
   adminAdjustUserCredits,
   adminDeleteAiModel,
@@ -187,8 +193,8 @@ export function AdminDashboard({
     defaultPlanId: 'free',
     welcomeCredits: 100,
     rateLimitPerMinute: 20,
-    supportWhatsapp: '',
-    supportHours: 'Senin–Minggu, 09.00–21.00 WIB',
+    supportWhatsapp: DEFAULT_SUPPORT_WHATSAPP,
+    supportHours: DEFAULT_SUPPORT_HOURS,
   });
 
   // Payments / NeetPay QRIS state
@@ -287,8 +293,8 @@ export function AdminDashboard({
           defaultPlanId: catalog.settings.defaultPlanId,
           welcomeCredits: catalog.settings.welcomeCredits,
           rateLimitPerMinute: catalog.settings.rateLimitPerMinute,
-          supportWhatsapp: catalog.settings.supportWhatsapp || '',
-          supportHours: catalog.settings.supportHours || '',
+          supportWhatsapp: catalog.settings.supportWhatsapp || DEFAULT_SUPPORT_WHATSAPP,
+          supportHours: catalog.settings.supportHours || DEFAULT_SUPPORT_HOURS,
         });
       }
 
@@ -2649,7 +2655,7 @@ export function AdminDashboard({
                   <label className="block text-xs text-slate-500 mb-1">Nomor WhatsApp CS</label>
                   <input
                     type="tel"
-                    placeholder="Contoh: 081234567890 atau 6281234567890"
+                    placeholder="Contoh: 08212465484 atau 628212465484"
                     value={settingsForm.supportWhatsapp}
                     onChange={(e) =>
                       setSettingsForm((p) => ({ ...p, supportWhatsapp: e.target.value }))
