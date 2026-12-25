@@ -1,0 +1,464 @@
+import path from 'node:path';
+import * as esbuild from 'esbuild';
+
+export interface VirtualBundleResult {
+  ok: boolean;
+  html?: string;
+  js?: string;
+  css?: string;
+  diagnostics: string[];
+  warnings: string[];
+  entryFile?: string;
+  externals?: string[];
+}
+
+const MAX_FILES = 40;
+const MAX_FILE_BYTES = 200_000;
+const MAX_TOTAL_BYTES = 1_000_000;
+
+// Explicit allowlist of browser-safe ESM packages resolved via esm.sh in sandboxed preview
+const ALLOWED_EXTERNAL_PACKAGES: Record<string, string> = {
+  react: 'https://esm.sh/react@19.0.1',
+  'react-dom': 'https://esm.sh/react-dom@19.0.1',
+  'react-dom/client': 'https://esm.sh/react-dom@19.0.1/client',
+  'react/jsx-runtime': 'https://esm.sh/react@19.0.1/jsx-runtime',
+  'react/jsx-dev-runtime': 'https://esm.sh/react@19.0.1/jsx-dev-runtime',
+  'lucide-react': 'https://esm.sh/lucide-react@0.546.0?deps=react@19.0.1',
+  recharts: 'https://esm.sh/recharts@3.1.2?deps=react@19.0.1,react-dom@19.0.1',
+  clsx: 'https://esm.sh/clsx@2.1.1',
+  'tailwind-merge': 'https://esm.sh/tailwind-merge@2.6.0',
+  'date-fns': 'https://esm.sh/date-fns@4.1.0',
+  'framer-motion': 'https://esm.sh/framer-motion@12.0.0?deps=react@19.0.1,react-dom@19.0.1',
+  zod: 'https://esm.sh/zod@3.24.2',
+};
+
+const BLOCKED_NODE_BUILTINS = new Set([
+  'fs',
+  'node:fs',
+  'path',
+  'node:path',
+  'os',
+  'node:os',
+  'child_process',
+  'node:child_process',
+  'net',
+  'node:net',
+  'http',
+  'node:http',
+  'https',
+  'node:https',
+  'crypto',
+  'node:crypto',
+  'process',
+  'node:process',
+  'cluster',
+  'worker_threads',
+  'dgram',
+  'dns',
+  'tls',
+  'vm',
+]);
+
+export function normalizeVirtualPath(raw: string): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\.\//, '')
+    .replace(/^\/+/, '')
+    .split('?')[0]
+    .split('#')[0];
+  if (!cleaned || cleaned.length > 180) return null;
+  const segments = cleaned.split('/');
+  if (segments.some((seg) => !seg || seg === '.' || seg === '..')) return null;
+  if (/[<>:"|?*]/.test(cleaned)) return null;
+  return cleaned;
+}
+
+export function normalizeVirtualFileMap(rawFiles: Record<string, string>): {
+  files: Record<string, string>;
+  errors: string[];
+} {
+  const files: Record<string, string> = {};
+  const errors: string[] = [];
+  if (!rawFiles || typeof rawFiles !== 'object' || Array.isArray(rawFiles)) {
+    return { files, errors: ['Daftar file proyek tidak valid.'] };
+  }
+  const entries = Object.entries(rawFiles);
+  if (entries.length > MAX_FILES) {
+    errors.push(`Jumlah file melebihi batas pratinjau (${MAX_FILES} file).`);
+  }
+  let totalBytes = 0;
+  for (const [rawPath, content] of entries.slice(0, MAX_FILES)) {
+    const cleanPath = normalizeVirtualPath(rawPath);
+    if (!cleanPath) {
+      errors.push(`Path file tidak valid atau tidak aman: "${String(rawPath).slice(0, 60)}"`);
+      continue;
+    }
+    if (typeof content !== 'string') {
+      errors.push(`Konten file "${cleanPath}" harus berupa teks.`);
+      continue;
+    }
+    if (content.length > MAX_FILE_BYTES) {
+      errors.push(`Ukuran file "${cleanPath}" melebihi batas ${Math.round(MAX_FILE_BYTES / 1000)} KB.`);
+      continue;
+    }
+    totalBytes += content.length;
+    if (totalBytes > MAX_TOTAL_BYTES) {
+      errors.push(`Total ukuran proyek melebihi batas ${Math.round(MAX_TOTAL_BYTES / 1000)} KB.`);
+      break;
+    }
+    files[cleanPath] = content;
+  }
+  return { files, errors };
+}
+
+export function isReactProjectFiles(files: Record<string, string>): boolean {
+  return Object.keys(files).some((raw) => {
+    const k = normalizeVirtualPath(raw);
+    if (!k) return false;
+    return (
+      k === 'src/App.tsx' ||
+      k === 'src/App.jsx' ||
+      k === 'src/main.tsx' ||
+      k === 'src/main.jsx' ||
+      (k.startsWith('src/') && (k.endsWith('.tsx') || k.endsWith('.ts') || k.endsWith('.jsx')))
+    );
+  });
+}
+
+function getBasePackageName(specifier: string): string {
+  if (specifier.startsWith('@')) {
+    const parts = specifier.split('/');
+    return parts.slice(0, 2).join('/');
+  }
+  return specifier.split('/')[0];
+}
+
+function resolveVirtualModule(
+  specifier: string,
+  importer: string,
+  fileMap: Record<string, string>
+): string | null {
+  const fromDir = importer ? path.posix.dirname(importer) : '';
+  const candidateBases: string[] = [];
+  if (specifier.startsWith('@/')) {
+    const rest = specifier.slice(2);
+    candidateBases.push(`src/${rest}`);
+    candidateBases.push(rest);
+  } else if (specifier.startsWith('./') || specifier.startsWith('../')) {
+    candidateBases.push(path.posix.normalize(path.posix.join(fromDir, specifier)));
+  } else {
+    return null;
+  }
+
+  for (const base of candidateBases) {
+    const clean = normalizeVirtualPath(base);
+    if (!clean) continue;
+
+    const candidates = [
+      clean,
+      `${clean}.tsx`,
+      `${clean}.ts`,
+      `${clean}.jsx`,
+      `${clean}.js`,
+      `${clean}.mjs`,
+      `${clean}.json`,
+      `${clean}.css`,
+      `${clean}/index.tsx`,
+      `${clean}/index.ts`,
+      `${clean}/index.jsx`,
+      `${clean}/index.js`,
+    ];
+
+    for (const c of candidates) {
+      if (Object.prototype.hasOwnProperty.call(fileMap, c)) {
+        return c;
+      }
+    }
+  }
+  return null;
+}
+
+function loaderForPath(filePath: string): esbuild.Loader {
+  if (filePath.endsWith('.tsx')) return 'tsx';
+  if (filePath.endsWith('.ts')) return 'ts';
+  if (filePath.endsWith('.jsx')) return 'jsx';
+  if (filePath.endsWith('.css')) return 'css';
+  if (filePath.endsWith('.json')) return 'json';
+  return 'js';
+}
+
+function escapeInlineScript(js: string): string {
+  return js.replace(/<\/script/gi, '<\\/script');
+}
+
+function escapeInlineStyle(css: string): string {
+  return css.replace(/<\/style/gi, '<\\/style');
+}
+
+function extractTitleFromHtml(html?: string): string {
+  if (!html) return 'NgeeVibe App';
+  const match = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const title = match ? match[1].trim() : '';
+  return title || 'NgeeVibe App';
+}
+
+/**
+ * Safely checks syntax of JS/TS/TSX/JSX files in-memory using esbuild without executing code.
+ */
+export function checkFilesSyntax(
+  files: Record<string, string>,
+  onlyPaths?: string[]
+): { errors: string[]; warnings: string[] } {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  const targets = onlyPaths ?? Object.keys(files);
+
+  for (const rawPath of targets) {
+    const filePath = normalizeVirtualPath(rawPath);
+    if (!filePath || !(rawPath in files)) continue;
+    const content = files[rawPath];
+    if (!/\.(js|mjs|cjs|jsx|ts|tsx)$/i.test(filePath)) continue;
+    try {
+      const result = esbuild.transformSync(content, {
+        loader: loaderForPath(filePath),
+        sourcefile: filePath,
+        jsx: 'automatic',
+        target: 'es2022',
+      });
+      for (const w of result.warnings) {
+        warnings.push(`${filePath}:${w.location?.line ?? 1}: ${w.text}`);
+      }
+    } catch (err) {
+      const e = err as { errors?: esbuild.Message[]; message?: string };
+      if (Array.isArray(e.errors) && e.errors.length > 0) {
+        for (const msg of e.errors.slice(0, 5)) {
+          errors.push(`${filePath}:${msg.location?.line ?? 1}:${msg.location?.column ?? 1}: ${msg.text}`);
+        }
+      } else {
+        errors.push(`${filePath}: ${e.message || 'Syntax error'}`);
+      }
+    }
+  }
+  return { errors, warnings };
+}
+
+/**
+ * Bundles a virtual React + TypeScript project entirely in memory into a standalone HTML document.
+ * Strictly blocks filesystem access, Node built-ins, and arbitrary unallowlisted packages.
+ * Never executes any generated code on the server.
+ */
+export async function bundleVirtualReactProject(
+  rawFiles: Record<string, string>
+): Promise<VirtualBundleResult> {
+  const { files, errors: normErrors } = normalizeVirtualFileMap(rawFiles);
+  if (normErrors.length > 0 && Object.keys(files).length === 0) {
+    return { ok: false, diagnostics: normErrors, warnings: [] };
+  }
+
+  // Determine entry file
+  let entryFile =
+    ['src/main.tsx', 'src/main.jsx', 'src/index.tsx', 'src/index.jsx'].find((f) => f in files) || '';
+  const virtualFiles: Record<string, string> = { ...files };
+
+  if (!entryFile) {
+    const appFile = ['src/App.tsx', 'src/App.jsx'].find((f) => f in files);
+    if (!appFile) {
+      return {
+        ok: false,
+        diagnostics: [...normErrors, 'Tidak ditemukan entry point (src/main.tsx atau src/App.tsx).'],
+        warnings: [],
+      };
+    }
+    entryFile = '__virtual_entry__.tsx';
+    const cssImports = Object.keys(files)
+      .filter((f) => f.endsWith('.css'))
+      .map((f) => `import './${f}';`)
+      .join('\n');
+    virtualFiles[entryFile] =
+      `import React from 'react';\n` +
+      `import { createRoot } from 'react-dom/client';\n` +
+      `${cssImports}\n` +
+      `import App from './${appFile.replace(/\.tsx$|\.jsx$/, '')}';\n` +
+      `const rootEl = document.getElementById('root') || document.body.appendChild(Object.assign(document.createElement('div'), { id: 'root' }));\n` +
+      `createRoot(rootEl).render(<React.StrictMode><App /></React.StrictMode>);\n`;
+  }
+
+  const usedExternals = new Set<string>(['react', 'react-dom', 'react-dom/client', 'react/jsx-runtime']);
+
+  const virtualPlugin: esbuild.Plugin = {
+    name: 'ngeevibe-virtual-fs',
+    setup(build) {
+      build.onResolve({ filter: /.*/ }, (args) => {
+        if (args.kind === 'entry-point') {
+          const normalizedEntry = normalizeVirtualPath(args.path) || args.path;
+          return { path: normalizedEntry, namespace: 'nv' };
+        }
+        const spec = args.path.trim();
+
+        // Allow exact allowlisted browser ESM externals
+        if (spec in ALLOWED_EXTERNAL_PACKAGES) {
+          usedExternals.add(spec);
+          return { path: spec, external: true };
+        }
+
+        // Block Node built-ins explicitly
+        const basePkg = getBasePackageName(spec);
+        if (BLOCKED_NODE_BUILTINS.has(spec) || BLOCKED_NODE_BUILTINS.has(basePkg)) {
+          return {
+            errors: [
+              {
+                text: `Modul Node.js "${spec}" tidak diizinkan di aplikasi browser sandbox.`,
+              },
+            ],
+          };
+        }
+
+        // Resolve relative or @/ virtual imports inside the project map only
+        if (spec.startsWith('./') || spec.startsWith('../') || spec.startsWith('@/')) {
+          const resolved = resolveVirtualModule(spec, args.importer, virtualFiles);
+          if (!resolved) {
+            return {
+              errors: [
+                {
+                  text: `Import lokal "${spec}" dari "${args.importer || entryFile}" tidak ditemukan di file proyek.`,
+                },
+              ],
+            };
+          }
+          return { path: resolved, namespace: 'nv' };
+        }
+
+        // Allow base allowlisted subpaths only if explicitly mapped
+        if (basePkg in ALLOWED_EXTERNAL_PACKAGES) {
+          usedExternals.add(spec);
+          return { path: spec, external: true };
+        }
+
+        return {
+          errors: [
+            {
+              text: `Paket "${spec}" belum didukung di pratinjau sandbox. Gunakan paket standar (${Object.keys(ALLOWED_EXTERNAL_PACKAGES).filter((k) => !k.includes('/')).join(', ')}) atau implementasikan langsung.`,
+            },
+          ],
+        };
+      });
+
+      build.onLoad({ filter: /.*/, namespace: 'nv' }, (args) => {
+        const content = virtualFiles[args.path];
+        if (typeof content !== 'string') {
+          return { errors: [{ text: `File virtual tidak ditemukan: ${args.path}` }] };
+        }
+        // Strip Tailwind v4 @import "tailwindcss"; since Play CDN handles utilities in standalone preview
+        const cleaned = args.path.endsWith('.css')
+          ? content.replace(/@import\s+["']tailwindcss["']\s*;/gi, '/* tailwind handled by CDN */')
+          : content;
+        return {
+          contents: cleaned,
+          loader: loaderForPath(args.path),
+        };
+      });
+    },
+  };
+
+  try {
+    const result = await esbuild.build({
+      entryPoints: [entryFile],
+      bundle: true,
+      write: false,
+      format: 'esm',
+      platform: 'browser',
+      target: ['es2022'],
+      jsx: 'automatic',
+      outdir: 'virtual-out',
+      entryNames: 'bundle',
+      sourcemap: false,
+      minify: false,
+      logLevel: 'silent',
+      plugins: [virtualPlugin],
+    });
+
+    const jsOutput = result.outputFiles.find((f) => f.path.endsWith('.js'))?.text || '';
+    const cssOutput = result.outputFiles.find((f) => f.path.endsWith('.css'))?.text || '';
+
+    const importMapObj: Record<string, string> = {};
+    for (const pkg of usedExternals) {
+      if (pkg in ALLOWED_EXTERNAL_PACKAGES) {
+        importMapObj[pkg] = ALLOWED_EXTERNAL_PACKAGES[pkg];
+      }
+    }
+
+    const indexHtml = files['index.html'] || '';
+    const title = extractTitleFromHtml(indexHtml);
+    const hasCustomHeadDark = /\bclass=["'][^"']*dark/.test(indexHtml);
+    const usesTailwind =
+      Object.values(files).some((src) => /@import\s+["']tailwindcss["']|className=/.test(src));
+
+    // Preserve any Google Fonts <link> tags from user index.html safely
+    const safeFontLinks = Array.from(
+      indexHtml.matchAll(/<link\b[^>]*href=["'](https:\/\/fonts\.(?:googleapis|gstatic)\.com[^"']*)["'][^>]*>/gi)
+    )
+      .map((m) => m[0])
+      .slice(0, 6)
+      .join('\n  ');
+
+    // Escape closing tags inside embedded payloads
+    const safeTitle = title.replace(/[<>]/g, '');
+    const safeCss = escapeInlineStyle(cssOutput);
+    const safeJs = escapeInlineScript(jsOutput);
+    const importMapJson = JSON.stringify({ imports: importMapObj }, null, 2).replace(/<\/script/gi, '<\\/script');
+
+    const html = `<!doctype html>
+<html lang="id"${hasCustomHeadDark ? ' class="dark"' : ''}>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${safeTitle}</title>
+  ${safeFontLinks}
+  ${usesTailwind ? '<script src="https://cdn.tailwindcss.com"></script>' : ''}
+  ${safeCss ? `<style data-source="virtual-bundle.css">\n${safeCss}\n</style>` : ''}
+  <script type="importmap">
+${importMapJson}
+  </script>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module" data-source="virtual-bundle.js">
+${safeJs}
+  </script>
+</body>
+</html>`;
+
+    return {
+      ok: true,
+      html,
+      js: jsOutput,
+      css: cssOutput,
+      entryFile,
+      externals: Array.from(usedExternals),
+      diagnostics: [],
+      warnings: [
+        ...normErrors,
+        ...result.warnings.map((w) => `${w.location?.file ?? ''}:${w.location?.line ?? 1}: ${w.text}`),
+      ],
+    };
+  } catch (err) {
+    const e = err as { errors?: esbuild.Message[]; message?: string };
+    const diagnostics: string[] = [...normErrors];
+    if (Array.isArray(e.errors) && e.errors.length > 0) {
+      for (const msg of e.errors.slice(0, 8)) {
+        const loc = msg.location ? `${msg.location.file}:${msg.location.line}:${msg.location.column}` : '';
+        diagnostics.push(loc ? `${loc}: ${msg.text}` : msg.text);
+      }
+    } else {
+      diagnostics.push(e.message || 'Kompilasi virtual gagal.');
+    }
+    return {
+      ok: false,
+      diagnostics,
+      warnings: [],
+      entryFile,
+    };
+  }
+}

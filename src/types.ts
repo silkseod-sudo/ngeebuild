@@ -1,4 +1,19 @@
 export type ProjectFileMap = Record<string, string>;
+export type TargetStack = 'react-ts' | 'static-web';
+
+export interface SpecialistBadge {
+  id: string;
+  name: string;
+}
+
+export interface BuildValidationSummary {
+  ok: boolean;
+  errorCount: number;
+  warningCount: number;
+  bundleVerified: boolean;
+  autoRepaired?: boolean;
+  warnings?: string[];
+}
 
 export interface SelectedElement {
   selector: string;
@@ -53,6 +68,10 @@ export interface ChatMessage {
   status?: 'streaming' | 'done' | 'error';
   kind?: 'default' | 'plan_review';
   review?: PendingBuildReview;
+  targetStack?: TargetStack;
+  stackReason?: string;
+  specialists?: SpecialistBadge[];
+  validation?: BuildValidationSummary;
 }
 
 export interface ProjectVersion {
@@ -78,6 +97,7 @@ export interface BuilderProject {
   lastModelId?: string;
   publishedSlug?: string;
   customDomain?: string;
+  stack?: TargetStack;
 }
 
 export type ViewportMode = 'desktop' | 'tablet' | 'mobile';
@@ -91,7 +111,7 @@ export interface StreamUsageStats {
 }
 
 export interface StreamBuildEvent {
-  type: 'status' | 'delta' | 'file_start' | 'file_end' | 'done' | 'error';
+  type: 'orchestration' | 'status' | 'delta' | 'file_start' | 'file_end' | 'done' | 'error';
   message?: string;
   text?: string;
   path?: string;
@@ -100,6 +120,11 @@ export interface StreamBuildEvent {
   files?: ProjectFileMap;
   changedFiles?: string[];
   suggestions?: string[];
+  targetStack?: TargetStack;
+  stackReason?: string;
+  specialists?: SpecialistBadge[];
+  planSteps?: string[];
+  validation?: BuildValidationSummary;
   providerId?: 'bankai' | 'gemini';
   modelId?: string;
   latencyMs?: number;

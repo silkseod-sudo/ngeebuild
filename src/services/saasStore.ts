@@ -448,30 +448,36 @@ export async function fetchAdminUsers(): Promise<Array<UserProfile & { balance: 
     const balMap = new Map<string, number>();
     balSnap.docs.forEach((d) => balMap.set(d.id, Number(d.data().balance ?? 0)));
 
-    const list = await Promise.all(
-      usersSnap.docs.map(async (d) => {
-        const data = d.data();
-        let email: string | undefined;
-        try {
-          const priv = await getDoc(doc(db, 'users', d.id, 'private', 'info'));
-          if (priv.exists()) email = priv.data().email;
-        } catch {
-          // Skip if unreadable
-        }
-        return {
-          uid: d.id,
-          displayName: data.displayName || 'User',
-          photoUrl: data.photoUrl || undefined,
-          email,
-          role: data.role as UserRole,
-          status: data.status as UserStatus,
-          planId: data.planId || 'free',
-          createdAt: toMillis(data.createdAt),
-          updatedAt: toMillis(data.updatedAt),
-          balance: balMap.get(d.id) ?? 0,
-        };
-      })
-    );
+    const list: Array<UserProfile & { balance: number }> = [];
+    const CHUNK_SIZE = 10;
+    for (let i = 0; i < usersSnap.docs.length; i += CHUNK_SIZE) {
+      const chunk = usersSnap.docs.slice(i, i + CHUNK_SIZE);
+      const chunkResults = await Promise.all(
+        chunk.map(async (d) => {
+          const data = d.data();
+          let email: string | undefined;
+          try {
+            const priv = await getDoc(doc(db, 'users', d.id, 'private', 'info'));
+            if (priv.exists()) email = priv.data().email;
+          } catch {
+            // Skip if unreadable
+          }
+          return {
+            uid: d.id,
+            displayName: data.displayName || 'User',
+            photoUrl: data.photoUrl || undefined,
+            email,
+            role: data.role as UserRole,
+            status: data.status as UserStatus,
+            planId: data.planId || 'free',
+            createdAt: toMillis(data.createdAt),
+            updatedAt: toMillis(data.updatedAt),
+            balance: balMap.get(d.id) ?? 0,
+          };
+        })
+      );
+      list.push(...chunkResults);
+    }
     return list;
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'users');
@@ -579,7 +585,11 @@ export async function fetchProjectFiles(projectId: string): Promise<ProjectFileM
   return map;
 }
 
-export async function syncProjectToFirestore(ownerId: string, project: BuilderProject): Promise<void> {
+export async function syncProjectToFirestore(
+  ownerId: string,
+  project: BuilderProject,
+  deletedPaths?: string[]
+): Promise<void> {
   const projRef = doc(db, 'projects', project.id);
   const files = Object.entries(project.files);
   try {
@@ -621,6 +631,13 @@ export async function syncProjectToFirestore(ownerId: string, project: BuilderPr
         content,
         updatedAt: serverTimestamp(),
       });
+    }
+
+    if (Array.isArray(deletedPaths) && deletedPaths.length > 0) {
+      for (const removedPath of deletedPaths) {
+        const safeFileDocId = removedPath.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+        await deleteDoc(doc(db, 'projects', project.id, 'files', safeFileDocId)).catch(() => {});
+      }
     }
   } catch (err) {
     console.warn('Project cloud sync skipped:', err);

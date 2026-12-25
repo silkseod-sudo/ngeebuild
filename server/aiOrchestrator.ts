@@ -1,0 +1,687 @@
+import {
+  bundleVirtualReactProject,
+  checkFilesSyntax,
+  isReactProjectFiles,
+  normalizeVirtualPath,
+} from './reactBundler.ts';
+
+export type TargetStack = 'react-ts' | 'static-web';
+
+export type SpecialistId =
+  | 'frontend'
+  | 'backend'
+  | 'ui_ux'
+  | 'database'
+  | 'firebase'
+  | 'api_integration'
+  | 'debugging'
+  | 'testing'
+  | 'security'
+  | 'seo'
+  | 'deployment'
+  | 'performance';
+
+export interface SpecialistProfile {
+  id: SpecialistId;
+  name: string;
+  responsibility: string;
+  fileScope: string;
+  guidance: string;
+  keywords: RegExp;
+}
+
+export const SPECIALIST_PROFILES: Record<SpecialistId, SpecialistProfile> = {
+  frontend: {
+    id: 'frontend',
+    name: 'Frontend Specialist',
+    responsibility: 'Arsitektur komponen React 19, TypeScript strict, state, hooks, dan routing.',
+    fileScope: 'src/App.tsx, src/components/**, src/hooks/**, app.js',
+    guidance:
+      'Bangun komponen modular dengan props bertipe jelas, hindari prop drilling berlebihan, kelola state & effect dengan cleanup, serta pastikan seluruh tombol/form/tab benar-benar bekerja.',
+    keywords: /react|komponen|component|page|halaman|tab|modal|state|routing|route|menu|navbar|form|filter|kalkulator|game/i,
+  },
+  backend: {
+    id: 'backend',
+    name: 'Backend Specialist',
+    responsibility: 'Kontrak REST API, validasi skema payload, penanganan status HTTP & fallback aman.',
+    fileScope: 'src/services/**, src/types.ts',
+    guidance:
+      'Definisikan interface request/response eksplisit, validasi input sebelum diproses, tangani HTTP non-2xx dan timeout dengan pesan Bahasa Indonesia yang jelas.',
+    keywords: /backend|server|endpoint|rest|webhook|api route|proxy|validasi|schema|json/i,
+  },
+  ui_ux: {
+    id: 'ui_ux',
+    name: 'UI/UX Specialist',
+    responsibility: 'Hirarki tipografi, kontras warna, spasi modern, responsif mobile/tablet/desktop.',
+    fileScope: 'src/index.css, styles.css, layout components',
+    guidance:
+      'Terapkan desain modern yang bersih, kontras WCAG yang kuat, tipografi jelas, spacing lega, empty state ramah, dan tata letak responsif untuk 1440px, 768px, dan 390px.',
+    keywords: /ui|ux|desain|design|warna|color|theme|tema|dark|light|font|animasi|animation|responsif|mobile|landing|hero|cantik|modern/i,
+  },
+  database: {
+    id: 'database',
+    name: 'Database Specialist',
+    responsibility: 'Pemodelan entitas data, persistensi localStorage aman, pagination & konsistensi.',
+    fileScope: 'src/types.ts, src/utils/storage.ts, src/data/**',
+    guidance:
+      'Rancang struktur data ternormalisasi dengan ID unik, bungkus seluruh akses localStorage dengan try/catch, siapkan seed data awal yang realistis namun bisa diubah pengguna.',
+    keywords: /database|data|simpan|storage|localstorage|crud|tabel|table|riwayat|history|laporan|inventori|stok|produk|catatan|todo|kanban/i,
+  },
+  firebase: {
+    id: 'firebase',
+    name: 'Firebase Specialist',
+    responsibility: 'Integrasi Firebase Auth, Firestore query berbatas, dan pola keamanan rule-ready.',
+    fileScope: 'src/services/firebase*.ts, src/types.ts',
+    guidance:
+      'Jangan pernah menyematkan kredensial privat. Gunakan query berbatas (limit), validasi field & ukuran sebelum simpan, dan sediakan fallback state bila Firebase belum dihubungkan.',
+    keywords: /firebase|firestore|auth|login|register|signup|google sign|cloud sync|realtime/i,
+  },
+  api_integration: {
+    id: 'api_integration',
+    name: 'API Integration Specialist',
+    responsibility: 'Klien HTTP, loading/error/empty states, abort controller, dan normalisasi respons.',
+    fileScope: 'src/services/**, src/hooks/**',
+    guidance:
+      'Tangani status loading, sukses, kosong, dan error pada setiap fetch. Hindari URL gambar eksternal yang rawan rusak; gunakan inline SVG atau CSS gradient yang konsisten.',
+    keywords: /api|fetch|integrasi|whatsapp|payment|qris|cuaca|weather|kurs|currency|maps|eksternal|axios/i,
+  },
+  debugging: {
+    id: 'debugging',
+    name: 'Debugging Specialist',
+    responsibility: 'Diagnosis akar masalah, perbaikan error kompilasi/runtime, dan defensive guards.',
+    fileScope: 'file yang bermasalah',
+    guidance:
+      'Perbaiki akar penyebab error secara menyeluruh tanpa merusak fitur yang sudah bekerja. Lindungi akses DOM, properti opsional, JSON.parse, dan array kosong.',
+    keywords: /error|bug|fix|perbaiki|rusak|crash|undefined|null|blank|tidak jalan|gagal|macet|syntax/i,
+  },
+  testing: {
+    id: 'testing',
+    name: 'Testing Specialist',
+    responsibility: 'Validasi skenario tepi, validasi input form, state kosong, dan konsistensi alur.',
+    fileScope: 'validasi form & edge-case guards',
+    guidance:
+      'Uji secara mental semua alur kritis: input kosong, angka negatif, duplikasi, hapus data terakhir, refresh halaman, dan layar kecil. Pastikan ada feedback toast atau pesan inline.',
+    keywords: /test|testing|uji|qa|validasi|edge case|verifikasi|form/i,
+  },
+  security: {
+    id: 'security',
+    name: 'Security Specialist',
+    responsibility: 'Pencegahan XSS, sanitasi URL, larangan eval/secret hardcoded, dan praktik aman.',
+    fileScope: 'seluruh file hasil generate',
+    guidance:
+      'Jangan gunakan eval(), new Function(), document.write(), atau menyisipkan input pengguna mentah lewat innerHTML. Validasi URL agar hanya mengizinkan https:/http:/mailto:/tel:, dan jangan pernah menulis API key asli.',
+    keywords: /security|keamanan|aman|xss|sanitize|password|token|admin|role|auth|payment|bayar|checkout/i,
+  },
+  seo: {
+    id: 'seo',
+    name: 'SEO Specialist',
+    responsibility: 'Tag title, meta description, OpenGraph, semantik HTML, dan hierarki heading.',
+    fileScope: 'index.html',
+    guidance:
+      'Gunakan tag HTML semantik (<header>, <nav>, <main>, <section>, <footer>), tepat satu <h1>, atribut alt pada gambar, serta <title> dan <meta name="description"> yang akurat.',
+    keywords: /seo|meta|opengraph|google|landing page|company profile|toko|blog|artikel|portofolio|portfolio/i,
+  },
+  deployment: {
+    id: 'deployment',
+    name: 'Deployment Specialist',
+    responsibility: 'Konfigurasi build produksi (package.json, tsconfig.json, vite.config.ts, entry).',
+    fileScope: 'package.json, index.html, vite.config.ts',
+    guidance:
+      'Pastikan seluruh import lokal valid, file entry (index.html + src/main.tsx atau index.html + app.js) lengkap, dan proyek dapat di-build tanpa error.',
+    keywords: /deploy|build|production|produksi|export|hosting|domain|vite|package\.json|bundle/i,
+  },
+  performance: {
+    id: 'performance',
+    name: 'Performance Specialist',
+    responsibility: 'Efisiensi render, ukuran bundle ringan, debounce input, dan animasi GPU-friendly.',
+    fileScope: 'komponen & stylesheet',
+    guidance:
+      'Hindari re-render berat, gunakan useMemo/useCallback hanya bila relevan, hindari library besar yang tidak perlu, dan gunakan transform/opacity untuk animasi halus.',
+    keywords: /cepat|fast|performance|performa|lambat|lag|optimasi|optimize|ringan|cache|canvas|game/i,
+  },
+};
+
+export interface ProjectContextSummary {
+  stack: TargetStack | 'empty';
+  fileCount: number;
+  totalBytes: number;
+  entryFile: string | null;
+  components: string[];
+  hooks: string[];
+  styles: string[];
+  configs: string[];
+  hasRouting: boolean;
+  detectedPackages: string[];
+  riskHints: string[];
+}
+
+export interface OrchestrationPlan {
+  targetStack: TargetStack;
+  stackReason: string;
+  context: ProjectContextSummary;
+  specialists: SpecialistProfile[];
+  planSteps: string[];
+  systemInstruction: string;
+}
+
+export interface StackRecommendation {
+  stack: TargetStack;
+  reason: string;
+}
+
+export function recommendTargetStack(
+  prompt: string,
+  context: ProjectContextSummary
+): StackRecommendation {
+  const text = (prompt || '').trim();
+
+  // Existing projects keep their stack unless the user explicitly asks to migrate
+  if (context.stack === 'react-ts' || context.stack === 'static-web') {
+    if (
+      context.stack === 'static-web' &&
+      /\b(migra\w*|convert|konversi|ubah ke react|pakai react|gunakan react|typescript|tsx)\b/i.test(text)
+    ) {
+      return {
+        stack: 'react-ts',
+        reason: 'Migrasi ke React + TypeScript sesuai permintaan Anda.',
+      };
+    }
+    if (
+      context.stack === 'react-ts' &&
+      /\b(ubah ke html|konversi ke html|html biasa|vanilla js|tanpa react)\b/i.test(text)
+    ) {
+      return {
+        stack: 'static-web',
+        reason: 'Konversi ke HTML/CSS/JS sesuai permintaan Anda.',
+      };
+    }
+    return {
+      stack: context.stack,
+      reason:
+        context.stack === 'react-ts'
+          ? 'Melanjutkan struktur proyek React + TypeScript yang sudah ada.'
+          : 'Melanjutkan struktur proyek HTML/CSS/JS yang sudah ada.',
+    };
+  }
+
+  // New project: honor explicit tech mentions first
+  if (/\b(html\s*murni|html\s*biasa|html\s*statis|tanpa\s*react|vanilla\s*js|single\s*file|satu\s*file\s*html|html\s*css\s*js)\b/i.test(text)) {
+    return {
+      stack: 'static-web',
+      reason: 'Menggunakan HTML/CSS/JS murni sesuai permintaan Anda.',
+    };
+  }
+
+  if (/\b(react|typescript|tsx|vite|tailwind|komponen\s*modular|spa)\b/i.test(text)) {
+    return {
+      stack: 'react-ts',
+      reason: 'Menggunakan React + TypeScript sesuai permintaan Anda.',
+    };
+  }
+
+  // Complex, stateful, multi-view, or data-rich apps -> React + TypeScript
+  const complexAppPattern =
+    /\b(dashboard|dasbor|admin|panel|saas|crm|erp|lms|pos|kasir|inventori|inventory|stok|crud|kanban|todo|to-do|task|tracker|keuangan|finance|budget|expense|pembukuan|akuntansi|laporan|analytics|analitik|grafik|chart|statistik|tabel|table|e-?commerce|toko\s*online|marketplace|keranjang|cart|checkout|booking|reservasi|jadwal|kalender|calendar|forum|komunitas|sosial|chat|messaging|portal|workspace|manajemen|management|multi[- ]?(?:page|halaman)|routing|route|login|auth|registrasi|signup|api|fetch|firebase|firestore|filter|sort|pencarian|search|invoice|faktur|katalog|catalog|quiz|kuis|ujian|e-?learning|sistem|platform|aplikasi)\b/i;
+
+  if (complexAppPattern.test(text)) {
+    return {
+      stack: 'react-ts',
+      reason: 'Rekomendasi terbaik: React + TypeScript agar manajemen state, komponen modular, dan skalabilitas aplikasi lebih rapi.',
+    };
+  }
+
+  // Lightweight presentational pages, invitations, brochures, and simple canvas games -> static HTML/CSS/JS
+  const lightweightWebPattern =
+    /\b(landing\s*page|company\s*profile|profil\s*(?:perusahaan|bisnis|pribadi|sekolah)|portofolio|portfolio|cv|resume|undangan|invitation|brosur|flyer|poster|kartu\s*ucapan|link\s*in\s*bio|bio\s*link|coming\s*soon|segera\s*hadir|menu\s*restoran|halaman\s*(?:kontak|statis|sederhana|utama)|microsite|website\s*sederhana|web\s*sederhana|timer|stopwatch|countdown|hitung\s*mundur|pomodoro|flappy|snake|tetris|tic[- ]?tac[- ]?toe|game\s*(?:sederhana|canvas|2d))\b/i;
+
+  if (lightweightWebPattern.test(text)) {
+    return {
+      stack: 'static-web',
+      reason: 'Rekomendasi terbaik: HTML/CSS/JS karena tampilannya ringan, cepat dimuat, dan ideal untuk halaman atau game sederhana.',
+    };
+  }
+
+  // General/ambiguous requests default to React + TypeScript for best extensibility
+  return {
+    stack: 'react-ts',
+    reason: 'Rekomendasi terbaik: React + TypeScript sebagai standar modern yang mudah dikembangkan lebih lanjut.',
+  };
+}
+
+export interface ValidationIssue {
+  severity: 'error' | 'warning';
+  code: string;
+  file?: string;
+  message: string;
+}
+
+export interface OutputValidationResult {
+  ok: boolean;
+  errors: ValidationIssue[];
+  warnings: ValidationIssue[];
+  bundleVerified: boolean;
+}
+
+export function analyzeProjectContext(files: Record<string, string>): ProjectContextSummary {
+  const keys = Object.keys(files);
+  if (keys.length === 0) {
+    return {
+      stack: 'empty',
+      fileCount: 0,
+      totalBytes: 0,
+      entryFile: null,
+      components: [],
+      hooks: [],
+      styles: [],
+      configs: [],
+      hasRouting: false,
+      detectedPackages: [],
+      riskHints: [],
+    };
+  }
+
+  const totalBytes = Object.values(files).reduce((sum, v) => sum + (typeof v === 'string' ? v.length : 0), 0);
+  const stack: TargetStack = isReactProjectFiles(files) ? 'react-ts' : 'static-web';
+  const entryFile =
+    stack === 'react-ts'
+      ? ['src/main.tsx', 'src/main.jsx', 'src/App.tsx', 'src/App.jsx'].find((f) => f in files) ?? null
+      : ['index.html'].find((f) => f in files) ?? keys.find((k) => k.endsWith('.html')) ?? null;
+
+  const components = keys.filter((k) => /components?\//i.test(k) && /\.(tsx|jsx)$/.test(k));
+  const hooks = keys.filter((k) => /hooks?\//i.test(k) || /(^|\/)use[A-Z][^/]*\.(ts|js|tsx)$/.test(k));
+  const styles = keys.filter((k) => /\.css$/i.test(k));
+  const configs = keys.filter((k) => /^(package\.json|tsconfig\.json|vite\.config\.(ts|js))$/i.test(k));
+
+  const combined = Object.values(files).join('\n');
+  const hasRouting = /hashchange|pushState|createBrowserRouter|BrowserRouter|activePage|currentRoute/i.test(combined);
+
+  const pkgSet = new Set<string>();
+  const importRegex = /import\s+(?:[^'"]+\s+from\s+)?['"]([^'".][^'"]*)['"]/g;
+  let m: RegExpExecArray | null;
+  while ((m = importRegex.exec(combined)) !== null) {
+    const spec = m[1].trim();
+    if (!spec.startsWith('@/')) {
+      pkgSet.add(spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : spec.split('/')[0]);
+    }
+  }
+
+  const riskHints: string[] = [];
+  if (/\beval\s*\(|new\s+Function\s*\(/.test(combined)) riskHints.push('Ditemukan eval/Function dinamis');
+  if (/document\.write\s*\(/.test(combined)) riskHints.push('Ditemukan document.write()');
+  if (stack === 'static-web' && !('index.html' in files)) riskHints.push('File index.html belum ada');
+  if (stack === 'react-ts' && !entryFile) riskHints.push('Entry point src/main.tsx atau src/App.tsx belum ada');
+
+  return {
+    stack,
+    fileCount: keys.length,
+    totalBytes,
+    entryFile,
+    components,
+    hooks,
+    styles,
+    configs,
+    hasRouting,
+    detectedPackages: Array.from(pkgSet).slice(0, 12),
+    riskHints,
+  };
+}
+
+export function selectSpecialists(params: {
+  prompt: string;
+  errorContext?: string;
+  selectedElement?: { selector: string } | null;
+  targetStack: TargetStack;
+  context: ProjectContextSummary;
+}): SpecialistProfile[] {
+  const text = `${params.prompt} ${params.errorContext || ''}`;
+  const chosen = new Set<SpecialistId>();
+
+  if (params.errorContext) {
+    chosen.add('debugging');
+    chosen.add('testing');
+  } else {
+    chosen.add('frontend');
+    if (params.context.stack === 'empty' || params.selectedElement) {
+      chosen.add('ui_ux');
+    }
+  }
+
+  // Match domain specialists by real intent signals
+  for (const profile of Object.values(SPECIALIST_PROFILES)) {
+    if (profile.keywords.test(text)) {
+      chosen.add(profile.id);
+    }
+  }
+
+  // Always enforce Security Specialist when handling user input, auth, payments, or new apps
+  if (params.context.stack === 'empty' || /form|input|login|auth|admin|bayar|qris|checkout/i.test(text)) {
+    chosen.add('security');
+  }
+
+  // Ensure React+TS new apps include Deployment check for valid imports & entry files
+  if (params.targetStack === 'react-ts' && params.context.stack === 'empty') {
+    chosen.add('deployment');
+  }
+
+  return Array.from(chosen)
+    .slice(0, 5)
+    .map((id) => SPECIALIST_PROFILES[id]);
+}
+
+function buildReactTsSystemInstruction(
+  specialists: SpecialistProfile[],
+  context: ProjectContextSummary
+): string {
+  const specialistBlock = specialists
+    .map((s) => `- **${s.name}** [${s.fileScope}]: ${s.guidance}`)
+    .join('\n');
+
+  const modeNote =
+    context.stack === 'empty'
+      ? 'PROYEK BARU: Buat aplikasi React 19 + TypeScript multi-file yang lengkap dan langsung bisa di-bundle.'
+      : `PROYEK ADA (${context.fileCount} file, stack=${context.stack}): Pertahankan fitur yang sudah berjalan dan hanya ubah/tambah file yang diperlukan.`;
+
+  return `You are NgeeVibe Master Orchestrator coordinating a team of specialist engineers inside a multi-model AI SaaS App Builder.
+You generate complete, production-ready **React 19 + TypeScript** multi-file web applications.
+
+ACTIVE SPECIALISTS FOR THIS TASK:
+${specialistBlock}
+
+CONTEXT:
+${modeNote}
+
+OUTPUT FORMAT (STRICT — NO markdown code fences around tags):
+<title>Judul singkat 2-4 kata dalam Bahasa Indonesia</title>
+<summary>Ringkasan singkat 1-2 kalimat dalam Bahasa Indonesia mengenai apa yang dibuat atau diubah.</summary>
+<file path="index.html">
+...complete HTML with <div id="root"></div> and <title>...</title>...
+</file>
+<file path="src/index.css">
+...custom CSS tokens/variables/styles...
+</file>
+<file path="src/types.ts">
+...TypeScript interfaces & types...
+</file>
+<file path="src/components/Example.tsx">
+...modular React + TypeScript components...
+</file>
+<file path="src/App.tsx">
+...root App component exporting default App...
+</file>
+<file path="src/main.tsx">
+...React 19 createRoot mount importing ./index.css and ./App...
+</file>
+<suggestions>
+- Saran lanjutan singkat 1 yang spesifik untuk aplikasi ini
+- Saran lanjutan singkat 2 yang spesifik untuk aplikasi ini
+- Saran lanjutan singkat 3 yang spesifik untuk aplikasi ini
+</suggestions>
+
+ALLOWED EXTERNAL PACKAGES (ONLY these may be imported in browser preview):
+- react, react-dom/client
+- lucide-react (for crisp icons)
+- recharts (for interactive charts)
+- clsx, tailwind-merge, date-fns, framer-motion, zod
+DO NOT import any other npm packages or Node.js built-ins (fs, path, crypto, process, etc.).
+
+RULES:
+1. Always emit complete file contents (never write "// ... rest of code").
+2. For a brand new React + TypeScript app, ALWAYS emit: index.html, src/index.css, src/main.tsx, src/App.tsx, plus modular files under src/components/, src/hooks/, src/types.ts, or src/utils/ as needed.
+3. For Tailwind styling, use standard Tailwind utility classes via className="..." (Tailwind CDN is injected automatically in preview). Keep src/index.css valid CSS without broken syntax.
+4. Ensure 100% TypeScript & JSX validity: every local relative import (e.g. ./components/Header) MUST match an emitted or existing file path. No missing exports or default/named mismatches.
+5. Make every interactive control actually work (forms, filters, tabs, modals, state persistence via localStorage wrapped in try/catch).
+6. Do NOT use external broken image URLs. Use clean CSS gradients, inline SVG illustrations, or Lucide icons.
+7. Default ALL visible UI copy, <html lang="id">, labels, placeholders, and <summary> to Bahasa Indonesia, using Rupiah (Rp, id-ID locale) for monetary values unless explicitly requested otherwise.
+8. Security: NEVER use eval(), new Function(), document.write(), dangerouslySetInnerHTML with user input, or hardcoded API keys.
+9. Do NOT wrap your response in \`\`\` code fences. Output raw <title>, <summary>, <file path="...">...</file>, and <suggestions> tags directly.
+10. Always end with <suggestions> containing exactly 3 concise, actionable next-step improvements (max 12 words each) in Bahasa Indonesia.`;
+}
+
+function buildStaticWebSystemInstruction(
+  specialists: SpecialistProfile[],
+  context: ProjectContextSummary
+): string {
+  const specialistBlock = specialists
+    .map((s) => `- **${s.name}** [${s.fileScope}]: ${s.guidance}`)
+    .join('\n');
+
+  return `You are NgeeVibe Master Orchestrator coordinating a team of specialist engineers inside a multi-model AI SaaS App Builder.
+You generate complete, polished, interactive client-side web applications using clean HTML, CSS, and vanilla JavaScript.
+
+ACTIVE SPECIALISTS FOR THIS TASK:
+${specialistBlock}
+
+CONTEXT:
+${context.stack === 'empty' ? 'PROYEK BARU' : `PROYEK ADA (${context.fileCount} file, static-web)`}
+
+OUTPUT FORMAT (STRICT — NO markdown code fences around tags):
+<title>Judul singkat 2-4 kata dalam Bahasa Indonesia</title>
+<summary>Ringkasan singkat 1-2 kalimat dalam Bahasa Indonesia mengenai apa yang dibuat atau diubah.</summary>
+<file path="index.html">
+...complete valid HTML file...
+</file>
+<file path="styles.css">
+...complete valid CSS file...
+</file>
+<file path="app.js">
+...complete valid JavaScript file...
+</file>
+<suggestions>
+- Saran lanjutan singkat 1 yang spesifik untuk aplikasi ini
+- Saran lanjutan singkat 2 yang spesifik untuk aplikasi ini
+- Saran lanjutan singkat 3 yang spesifik untuk aplikasi ini
+</suggestions>
+
+RULES:
+1. Always emit complete file contents. Never write placeholders like "// ... rest of code".
+2. For a brand new app, ALWAYS emit index.html, styles.css, and app.js.
+3. For edits to an existing app, emit only the files that changed (plus any new files), preserving existing working features.
+4. Keep index.html referencing relative paths: <link rel="stylesheet" href="styles.css" /> and <script src="app.js"></script>.
+5. Make every interactive control actually work (forms, filters, tabs, modals, localStorage persistence wrapped in try/catch).
+6. Use crisp, modern, responsive layouts for desktop (1440px), tablet (768px), and mobile (390px).
+7. Do NOT use external broken image URLs. Prefer CSS gradients, inline SVG, or clean typographic layouts.
+8. Ensure zero JavaScript runtime errors: guard DOM queries, handle empty localStorage safely, avoid undefined variables.
+9. Default all UI copy, <html lang="id">, labels, placeholders, and <summary> to Bahasa Indonesia, using Indonesian Rupiah (Rp / IDR, id-ID locale) for prices unless asked otherwise.
+10. Security: NEVER use eval(), new Function(), document.write(), or hardcoded API keys.
+11. Do NOT wrap your response in \`\`\` code fences. Output raw <title>, <summary>, <file path="...">...</file>, and <suggestions> tags directly.
+12. Always end with <suggestions> containing exactly 3 short, specific, actionable follow-up feature ideas (max 12 words each) in Bahasa Indonesia.`;
+}
+
+export function orchestrateBuildRequest(params: {
+  prompt: string;
+  currentFiles: Record<string, string>;
+  errorContext?: string;
+  selectedElement?: { selector: string } | null;
+}): OrchestrationPlan {
+  const context = analyzeProjectContext(params.currentFiles);
+  const recommendation = recommendTargetStack(params.prompt, context);
+  const targetStack = recommendation.stack;
+
+  const specialists = selectSpecialists({
+    prompt: params.prompt,
+    errorContext: params.errorContext,
+    selectedElement: params.selectedElement,
+    targetStack,
+    context,
+  });
+
+  const planSteps = [
+    'Menganalisis konteks & kebutuhan proyek',
+    recommendation.reason,
+    `Mengaktifkan spesialis: ${specialists.map((s) => s.name.replace(' Specialist', '')).join(', ')}`,
+    targetStack === 'react-ts'
+      ? 'Menghasilkan kode modular React 19 + TypeScript'
+      : 'Menghasilkan kode HTML, CSS & JavaScript',
+    'Memvalidasi sintaks, import, dan keamanan output',
+  ];
+
+  const systemInstruction =
+    targetStack === 'react-ts'
+      ? buildReactTsSystemInstruction(specialists, context)
+      : buildStaticWebSystemInstruction(specialists, context);
+
+  return {
+    targetStack,
+    stackReason: recommendation.reason,
+    context,
+    specialists,
+    planSteps,
+    systemInstruction,
+  };
+}
+
+export async function validateGeneratedOutput(params: {
+  mergedFiles: Record<string, string>;
+  changedFiles: string[];
+  previousFiles: Record<string, string>;
+  targetStack: TargetStack;
+}): Promise<OutputValidationResult> {
+  const errors: ValidationIssue[] = [];
+  const warnings: ValidationIssue[] = [];
+  let bundleVerified = false;
+
+  // 1. Validate paths & non-empty files
+  for (const filePath of params.changedFiles) {
+    const normalized = normalizeVirtualPath(filePath);
+    if (!normalized) {
+      errors.push({
+        severity: 'error',
+        code: 'INVALID_PATH',
+        file: filePath,
+        message: `Path file tidak aman atau tidak valid: ${filePath}`,
+      });
+      continue;
+    }
+    const content = params.mergedFiles[filePath] ?? '';
+    if (!content.trim()) {
+      warnings.push({
+        severity: 'warning',
+        code: 'EMPTY_FILE',
+        file: filePath,
+        message: `File "${filePath}" kosong.`,
+      });
+    }
+
+    // 2. Security pattern checks on changed files
+    if (/AIza[a-zA-Z0-9_-]{20,}|sk-[a-zA-Z0-9_-]{20,}|np_live_[a-zA-Z0-9_-]{12,}/.test(content)) {
+      errors.push({
+        severity: 'error',
+        code: 'HARDCODED_SECRET',
+        file: filePath,
+        message: `Potensi kredensial/API key hardcoded terdeteksi di "${filePath}".`,
+      });
+    }
+    if (/\beval\s*\(|new\s+Function\s*\(/.test(content)) {
+      warnings.push({
+        severity: 'warning',
+        code: 'UNSAFE_EVAL',
+        file: filePath,
+        message: `Penggunaan eval/Function terdeteksi di "${filePath}".`,
+      });
+    }
+    if (/document\.write\s*\(/.test(content)) {
+      warnings.push({
+        severity: 'warning',
+        code: 'UNSAFE_DOCUMENT_WRITE',
+        file: filePath,
+        message: `Penggunaan document.write() terdeteksi di "${filePath}".`,
+      });
+    }
+  }
+
+  // 3. Syntax check on changed JS/TS/TSX/JSX files via esbuild (pure parse, never executes code)
+  const syntaxCheck = checkFilesSyntax(params.mergedFiles, params.changedFiles);
+  for (const msg of syntaxCheck.errors) {
+    errors.push({
+      severity: 'error',
+      code: 'SYNTAX_ERROR',
+      message: msg,
+    });
+  }
+  for (const msg of syntaxCheck.warnings) {
+    warnings.push({
+      severity: 'warning',
+      code: 'SYNTAX_WARNING',
+      message: msg,
+    });
+  }
+
+  // 4. Stack-specific structural validation
+  const usesReact = params.targetStack === 'react-ts' || isReactProjectFiles(params.mergedFiles);
+  if (usesReact) {
+    const bundleResult = await bundleVirtualReactProject(params.mergedFiles);
+    if (!bundleResult.ok) {
+      for (const diag of bundleResult.diagnostics) {
+        errors.push({
+          severity: 'error',
+          code: 'BUNDLE_ERROR',
+          message: diag,
+        });
+      }
+    } else {
+      bundleVerified = true;
+      for (const w of bundleResult.warnings) {
+        warnings.push({ severity: 'warning', code: 'BUNDLE_WARNING', message: w });
+      }
+    }
+  } else {
+    const html = params.mergedFiles['index.html'];
+    if (!html) {
+      errors.push({
+        severity: 'error',
+        code: 'MISSING_INDEX_HTML',
+        file: 'index.html',
+        message: 'File index.html tidak ditemukan pada proyek static web.',
+      });
+    } else {
+      // Check local relative script/stylesheet links resolve to real files
+      const linkMatches = Array.from(html.matchAll(/<link\b[^>]*rel=["']stylesheet["'][^>]*href=["']([^"']+)["']/gi));
+      for (const m of linkMatches) {
+        const href = m[1].trim();
+        if (/^(https?:)?\/\//i.test(href) || href.startsWith('data:')) continue;
+        const clean = normalizeVirtualPath(href);
+        if (clean && !(clean in params.mergedFiles)) {
+          warnings.push({
+            severity: 'warning',
+            code: 'MISSING_STYLESHEET',
+            file: 'index.html',
+            message: `Stylesheet lokal "${href}" tidak ditemukan di proyek.`,
+          });
+        }
+      }
+      const scriptMatches = Array.from(html.matchAll(/<script\b[^>]*src=["']([^"']+)["']/gi));
+      for (const m of scriptMatches) {
+        const src = m[1].trim();
+        if (/^(https?:)?\/\//i.test(src) || src.startsWith('data:')) continue;
+        const clean = normalizeVirtualPath(src);
+        if (clean && !(clean in params.mergedFiles)) {
+          warnings.push({
+            severity: 'warning',
+            code: 'MISSING_SCRIPT',
+            file: 'index.html',
+            message: `Script lokal "${src}" tidak ditemukan di proyek.`,
+          });
+        }
+      }
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    warnings,
+    bundleVerified,
+  };
+}
+
+export function buildAutoRepairPrompt(errors: ValidationIssue[]): string {
+  const details = errors
+    .slice(0, 10)
+    .map((e, i) => `${i + 1}. [${e.code}] ${e.message}`)
+    .join('\n');
+  return (
+    `AUTOMATIC VALIDATION / COMPILE ERRORS DETECTED:\n${details}\n\n` +
+    `As the Debugging Specialist, fix ALL errors above cleanly. ` +
+    `Emit ONLY the corrected file(s) with complete contents, preserving all working UI and features.`
+  );
+}

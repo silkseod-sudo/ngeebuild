@@ -15,7 +15,11 @@ import type {
   SelectedElement,
   ViewportMode,
 } from '../types';
-import { buildPreviewSrcDoc } from '../utils/previewBundler';
+import {
+  buildPreviewSrcDoc,
+  injectBridgeIntoHtml,
+  isReactTsProject,
+} from '../utils/previewBundler';
 
 interface PreviewPaneProps {
   files: ProjectFileMap;
@@ -60,8 +64,68 @@ export function PreviewPane({
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const hasFiles = Object.keys(files).length > 0;
-  const srcDoc = useMemo(() => buildPreviewSrcDoc(files, true), [files, reloadNonce]);
-  const errorCount = logs.filter((l) => l.level === 'error').length;
+  const isReactTs = useMemo(() => isReactTsProject(files), [files]);
+  const [bundledReactHtml, setBundledReactHtml] = useState<string | null>(null);
+  const [bundleError, setBundleError] = useState<string | null>(null);
+  const [isBundling, setIsBundling] = useState(false);
+
+  // Compile multi-file React + TypeScript projects safely in-memory on the server (never executed server-side)
+  useEffect(() => {
+    if (!isReactTs || !hasFiles) {
+      setBundledReactHtml(null);
+      setBundleError(null);
+      setIsBundling(false);
+      return;
+    }
+    let cancelled = false;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setIsBundling(true);
+      setBundleError(null);
+      try {
+        const res = await fetch('/api/preview/bundle', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({ files }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          html?: string;
+          error?: string;
+          diagnostics?: string[];
+        };
+        if (cancelled) return;
+        if (!res.ok || !data.html) {
+          const msg = data.error || (data.diagnostics?.length ? data.diagnostics[0] : 'Gagal mem-bundle proyek React + TypeScript.');
+          setBundleError(msg);
+          setBundledReactHtml(null);
+        } else {
+          setBundledReactHtml(injectBridgeIntoHtml(data.html));
+          setBundleError(null);
+        }
+      } catch (err) {
+        if (cancelled || (err as Error).name === 'AbortError') return;
+        setBundleError(err instanceof Error ? err.message : 'Gagal menghubungi compiler pratinjau.');
+        setBundledReactHtml(null);
+      } finally {
+        if (!cancelled) setIsBundling(false);
+      }
+    }, 220);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [files, hasFiles, isReactTs, reloadNonce]);
+
+  const srcDoc = useMemo(() => {
+    if (isReactTs) return bundledReactHtml || '';
+    return buildPreviewSrcDoc(files, true);
+  }, [bundledReactHtml, files, isReactTs, reloadNonce]);
+
+  const errorCount = logs.filter((l) => l.level === 'error').length + (bundleError ? 1 : 0);
 
   // Send inspect mode changes into the iframe
   useEffect(() => {
@@ -71,9 +135,10 @@ export function PreviewPane({
     );
   }, [inspectEnabled, srcDoc]);
 
-  // Listen for bridge messages from preview iframe
+  // Listen for bridge messages strictly from this preview iframe instance
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
+      if (iframeRef.current && event.source !== iframeRef.current.contentWindow) return;
       if (!event.data || typeof event.data !== 'object') return;
       if (event.data.type === 'builder:console' && event.data.payload) {
         const p = event.data.payload;
@@ -179,16 +244,51 @@ export function PreviewPane({
                 : 'Jelaskan aplikasi Anda di panel perintah untuk membuat dan melihat hasilnya di sini.'}
             </p>
           </div>
+        ) : isReactTs && bundleError ? (
+          <div className="flex-1 flex flex-col items-center justify-center text-center px-6 bg-red-50/90 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 rounded-xl gap-3">
+            <p className="text-sm font-semibold text-red-900 dark:text-red-200">
+              Error kompilasi React + TypeScript
+            </p>
+            <pre className="max-w-xl w-full text-left font-mono text-[11px] bg-white/90 dark:bg-[#0d1117] border border-red-200/80 dark:border-red-900/50 rounded-lg p-3 overflow-auto max-h-48 text-red-700 dark:text-red-300 whitespace-pre-wrap">
+              {bundleError}
+            </pre>
+            <button
+              type="button"
+              onClick={() =>
+                onFixError({
+                  id: `compile_${Date.now()}`,
+                  level: 'error',
+                  message: bundleError,
+                  source: 'esbuild',
+                  timestamp: Date.now(),
+                })
+              }
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer"
+            >
+              <Wrench className="w-3.5 h-3.5" />
+              <span>Perbaiki otomatis dengan AI</span>
+            </button>
+          </div>
+        ) : isReactTs && isBundling && !srcDoc ? (
+          <div className="flex-1 flex flex-col items-center justify-center text-center px-6 bg-white/80 dark:bg-[#11141b]/80 border border-slate-200 dark:border-slate-800 rounded-xl">
+            <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+              Mengompilasi modul React + TypeScript...
+            </p>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              Menyusun komponen, style, dan pratinjau terisolasi.
+            </p>
+          </div>
         ) : (
           <div
             className={`${VIEWPORT_WIDTHS[viewport]} h-full min-h-[420px] bg-white rounded-xl overflow-hidden border border-slate-200/90 dark:border-slate-800 shadow-sm transition-all duration-200`}
           >
             <iframe
               ref={iframeRef}
-              key={reloadNonce}
+              key={`${reloadNonce}_${isReactTs ? 'ts' : 'html'}`}
               title="Live app preview"
               srcDoc={srcDoc}
-              sandbox="allow-scripts allow-forms allow-modals allow-same-origin allow-popups"
+              // Omit allow-same-origin intentionally so untrusted generated JS cannot access parent origin or auth tokens
+              sandbox="allow-scripts allow-forms allow-modals allow-popups"
               className="w-full h-full border-0 bg-white"
             />
           </div>

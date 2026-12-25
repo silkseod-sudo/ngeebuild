@@ -21,12 +21,20 @@ import {
   createNeetPayQrisTransaction,
   getAdminPaymentConfigStatus,
   getPublicPaymentStatus,
+  getTrackedOrderOwner,
   listVerifiedPaidOrders,
   recordWebhookPaidEvent,
   testNeetPayConnection,
   updateRuntimeNeetPayConfig,
   verifyNeetPayWebhookSignature,
 } from './server/neetpay.ts';
+import {
+  buildAutoRepairPrompt,
+  orchestrateBuildRequest,
+  SPECIALIST_PROFILES,
+  validateGeneratedOutput,
+} from './server/aiOrchestrator.ts';
+import { bundleVirtualReactProject } from './server/reactBundler.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -62,40 +70,6 @@ interface BuildRequestBody {
   attachment?: IncomingAttachment | null;
   history?: Array<{ role: 'user' | 'assistant'; content: string }>;
 }
-
-const SYSTEM_INSTRUCTION = `You are NgeeVibe, an expert frontend engineer and UI designer inside a multi-model AI SaaS Website & App Builder.
-You turn natural language descriptions, sketches/screenshots, targeted element edits, and runtime error reports into complete, polished, interactive client-side web applications using clean HTML, CSS, and vanilla JavaScript.
-
-OUTPUT FORMAT (STRICT — follow exactly, no markdown code fences around the tags):
-<title>Short 2-4 word project title in Indonesian</title>
-<summary>A concise 1-2 sentence plain-Indonesian summary of what you created or changed.</summary>
-<file path="index.html">
-...complete valid HTML file...
-</file>
-<file path="styles.css">
-...complete valid CSS file...
-</file>
-<file path="app.js">
-...complete valid JavaScript file...
-</file>
-<suggestions>
-- Saran lanjutan singkat 1 yang spesifik untuk aplikasi ini
-- Saran lanjutan singkat 2 yang spesifik untuk aplikasi ini
-- Saran lanjutan singkat 3 yang spesifik untuk aplikasi ini
-</suggestions>
-
-Rules:
-1. Always include complete file contents for any file you emit. Never write placeholders like "// ... rest of code".
-2. For a brand new app, ALWAYS emit index.html, styles.css, and app.js.
-3. For edits to an existing app, you may emit only the files that changed (plus any new files), preserving existing working features.
-4. Keep index.html referencing relative paths: <link rel="stylesheet" href="styles.css" /> and <script src="app.js"></script>.
-5. Make every interactive control actually work (forms, filters, tabs, modals, state changes, persistence via localStorage when appropriate).
-6. Use crisp, modern, intentional visual design: clean neutral canvas, strong typography hierarchy, generous spacing, subtle 1px borders, balanced contrast, and responsive layouts that look great on desktop (1440px), tablet (768px), and mobile (390px).
-7. Do NOT use external broken image URLs (like source.unsplash.com). Prefer clean CSS gradients, crisp inline SVG illustrations/charts, or typographic layouts.
-8. Ensure zero JavaScript runtime errors: guard DOM queries, handle empty localStorage safely with try/catch, and avoid undefined variables.
-9. Default all generated UI text, <html lang="id">, labels, placeholders, and <summary> responses to Bahasa Indonesia, and use Indonesian Rupiah (Rp / IDR, formatted with id-ID locale) for any prices or monetary values unless the user explicitly asks for another language or currency.
-10. Do NOT wrap your response in \`\`\` code fences. Output the raw <title>, <summary>, <file path="...">...</file>, and <suggestions> blocks directly.
-11. Always end your response with <suggestions> containing exactly 3 short, specific, actionable follow-up feature or improvement ideas (max 12 words each) tailored to the app you just built or updated, written in Bahasa Indonesia, one per line starting with "- ".`;
 
 function extractTag(raw: string, tag: string): string {
   const regex = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'i');
@@ -229,11 +203,22 @@ function buildTextPrompt(body: BuildRequestBody): string {
   const sections: string[] = [];
 
   if (hasExistingFiles) {
-    const serializedFiles = Object.entries(currentFiles)
-      .slice(0, 12)
-      .map(([filePath, content]) => `<file path="${filePath}">\n${content}\n</file>`)
-      .join('\n\n');
-    sections.push(`CURRENT PROJECT FILES:\n${serializedFiles}`);
+    const entries = Object.entries(currentFiles).slice(0, 20);
+    const MAX_CONTEXT_CHARS = 48_000;
+    let usedChars = 0;
+    const chunks: string[] = [];
+    for (const [filePath, content] of entries) {
+      const remaining = MAX_CONTEXT_CHARS - usedChars;
+      if (remaining <= 200) {
+        chunks.push(`<!-- truncated: ${filePath} omitted due to context budget -->`);
+        continue;
+      }
+      const text = typeof content === 'string' ? content : '';
+      const slice = text.length > remaining ? `${text.slice(0, remaining)}\n/* ...truncated... */` : text;
+      usedChars += slice.length;
+      chunks.push(`<file path="${filePath}">\n${slice}\n</file>`);
+    }
+    sections.push(`CURRENT PROJECT FILES:\n${chunks.join('\n\n')}`);
   }
 
   if (Array.isArray(body.history) && body.history.length > 0) {
@@ -272,6 +257,49 @@ function buildTextPrompt(body: BuildRequestBody): string {
 
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  // Security headers (intentionally omit X-Frame-Options because AI Studio embeds in an iframe)
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    next();
+  });
+
+  // Safe same-origin / configured APP_URL CORS check for /api/* (no wildcard on authenticated routes)
+  app.use('/api', (req, res, next) => {
+    const originHeader = req.headers.origin;
+    if (originHeader) {
+      const configuredAppUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+      const requestHost = String(req.get('host') || '').toLowerCase();
+      let allowed = false;
+      try {
+        const originUrl = new URL(originHeader);
+        if (originUrl.host.toLowerCase() === requestHost) {
+          allowed = true;
+        } else if (configuredAppUrl) {
+          const appUrl = new URL(configuredAppUrl);
+          if (originUrl.origin === appUrl.origin) allowed = true;
+        }
+      } catch {
+        allowed = false;
+      }
+      if (allowed) {
+        res.setHeader('Access-Control-Allow-Origin', originHeader);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      }
+      if (req.method === 'OPTIONS') {
+        res.status(allowed ? 204 : 403).end();
+        return;
+      }
+    }
+    next();
+  });
+
   app.use(
     express.json({
       limit: '12mb',
@@ -285,7 +313,65 @@ async function startServer() {
     decoded.email_verified === true && decoded.email === 'ezzaheni@gmail.com';
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true });
+    res.json({
+      ok: true,
+      uptimeSec: Math.round(process.uptime()),
+      env: isProduction ? 'production' : 'development',
+    });
+  });
+
+  // Expose AI specialist metadata (read-only, no secrets)
+  app.get('/api/orchestrator/specialists', (_req, res) => {
+    const specialists = Object.values(SPECIALIST_PROFILES).map((s) => ({
+      id: s.id,
+      name: s.name,
+      responsibility: s.responsibility,
+      fileScope: s.fileScope,
+    }));
+    res.json({ specialists, total: specialists.length });
+  });
+
+  // In-memory virtual React + TypeScript bundler for sandboxed live preview & publishing (never executes user code)
+  app.post('/api/preview/bundle', async (req, res) => {
+    const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
+    const rl = checkRateLimit(`bundle:${clientIp}`, 60);
+    if (!rl.allowed) {
+      res.status(429).json({
+        ok: false,
+        error: `Terlalu banyak kompilasi pratinjau. Tunggu ${rl.retryAfterSec} detik.`,
+        diagnostics: [],
+        warnings: [],
+      });
+      return;
+    }
+    const files = req.body?.files;
+    if (!files || typeof files !== 'object' || Array.isArray(files)) {
+      res.status(400).json({
+        ok: false,
+        error: 'Daftar file proyek tidak valid.',
+        diagnostics: ['Payload "files" harus berupa objek path -> konten.'],
+        warnings: [],
+      });
+      return;
+    }
+    const result = await bundleVirtualReactProject(files as Record<string, string>);
+    if (!result.ok) {
+      res.status(422).json({
+        ok: false,
+        error: result.diagnostics[0] || 'Kompilasi proyek gagal.',
+        diagnostics: result.diagnostics,
+        warnings: result.warnings,
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      html: result.html,
+      entryFile: result.entryFile,
+      externals: result.externals,
+      diagnostics: [],
+      warnings: result.warnings,
+    });
   });
 
   // --- NeetPay QRIS Payment Routes ---
@@ -393,6 +479,11 @@ async function startServer() {
       res.status(400).json({ error: 'Order ID tidak valid.' });
       return;
     }
+    const existingOwner = getTrackedOrderOwner(orderId);
+    if (existingOwner && existingOwner !== decoded.uid) {
+      res.status(403).json({ error: 'Order ID ini dimiliki oleh akun lain.' });
+      return;
+    }
     if (!Number.isFinite(amountIdr) || amountIdr < 1000 || amountIdr > 50_000_000) {
       res.status(400).json({ error: 'Nominal pembayaran harus antara Rp 1.000 dan Rp 50.000.000.' });
       return;
@@ -429,6 +520,11 @@ async function startServer() {
     const orderId = String(req.params.orderId || '').trim();
     if (!/^[a-zA-Z0-9_-]{3,128}$/.test(orderId)) {
       res.status(400).json({ error: 'Order ID tidak valid.' });
+      return;
+    }
+    const ownerId = getTrackedOrderOwner(orderId);
+    if (ownerId && ownerId !== decoded.uid && !isBootstrapAdmin(decoded)) {
+      res.status(403).json({ error: 'Tidak memiliki akses ke transaksi ini.' });
       return;
     }
     const providerTxId =
@@ -641,66 +737,88 @@ async function startServer() {
 
     const startedAt = Date.now();
     try {
+      const plan = orchestrateBuildRequest({
+        prompt,
+        currentFiles,
+        errorContext: errorContext || undefined,
+        selectedElement: body.selectedElement ?? null,
+      });
+
+      const specialistBadges = plan.specialists.map((s) => ({
+        id: s.id,
+        name: s.name,
+      }));
+
+      writeSse(res, {
+        type: 'orchestration',
+        targetStack: plan.targetStack,
+        stackReason: plan.stackReason,
+        specialists: specialistBadges,
+        planSteps: plan.planSteps,
+        context: {
+          stack: plan.context.stack,
+          fileCount: plan.context.fileCount,
+          entryFile: plan.context.entryFile,
+        },
+      });
+
       writeSse(res, {
         type: 'status',
         message: errorContext
-          ? `Diagnosing error via ${providerId === 'bankai' ? 'BankAI' : 'Gemini'} (${modelId})...`
+          ? `Debugging Specialist mendiagnosis error via ${providerId === 'bankai' ? 'BankAI' : 'Gemini'} (${modelId})...`
           : hasExistingFiles
-            ? `Planning updates via ${providerId === 'bankai' ? 'BankAI' : 'Gemini'} (${modelId})...`
-            : `Designing app via ${providerId === 'bankai' ? 'BankAI' : 'Gemini'} (${modelId})...`,
+            ? `Merencanakan pembaruan ${plan.targetStack === 'react-ts' ? 'React + TS' : 'HTML/JS'} (${specialistBadges.length} spesialis)...`
+            : `AI memilih ${plan.targetStack === 'react-ts' ? 'React + TS' : 'HTML/JS'} · Merancang aplikasi...`,
       });
 
-      const textPrompt = buildTextPrompt(body);
-      let lastOpenCount = 0;
-      let lastCloseCount = 0;
-      let currentFilePath = '';
+      const runModelGeneration = async (
+        userPromptText: string,
+        systemInstruction: string,
+        includeAttachment: boolean,
+        streamDeltas: boolean
+      ) => {
+        let localLastOpen = 0;
+        let localLastClose = 0;
+        let localCurrentPath = '';
 
-      const handleFileProgress = (accumulated: string) => {
-        const openMatches = Array.from(accumulated.matchAll(/<file\s+path=["']([^"']+)["']\s*>/gi));
-        if (openMatches.length > lastOpenCount) {
-          lastOpenCount = openMatches.length;
-          currentFilePath = openMatches[openMatches.length - 1][1].trim();
-          writeSse(res, {
-            type: 'file_start',
-            path: currentFilePath,
-            message: `Writing ${currentFilePath}...`,
+        const trackFiles = (accumulated: string) => {
+          const openMatches = Array.from(accumulated.matchAll(/<file\s+path=["']([^"']+)["']\s*>/gi));
+          if (openMatches.length > localLastOpen) {
+            localLastOpen = openMatches.length;
+            localCurrentPath = openMatches[openMatches.length - 1][1].trim();
+            writeSse(res, {
+              type: 'file_start',
+              path: localCurrentPath,
+              message: `Menulis ${localCurrentPath}...`,
+            });
+          }
+          const closeMatches = accumulated.match(/<\/file>/gi) ?? [];
+          if (closeMatches.length > localLastClose) {
+            localLastClose = closeMatches.length;
+            writeSse(res, { type: 'file_end', path: localCurrentPath });
+          }
+        };
+
+        if (providerId === 'bankai') {
+          return streamBankAiChat({
+            baseUrl: body.baseUrl,
+            modelId,
+            systemInstruction,
+            userText: userPromptText,
+            attachmentDataUrl: includeAttachment ? (body.attachment?.dataUrl ?? null) : null,
+            retryAttempts: body.retryAttempts,
+            timeoutMs: body.timeoutMs,
+            signal: upstreamAbort.signal,
+            onDelta: (chunk, accumulated) => {
+              if (clientClosed) return;
+              trackFiles(accumulated);
+              if (streamDeltas) {
+                writeSse(res, { type: 'delta', text: chunk });
+              }
+            },
           });
         }
-        const closeMatches = accumulated.match(/<\/file>/gi) ?? [];
-        if (closeMatches.length > lastCloseCount) {
-          lastCloseCount = closeMatches.length;
-          writeSse(res, { type: 'file_end', path: currentFilePath });
-        }
-      };
 
-      let fullText = '';
-      let promptTokens = 0;
-      let completionTokens = 0;
-      let totalTokens = 0;
-      let estimatedUsage = true;
-
-      if (providerId === 'bankai') {
-        const usageResult = await streamBankAiChat({
-          baseUrl: body.baseUrl,
-          modelId,
-          systemInstruction: SYSTEM_INSTRUCTION,
-          userText: textPrompt,
-          attachmentDataUrl: body.attachment?.dataUrl ?? null,
-          retryAttempts: body.retryAttempts,
-          timeoutMs: body.timeoutMs,
-          signal: upstreamAbort.signal,
-          onDelta: (chunk, accumulated) => {
-            if (clientClosed) return;
-            handleFileProgress(accumulated);
-            writeSse(res, { type: 'delta', text: chunk });
-          },
-        });
-        fullText = usageResult.fullText;
-        promptTokens = usageResult.promptTokens;
-        completionTokens = usageResult.completionTokens;
-        totalTokens = usageResult.totalTokens;
-        estimatedUsage = usageResult.estimatedUsage;
-      } else {
         if (!isGeminiConfigured()) {
           throw new Error('GEMINI_API_KEY is not configured in Settings > Secrets.');
         }
@@ -710,7 +828,11 @@ async function startServer() {
           | { type: 'image'; mime_type: string; data: string }
         > = [];
 
-        if (body.attachment?.dataUrl && body.attachment.dataUrl.startsWith('data:image/')) {
+        if (
+          includeAttachment &&
+          body.attachment?.dataUrl &&
+          body.attachment.dataUrl.startsWith('data:image/')
+        ) {
           const commaIdx = body.attachment.dataUrl.indexOf(',');
           if (commaIdx > -1) {
             inputContent.push({
@@ -720,31 +842,47 @@ async function startServer() {
             });
           }
         }
-        inputContent.push({ type: 'text', text: textPrompt });
+        inputContent.push({ type: 'text', text: userPromptText });
 
         const stream = await geminiClient.interactions.create({
           model: modelId || 'gemini-helium',
-          system_instruction: SYSTEM_INSTRUCTION,
-          input: inputContent.length === 1 ? textPrompt : inputContent,
+          system_instruction: systemInstruction,
+          input: inputContent.length === 1 ? userPromptText : inputContent,
           stream: true,
           store: false,
         });
 
+        let accumulatedText = '';
         for await (const event of stream) {
           if (clientClosed) break;
           if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
             const chunk = event.delta.text;
-            fullText += chunk;
-            handleFileProgress(fullText);
-            writeSse(res, { type: 'delta', text: chunk });
+            accumulatedText += chunk;
+            trackFiles(accumulatedText);
+            if (streamDeltas) {
+              writeSse(res, { type: 'delta', text: chunk });
+            }
           }
         }
 
-        promptTokens = estimateTokens(SYSTEM_INSTRUCTION + textPrompt);
-        completionTokens = estimateTokens(fullText);
-        totalTokens = promptTokens + completionTokens;
-        estimatedUsage = true;
-      }
+        const pTok = estimateTokens(systemInstruction + userPromptText);
+        const cTok = estimateTokens(accumulatedText);
+        return {
+          fullText: accumulatedText,
+          promptTokens: pTok,
+          completionTokens: cTok,
+          totalTokens: pTok + cTok,
+          estimatedUsage: true,
+        };
+      };
+
+      const textPrompt = buildTextPrompt(body);
+      const initialResult = await runModelGeneration(textPrompt, plan.systemInstruction, true, true);
+      let fullText = initialResult.fullText;
+      let promptTokens = initialResult.promptTokens;
+      let completionTokens = initialResult.completionTokens;
+      let totalTokens = initialResult.totalTokens;
+      let estimatedUsage = initialResult.estimatedUsage;
 
       if (clientClosed) {
         res.end();
@@ -752,13 +890,13 @@ async function startServer() {
       }
 
       const generatedFiles = parseGeneratedFiles(fullText);
-      const changedFiles = Object.keys(generatedFiles);
+      let changedFiles = Object.keys(generatedFiles);
 
       if (changedFiles.length === 0) {
         const htmlMatch = fullText.match(/<!doctype html>[\s\S]*<\/html>/i);
         if (htmlMatch) {
           generatedFiles['index.html'] = htmlMatch[0].trim();
-          changedFiles.push('index.html');
+          changedFiles = ['index.html'];
         } else {
           writeSse(res, {
             type: 'error',
@@ -769,14 +907,82 @@ async function startServer() {
         }
       }
 
+      let mergedFiles = { ...currentFiles, ...generatedFiles };
+
+      writeSse(res, {
+        type: 'status',
+        message:
+          plan.targetStack === 'react-ts'
+            ? 'Memvalidasi sintaks, import, dan bundle React + TS...'
+            : 'Memvalidasi struktur dan keamanan file...',
+      });
+
+      let validation = await validateGeneratedOutput({
+        mergedFiles,
+        changedFiles,
+        previousFiles: currentFiles,
+        targetStack: plan.targetStack,
+      });
+
+      // Automatic single self-repair pass with Debugging Specialist if compile/syntax/secret errors occur
+      let autoRepaired = false;
+      if (!validation.ok && !clientClosed) {
+        writeSse(res, {
+          type: 'status',
+          message: `Debugging Specialist memperbaiki ${validation.errors.length} error secara otomatis...`,
+        });
+
+        try {
+          const repairPrompt = buildTextPrompt({
+            ...body,
+            currentFiles: mergedFiles,
+            errorContext: buildAutoRepairPrompt(validation.errors),
+            prompt: 'Fix every validation and compile error reported above completely.',
+          });
+          const repairResult = await runModelGeneration(
+            repairPrompt,
+            plan.systemInstruction,
+            false,
+            false
+          );
+          promptTokens += repairResult.promptTokens;
+          completionTokens += repairResult.completionTokens;
+          totalTokens += repairResult.totalTokens;
+          estimatedUsage = estimatedUsage || repairResult.estimatedUsage;
+
+          const repairedFiles = parseGeneratedFiles(repairResult.fullText);
+          const repairedKeys = Object.keys(repairedFiles);
+          if (repairedKeys.length > 0) {
+            mergedFiles = { ...mergedFiles, ...repairedFiles };
+            changedFiles = Array.from(new Set([...changedFiles, ...repairedKeys]));
+            validation = await validateGeneratedOutput({
+              mergedFiles,
+              changedFiles,
+              previousFiles: currentFiles,
+              targetStack: plan.targetStack,
+            });
+            autoRepaired = true;
+          }
+        } catch (repairErr) {
+          console.warn('Auto-repair pass failed:', sanitizeErrorMessage(repairErr));
+        }
+      }
+
+      if (clientClosed) {
+        res.end();
+        return;
+      }
+
       const title = extractTag(fullText, 'title') || undefined;
-      const summary =
+      const summaryBase =
         extractTag(fullText, 'summary') ||
         (errorContext
-          ? `Fixed the runtime error across ${changedFiles.join(', ')}.`
-          : `Updated ${changedFiles.join(', ')}.`);
+          ? `Error diperbaiki pada ${changedFiles.join(', ')}.`
+          : `Memperbarui ${changedFiles.join(', ')}.`);
+      const summary = autoRepaired && validation.ok
+        ? `${summaryBase} (Perbaikan otomatis sintaks/bundle berhasil.)`
+        : summaryBase;
 
-      const mergedFiles = { ...currentFiles, ...generatedFiles };
       const suggestions = parseSuggestions(fullText, {
         errorContext,
         files: mergedFiles,
@@ -789,6 +995,17 @@ async function startServer() {
         files: mergedFiles,
         changedFiles,
         suggestions,
+        targetStack: plan.targetStack,
+        stackReason: plan.stackReason,
+        specialists: specialistBadges,
+        validation: {
+          ok: validation.ok,
+          errorCount: validation.errors.length,
+          warningCount: validation.warnings.length,
+          bundleVerified: validation.bundleVerified,
+          autoRepaired,
+          warnings: validation.warnings.slice(0, 5).map((w) => w.message),
+        },
         providerId,
         modelId,
         latencyMs: Date.now() - startedAt,
@@ -1093,9 +1310,19 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`NgeeVibe SaaS server listening on http://localhost:${PORT}`);
   });
+
+  const shutdown = (signal: string) => {
+    console.log(`Received ${signal}, shutting down server gracefully...`);
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(1), 5000).unref();
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 startServer();

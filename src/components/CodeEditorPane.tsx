@@ -16,7 +16,15 @@ export function CodeEditorPane({
   onDeleteFile,
 }: CodeEditorPaneProps) {
   const filePaths = useMemo(() => {
-    const order = ['index.html', 'styles.css', 'app.js'];
+    const order = [
+      'index.html',
+      'package.json',
+      'src/main.tsx',
+      'src/App.tsx',
+      'src/index.css',
+      'styles.css',
+      'app.js',
+    ];
     return Object.keys(files).sort((a, b) => {
       const ia = order.indexOf(a);
       const ib = order.indexOf(b);
@@ -142,7 +150,7 @@ export function CodeEditorPane({
                     <FileCode className="w-3.5 h-3.5 shrink-0 opacity-70" />
                     <span className="truncate">{filePath}</span>
                   </span>
-                  {filePath !== 'index.html' && (
+                  {!['index.html', 'src/main.tsx', 'src/App.tsx', 'package.json'].includes(filePath) && (
                     <button
                       type="button"
                       onClick={(e) => {

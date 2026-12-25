@@ -26,7 +26,7 @@ import {
   unpublishProjectSite,
   verifyCustomDomainDns,
 } from '../services/saasStore';
-import { buildPreviewSrcDoc } from '../utils/previewBundler';
+import { buildPreviewSrcDoc, isReactTsProject } from '../utils/previewBundler';
 import type {
   BuilderProject,
   CustomDomainRecord,
@@ -78,10 +78,64 @@ export function PublishModal({
   const [domainError, setDomainError] = useState<string | null>(null);
   const [verifyResult, setVerifyResult] = useState<DomainVerifyResponse | null>(null);
 
+  const isReactTs = useMemo(() => isReactTsProject(project.files), [project.files]);
+  const [compiledReactHtml, setCompiledReactHtml] = useState<string>('');
+  const [compilingBundle, setCompilingBundle] = useState(false);
+  const [bundleError, setBundleError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open || !isReactTs || Object.keys(project.files).length === 0) {
+      setCompiledReactHtml('');
+      setCompilingBundle(false);
+      setBundleError(null);
+      return;
+    }
+    let active = true;
+    setCompilingBundle(true);
+    setBundleError(null);
+    fetch('/api/preview/bundle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ files: project.files }),
+    })
+      .then(async (res) => {
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          html?: string;
+          error?: string;
+          diagnostics?: string[];
+        };
+        if (!active) return;
+        if (!res.ok || !data.html) {
+          setCompiledReactHtml('');
+          setBundleError(
+            data.error ||
+              data.diagnostics?.[0] ||
+              'Gagal mengompilasi proyek React + TypeScript sebelum publikasi.'
+          );
+        } else {
+          setCompiledReactHtml(data.html);
+          setBundleError(null);
+        }
+      })
+      .catch((err) => {
+        if (!active) return;
+        setCompiledReactHtml('');
+        setBundleError(err instanceof Error ? err.message : 'Gagal menghubungi server bundler.');
+      })
+      .finally(() => {
+        if (active) setCompilingBundle(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [open, isReactTs, project.files]);
+
   const bundledHtml = useMemo(() => {
     if (!open || Object.keys(project.files).length === 0) return '';
+    if (isReactTs) return compiledReactHtml;
     return buildPreviewSrcDoc(project.files, false);
-  }, [open, project.files]);
+  }, [open, isReactTs, compiledReactHtml, project.files]);
 
   const sizeKb = useMemo(() => (bundledHtml.length / 1024).toFixed(1), [bundledHtml]);
   const exceedsLimit = bundledHtml.length > MAX_PUBLISH_BYTES;
@@ -364,6 +418,17 @@ export function PublishModal({
                 Slug minimal 3 karakter dan tidak boleh diawali/diakhiri tanda hubung.
               </p>
             )}
+            {isReactTs && compilingBundle && (
+              <p className="mt-2 inline-flex items-center gap-1.5 text-[11px] text-blue-600 dark:text-cyan-400">
+                <Loader2 className="w-3 h-3 animate-spin" />
+                <span>Mengompilasi bundle React + TypeScript siap tayang...</span>
+              </p>
+            )}
+            {isReactTs && bundleError && (
+              <p className="mt-2 text-[11px] text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 rounded-lg px-2.5 py-2 break-words">
+                {bundleError}
+              </p>
+            )}
           </div>
 
           {liveUrl && (
@@ -614,7 +679,14 @@ export function PublishModal({
               </button>
               <button
                 type="submit"
-                disabled={publishing || exceedsLimit || !bundledHtml || (Boolean(ownerId) && !slugValid)}
+                disabled={
+                  publishing ||
+                  compilingBundle ||
+                  Boolean(bundleError) ||
+                  exceedsLimit ||
+                  !bundledHtml ||
+                  (Boolean(ownerId) && !slugValid)
+                }
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {publishing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Globe className="w-3.5 h-3.5" />}

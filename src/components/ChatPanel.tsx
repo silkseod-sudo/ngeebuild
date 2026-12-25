@@ -26,6 +26,8 @@ import type {
   ChatMessage,
   RuntimeLogEntry,
   SelectedElement,
+  SpecialistBadge,
+  TargetStack,
   UserRole,
 } from '../types';
 import { canUserAccessModel } from '../types';
@@ -62,6 +64,9 @@ interface ChatPanelProps {
   suggestions: string[];
   isRefreshingSuggestions: boolean;
   onRefreshSuggestions: () => void;
+  activeSpecialists: SpecialistBadge[];
+  activeStack: TargetStack | null;
+  activeStackReason: string;
 }
 
 function renderInlineMarkdown(text: string): React.ReactNode[] {
@@ -158,6 +163,9 @@ export function ChatPanel({
   suggestions,
   isRefreshingSuggestions,
   onRefreshSuggestions,
+  activeSpecialists,
+  activeStack,
+  activeStackReason,
 }: ChatPanelProps) {
   const [input, setInput] = useState('');
   const [attachment, setAttachment] = useState<ChatAttachment | null>(null);
@@ -464,6 +472,47 @@ export function ChatPanel({
                 {msg.content}
               </div>
 
+              {(msg.specialists?.length || msg.validation || msg.targetStack) && msg.status !== 'error' && (
+                <div className="space-y-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    {msg.targetStack && (
+                      <span
+                        title={msg.stackReason || undefined}
+                        className="font-mono font-semibold text-blue-700 dark:text-cyan-300"
+                      >
+                        Otomatis: {msg.targetStack === 'react-ts' ? 'React + TS' : 'HTML/JS'}
+                      </span>
+                    )}
+                    {msg.validation && (
+                      <span
+                        className={`font-mono ${
+                          msg.validation.ok
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-amber-600 dark:text-amber-400'
+                        }`}
+                      >
+                        {msg.validation.bundleVerified
+                          ? 'Bundle terverifikasi'
+                          : msg.validation.ok
+                            ? 'Validasi OK'
+                            : `${msg.validation.errorCount} peringatan kompilasi`}
+                        {msg.validation.autoRepaired ? ' · Auto-fix' : ''}
+                      </span>
+                    )}
+                    {msg.specialists && msg.specialists.length > 0 && (
+                      <span className="truncate max-w-full">
+                        Tim: {msg.specialists.map((s) => s.name.replace(' Specialist', '')).join(', ')}
+                      </span>
+                    )}
+                  </div>
+                  {msg.stackReason && (
+                    <p className="text-[10px] leading-snug text-slate-500 dark:text-slate-400">
+                      {msg.stackReason}
+                    </p>
+                  )}
+                </div>
+              )}
+
               {msg.changedFiles && msg.changedFiles.length > 0 && (
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 pt-0.5 text-xs text-slate-500 dark:text-slate-400 font-mono">
                   <span>{msg.changedFiles.join(' · ')}</span>
@@ -513,6 +562,21 @@ export function ChatPanel({
                 <span className="tabular-nums shrink-0">
                   {(streamCharCount / 1024).toFixed(1)} KB terkirim
                 </span>
+              </div>
+            )}
+            {(activeStack || activeSpecialists.length > 0) && (
+              <div className="space-y-0.5 text-[10px] text-slate-500 dark:text-slate-400 pt-1 border-t border-slate-200/70 dark:border-slate-800">
+                {activeStack && (
+                  <p className="text-blue-700 dark:text-cyan-300 font-medium">
+                    Stack otomatis: {activeStack === 'react-ts' ? 'React + TypeScript' : 'HTML/CSS/JS'}
+                    {activeStackReason ? ` — ${activeStackReason}` : ''}
+                  </p>
+                )}
+                {activeSpecialists.length > 0 && (
+                  <div className="truncate">
+                    Spesialis aktif: {activeSpecialists.map((s) => s.name.replace(' Specialist', '')).join(', ')}
+                  </div>
+                )}
               </div>
             )}
           </div>

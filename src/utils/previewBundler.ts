@@ -191,6 +191,30 @@ function buildBridgeScript(): string {
 </script>`;
 }
 
+function escapeInlineStyle(css: string): string {
+  return css.replace(/<\/style/gi, '<\\/style');
+}
+
+function escapeInlineScript(js: string): string {
+  return js.replace(/<\/script/gi, '<\\/script');
+}
+
+export function isReactTsProject(files: ProjectFileMap): boolean {
+  const keys = Object.keys(files).map(normalizePath);
+  return keys.some(
+    (k) =>
+      k === 'src/App.tsx' ||
+      k === 'src/App.jsx' ||
+      k === 'src/main.tsx' ||
+      k === 'src/main.jsx' ||
+      (k.startsWith('src/') && (k.endsWith('.tsx') || k.endsWith('.ts') || k.endsWith('.jsx')))
+  );
+}
+
+export function buildPreviewBridgeScript(): string {
+  return buildBridgeScript();
+}
+
 export function buildPreviewSrcDoc(files: ProjectFileMap, injectBridge = true): string {
   const htmlKey =
     Object.keys(files).find((k) => normalizePath(k) === 'index.html') ||
@@ -198,14 +222,14 @@ export function buildPreviewSrcDoc(files: ProjectFileMap, injectBridge = true): 
 
   let html =
     (htmlKey ? files[htmlKey] : '') ||
-    `<!doctype html><html lang="en"><head><meta charset="UTF-8"><title>Preview</title></head><body style="font-family:sans-serif;padding:2rem;color:#334155;">No index.html file found.</body></html>`;
+    `<!doctype html><html lang="id"><head><meta charset="UTF-8"><title>Pratinjau</title></head><body style="font-family:sans-serif;padding:2rem;color:#334155;">File index.html tidak ditemukan.</body></html>`;
 
   const fileLookup = new Map<string, string>();
   for (const [k, v] of Object.entries(files)) {
     fileLookup.set(normalizePath(k), v);
   }
 
-  // Inline local stylesheet links
+  // Inline local stylesheet links (escaping </style> to prevent tag breakout)
   html = html.replace(
     /<link\b[^>]*href=["']([^"']+)["'][^>]*>/gi,
     (match, href: string) => {
@@ -213,13 +237,13 @@ export function buildPreviewSrcDoc(files: ProjectFileMap, injectBridge = true): 
       if (/^(https?:)?\/\//i.test(href) || href.startsWith('data:')) return match;
       const css = fileLookup.get(normalizePath(href));
       if (css !== undefined) {
-        return `<style data-source="${normalizePath(href)}">\n${css}\n</style>`;
+        return `<style data-source="${normalizePath(href)}">\n${escapeInlineStyle(css)}\n</style>`;
       }
       return match;
     }
   );
 
-  // Inline local script tags
+  // Inline local script tags (escaping </script> to prevent tag breakout)
   html = html.replace(
     /<script\b([^>]*)src=["']([^"']+)["']([^>]*)><\/script>/gi,
     (match, before: string, src: string, after: string) => {
@@ -228,22 +252,26 @@ export function buildPreviewSrcDoc(files: ProjectFileMap, injectBridge = true): 
       if (js !== undefined) {
         const isModule = /type=["']module["']/i.test(before + after);
         const typeAttr = isModule ? ' type="module"' : '';
-        return `<script${typeAttr} data-source="${normalizePath(src)}">\n${js}\n</script>`;
+        return `<script${typeAttr} data-source="${normalizePath(src)}">\n${escapeInlineScript(js)}\n</script>`;
       }
       return match;
     }
   );
 
   if (injectBridge) {
-    const bridge = buildBridgeScript();
-    if (/<\/head>/i.test(html)) {
-      html = html.replace(/<\/head>/i, `${bridge}\n</head>`);
-    } else if (/<\/body>/i.test(html)) {
-      html = html.replace(/<\/body>/i, `${bridge}\n</body>`);
-    } else {
-      html += bridge;
-    }
+    html = injectBridgeIntoHtml(html);
   }
 
   return html;
+}
+
+export function injectBridgeIntoHtml(html: string): string {
+  const bridge = buildBridgeScript();
+  if (/<\/head>/i.test(html)) {
+    return html.replace(/<\/head>/i, `${bridge}\n</head>`);
+  }
+  if (/<\/body>/i.test(html)) {
+    return html.replace(/<\/body>/i, `${bridge}\n</body>`);
+  }
+  return html + bridge;
 }

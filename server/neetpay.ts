@@ -26,6 +26,7 @@ interface VerifiedOrderRecord {
   orderId: string;
   providerTxId?: string;
   amountIdr: number;
+  baseAmountIdr?: number;
   ownerId: string;
   status: 'pending' | 'paid' | 'expired' | 'failed';
   paidAt?: number;
@@ -36,8 +37,30 @@ interface VerifiedOrderRecord {
 // In-memory runtime overrides configured from Super Admin panel (never returned raw to browser, never written to disk)
 let runtimeConfig: RuntimeNeetPayConfig = {};
 
-// In-memory map of orders created or verified by NeetPay on this server instance
+// In-memory map of orders created or verified by NeetPay on this server instance (bounded to prevent memory leaks)
+const MAX_TRACKED_ORDERS = 5_000;
 const trackedOrders = new Map<string, VerifiedOrderRecord>();
+
+function setTrackedOrder(orderId: string, record: VerifiedOrderRecord) {
+  if (!trackedOrders.has(orderId) && trackedOrders.size >= MAX_TRACKED_ORDERS) {
+    // Prefer evicting oldest non-paid order
+    let evictKey: string | undefined;
+    for (const [k, v] of trackedOrders) {
+      if (v.status !== 'paid') {
+        evictKey = k;
+        break;
+      }
+    }
+    const target = evictKey ?? trackedOrders.keys().next().value;
+    if (target) trackedOrders.delete(target);
+  }
+  trackedOrders.set(orderId, record);
+}
+
+export function getTrackedOrderOwner(orderId: string): string | null {
+  const rec = trackedOrders.get(orderId);
+  return rec && rec.ownerId ? rec.ownerId : null;
+}
 
 function cleanSecret(raw?: string): string {
   const val = (raw || '').trim();
@@ -507,10 +530,11 @@ export async function createNeetPayQrisTransaction(params: {
 
   const status = normalizeNeetPayStatus(data.status);
 
-  trackedOrders.set(params.orderId, {
+  setTrackedOrder(params.orderId, {
     orderId: params.orderId,
     providerTxId: externalRefNo || providerTxId,
     amountIdr: totalAmount,
+    baseAmountIdr: cleanAmount,
     ownerId: params.ownerId,
     status,
     updatedAt: Date.now(),
@@ -598,9 +622,9 @@ export async function checkNeetPayOrderStatus(
         if (paidAt) cached.paidAt = paidAt;
         if (status === 'paid') cached.verifiedVia = 'api_poll';
         cached.updatedAt = Date.now();
-        trackedOrders.set(orderId, cached);
+        setTrackedOrder(orderId, cached);
       } else if (status === 'paid') {
-        trackedOrders.set(orderId, {
+        setTrackedOrder(orderId, {
           orderId,
           providerTxId: lookupId,
           amountIdr: Number(data.total_amount ?? data.amount ?? 0) || 0,
@@ -653,15 +677,26 @@ export function verifyNeetPayWebhookSignature(
   // Official NeetPay OpenAPI v1: HMAC_SHA256(secret, `${timestamp}.${rawBody}`)
   const ts = (timestampHeader || '').trim();
   if (ts) {
+    // Reject stale replay timestamps (> 5 minutes skew) when parseable
+    const numericTs = Number(ts);
+    const parsedMs = Number.isFinite(numericTs)
+      ? numericTs < 1e12
+        ? numericTs * 1000
+        : numericTs
+      : Date.parse(ts);
+    if (Number.isFinite(parsedMs) && Math.abs(Date.now() - parsedMs) > 5 * 60_000) {
+      return false;
+    }
     const signedPayload = `${ts}.${rawBody.toString('utf8')}`;
     const expectedTs = crypto.createHmac('sha256', secret).update(signedPayload).digest('hex');
     const expectedTsBuf = Buffer.from(expectedTs, 'hex');
     if (expectedTsBuf.length === providedBuf.length && crypto.timingSafeEqual(expectedTsBuf, providedBuf)) {
       return true;
     }
+    return false;
   }
 
-  // Fallback compatibility: rawBody only
+  // Fallback compatibility when no timestamp header is sent: rawBody only
   const expected = crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
   const expectedBuf = Buffer.from(expected, 'hex');
   if (expectedBuf.length !== providedBuf.length) return false;
@@ -698,22 +733,29 @@ export function recordWebhookPaidEvent(payload: unknown): {
   const incomingAmount = Number(data.total_amount ?? data.amount ?? data.total ?? 0);
   const existing = trackedOrders.get(orderId);
 
-  if (existing && incomingAmount > 0 && existing.amountIdr > 0 && Math.abs(incomingAmount - existing.amountIdr) > 1000) {
-    return { ok: false, reason: 'Webhook amount mismatch.' };
+  if (existing && incomingAmount > 0 && existing.amountIdr > 0) {
+    const minAcceptable = existing.baseAmountIdr ?? existing.amountIdr;
+    if (incomingAmount < minAcceptable || incomingAmount > existing.amountIdr + 1000) {
+      return { ok: false, reason: 'Webhook amount mismatch.' };
+    }
   }
 
-  trackedOrders.set(orderId, {
+  // Do not downgrade an already verified paid order via late/out-of-order events
+  const finalStatus = existing?.status === 'paid' ? 'paid' : status;
+
+  setTrackedOrder(orderId, {
     orderId,
     providerTxId: String(data.external_ref_no ?? data.id ?? data.transactionId ?? existing?.providerTxId ?? orderId).slice(0, 128),
     amountIdr: existing?.amountIdr || (Number.isFinite(incomingAmount) ? incomingAmount : 0),
+    baseAmountIdr: existing?.baseAmountIdr,
     ownerId: existing?.ownerId || '',
-    status,
-    paidAt: status === 'paid' ? Date.now() : existing?.paidAt,
-    verifiedVia: status === 'paid' ? 'webhook' : existing?.verifiedVia,
+    status: finalStatus,
+    paidAt: finalStatus === 'paid' ? existing?.paidAt ?? Date.now() : existing?.paidAt,
+    verifiedVia: finalStatus === 'paid' ? existing?.verifiedVia ?? 'webhook' : existing?.verifiedVia,
     updatedAt: Date.now(),
   });
 
-  return { ok: true, orderId, status };
+  return { ok: true, orderId, status: finalStatus };
 }
 
 export function listVerifiedPaidOrders(): VerifiedOrderRecord[] {

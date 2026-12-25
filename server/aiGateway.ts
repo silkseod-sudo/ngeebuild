@@ -58,16 +58,32 @@ export async function verifyBearerToken(authHeader?: string): Promise<DecodedIdT
   }
 }
 
-// Per-user sliding-window rate limiter
+// Per-user sliding-window rate limiter with bounded memory cleanup
 const rateBuckets = new Map<string, number[]>();
+const MAX_RATE_BUCKETS = 5_000;
 
 export function checkRateLimit(userId: string, maxPerMinute = 20): { allowed: boolean; retryAfterSec: number } {
   const now = Date.now();
   const windowMs = 60_000;
+
+  // Periodically prune expired buckets to avoid unbounded memory growth
+  if (rateBuckets.size > MAX_RATE_BUCKETS) {
+    for (const [k, timestamps] of rateBuckets) {
+      if (timestamps.every((ts) => now - ts >= windowMs)) {
+        rateBuckets.delete(k);
+      }
+    }
+    if (rateBuckets.size > MAX_RATE_BUCKETS) {
+      const oldestKey = rateBuckets.keys().next().value;
+      if (oldestKey) rateBuckets.delete(oldestKey);
+    }
+  }
+
   const history = (rateBuckets.get(userId) ?? []).filter((ts) => now - ts < windowMs);
   if (history.length >= maxPerMinute) {
     const oldest = history[0] ?? now;
     const retryAfterSec = Math.max(1, Math.ceil((windowMs - (now - oldest)) / 1000));
+    rateBuckets.set(userId, history);
     return { allowed: false, retryAfterSec };
   }
   history.push(now);
@@ -75,7 +91,58 @@ export function checkRateLimit(userId: string, maxPerMinute = 20): { allowed: bo
   return { allowed: true, retryAfterSec: 0 };
 }
 
-// SSRF guard: only allow public HTTPS URLs
+function isBlockedIpHost(rawHost: string): boolean {
+  const host = rawHost.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::' ||
+    host === '::1' ||
+    host.endsWith('.local') ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.internal')
+  ) {
+    return true;
+  }
+  // Block decimal/hex/octal obfuscated IPv4 literals (e.g. 2130706433, 0x7f000001)
+  if (/^\d+$/.test(host) || /^0x[0-9a-f]+$/i.test(host)) {
+    return true;
+  }
+  // IPv4-mapped IPv6 addresses (e.g. ::ffff:127.0.0.1 or ::ffff:7f00:1)
+  if (host.startsWith('::ffff:')) {
+    const tail = host.slice(7);
+    if (tail.includes(':')) return true;
+    return isBlockedIpHost(tail);
+  }
+  // Private / link-local / unique-local IPv6
+  if (host.includes(':')) {
+    if (
+      host.startsWith('fc') ||
+      host.startsWith('fd') ||
+      host.startsWith('fe8') ||
+      host.startsWith('fe9') ||
+      host.startsWith('fea') ||
+      host.startsWith('feb')
+    ) {
+      return true;
+    }
+  }
+  // Standard dotted-quad IPv4 private / loopback / link-local / carrier-grade NAT
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  return false;
+}
+
+// SSRF guard: only allow public HTTPS URLs without embedded credentials
 export function validateSafeBaseUrl(rawUrl: string): { valid: boolean; normalized?: string; error?: string } {
   const trimmed = (rawUrl || '').trim().replace(/\/+$/, '');
   if (!trimmed) {
@@ -90,19 +157,10 @@ export function validateSafeBaseUrl(rawUrl: string): { valid: boolean; normalize
   if (parsed.protocol !== 'https:') {
     return { valid: false, error: 'Provider base URL must use HTTPS.' };
   }
-  const host = parsed.hostname.toLowerCase();
-  if (
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '::1' ||
-    host === '0.0.0.0' ||
-    host === '169.254.169.254' ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal') ||
-    /^10\./.test(host) ||
-    /^192\.168\./.test(host) ||
-    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
-  ) {
+  if (parsed.username || parsed.password) {
+    return { valid: false, error: 'Embedded credentials in URLs are not allowed.' };
+  }
+  if (isBlockedIpHost(parsed.hostname)) {
     return { valid: false, error: 'Private or loopback hosts are not allowed.' };
   }
   return { valid: true, normalized: trimmed };
@@ -110,10 +168,11 @@ export function validateSafeBaseUrl(rawUrl: string): { valid: boolean; normalize
 
 export function sanitizeErrorMessage(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
-  // Never echo keys matching sk-... or AIza...
+  // Never echo keys matching sk-..., AIza..., np_live_..., or Bearer tokens
   return raw
     .replace(/sk-[a-zA-Z0-9_-]{8,}/g, '[REDACTED_KEY]')
     .replace(/AIza[a-zA-Z0-9_-]{12,}/g, '[REDACTED_KEY]')
+    .replace(/np_(?:live|test)_[a-zA-Z0-9_-]{8,}/g, '[REDACTED_KEY]')
     .replace(/Bearer\s+[^\s"']+/gi, 'Bearer [REDACTED]')
     .slice(0, 320);
 }
