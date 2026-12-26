@@ -214,7 +214,11 @@ export async function executeVerificationPipeline(params: {
     runtimeTarget: params.requirements.runtimeTarget,
   });
 
-  params.onStatus?.('100x Engineering Engine: audit kode, keamanan & regresi fitur...');
+  params.onStatus?.(
+    params.requirements.skillTrack === 'gamedev'
+      ? 'Game Dev QA Engine: audit engine game, WebGL/loop, keamanan & regresi...'
+      : '100x Engineering Engine: audit kode web/app, keamanan & regresi fitur...'
+  );
   const validation = await validateGeneratedOutput({
     mergedFiles: params.mergedFiles,
     changedFiles: params.changedFiles,

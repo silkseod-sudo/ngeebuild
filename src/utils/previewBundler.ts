@@ -232,6 +232,129 @@ function buildBridgeScript(): string {
   document.addEventListener('click', handleClick, true);
   document.addEventListener('mouseleave', hideOverlay);
 
+  var canvasContextMap = typeof WeakMap === 'function' ? new WeakMap() : null;
+  var cachedWebglProbe = null;
+
+  function readRendererLabel(gl) {
+    if (!gl) return undefined;
+    try {
+      var ext = gl.getExtension('WEBGL_debug_renderer_info');
+      var param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+      var label = String(gl.getParameter(param) || '').trim();
+      return label ? label.slice(0, 96) : undefined;
+    } catch (e) {
+      return undefined;
+    }
+  }
+
+  function probeWebglSupport() {
+    if (cachedWebglProbe) return cachedWebglProbe;
+    var supported = false;
+    var version = 'None';
+    var rendererName = undefined;
+    try {
+      var p = document.createElement('canvas');
+      p.width = 1;
+      p.height = 1;
+      var gl2 = p.getContext('webgl2', { failIfMajorPerformanceCaveat: false });
+      if (gl2) {
+        supported = true;
+        version = 'WebGL 2';
+        rendererName = readRendererLabel(gl2);
+        var lose2 = gl2.getExtension('WEBGL_lose_context');
+        if (lose2) lose2.loseContext();
+      } else {
+        var gl1 = p.getContext('webgl', { failIfMajorPerformanceCaveat: false }) || p.getContext('experimental-webgl');
+        if (gl1) {
+          supported = true;
+          version = 'WebGL 1';
+          rendererName = readRendererLabel(gl1);
+          var lose1 = gl1.getExtension('WEBGL_lose_context');
+          if (lose1) lose1.loseContext();
+        }
+      }
+    } catch (e) {}
+    cachedWebglProbe = { supported: supported, version: version, renderer: rendererName };
+    return cachedWebglProbe;
+  }
+
+  try {
+    if (canvasContextMap && HTMLCanvasElement && HTMLCanvasElement.prototype && !HTMLCanvasElement.prototype.__nvWebglPatched) {
+      var origGetContext = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function(contextType, contextAttrs) {
+        var ctx = origGetContext.call(this, contextType, contextAttrs);
+        if (ctx && typeof contextType === 'string') {
+          var normalized = contextType.toLowerCase();
+          var prev = canvasContextMap.get(this);
+          if (!prev) {
+            var isGl2 = normalized === 'webgl2';
+            var isGl1 = normalized === 'webgl' || normalized === 'experimental-webgl';
+            var meta = {
+              type: normalized,
+              context: ctx,
+              isWebgl: isGl2 || isGl1,
+              version: isGl2 ? 'WebGL 2' : (isGl1 ? 'WebGL 1' : 'None'),
+              renderer: (isGl2 || isGl1) ? readRendererLabel(ctx) : undefined,
+              lost: false
+            };
+            canvasContextMap.set(this, meta);
+            if (isGl2 || isGl1) {
+              var canvasRef = this;
+              canvasRef.addEventListener('webglcontextlost', function(evt) {
+                var currentMeta = canvasContextMap.get(canvasRef);
+                if (currentMeta) currentMeta.lost = true;
+                postLog('error', ['WebGL context terputus (webglcontextlost). Coba muat ulang pratinjau.'], { source: 'webgl' });
+                sampleCanvasMetrics(false);
+                if (evt && typeof evt.preventDefault === 'function') evt.preventDefault();
+              }, false);
+              canvasRef.addEventListener('webglcontextrestored', function() {
+                var currentMeta = canvasContextMap.get(canvasRef);
+                if (currentMeta) currentMeta.lost = false;
+                postLog('info', ['WebGL context pulih dan kembali aktif.'], { source: 'webgl' });
+                sampleCanvasMetrics(false);
+              }, false);
+              canvasRef.addEventListener('webglcontextcreationerror', function(evt) {
+                postLog('error', ['Gagal membuat konteks WebGL: ' + ((evt && evt.statusMessage) || 'tidak diketahui')], { source: 'webgl' });
+              }, false);
+            }
+          }
+        }
+        return ctx;
+      };
+      HTMLCanvasElement.prototype.__nvWebglPatched = true;
+    }
+  } catch (e) {}
+
+  window.__nvWebglStatus = function() {
+    var canvas = document.querySelector('canvas');
+    var meta = (canvas && canvasContextMap) ? canvasContextMap.get(canvas) : null;
+    var probe = probeWebglSupport();
+    return {
+      canvasFound: Boolean(canvas),
+      hasWebgl: Boolean(meta ? meta.isWebgl : false),
+      webglVersion: meta ? meta.version : probe.version,
+      webglRenderer: (meta && meta.renderer) || probe.renderer,
+      webglContextLost: Boolean(meta && meta.lost),
+      webglSupported: probe.supported
+    };
+  };
+
+  function computeVarianceFromBytes(bytes, stride) {
+    var sum = 0;
+    var sumSq = 0;
+    var count = 0;
+    for (var i = 0; i < bytes.length; i += stride) {
+      var lum = 0.299 * bytes[i] + 0.587 * bytes[i + 1] + 0.114 * bytes[i + 2];
+      sum += lum;
+      sumSq += lum * lum;
+      count++;
+    }
+    if (count === 0) return { variance: 0, isBlank: true };
+    var mean = sum / count;
+    var variance = Math.max(0, (sumSq / count) - (mean * mean));
+    return { variance: variance, isBlank: variance < 1.2 };
+  }
+
   function sampleCanvasMetrics(includePixels) {
     var canvas = document.querySelector('canvas');
     var hook = window.__nvGame || window.__GAME_TEST__;
@@ -241,33 +364,48 @@ function buildBridgeScript(): string {
     }
     var width = canvas ? canvas.width : 0;
     var height = canvas ? canvas.height : 0;
-    var hasWebgl = false;
+    var meta = (canvas && canvasContextMap) ? canvasContextMap.get(canvas) : null;
+    var hasWebgl = Boolean(meta && meta.isWebgl);
+    var webglVersion = meta && meta.isWebgl ? meta.version : 'None';
+    var webglRenderer = meta && meta.renderer ? meta.renderer : undefined;
+    var webglContextLost = Boolean(meta && meta.lost);
+    var probe = (includePixels || !canvas) ? probeWebglSupport() : cachedWebglProbe;
+    if (!webglRenderer && probe && probe.renderer && (hasWebgl || !canvas)) {
+      webglRenderer = probe.renderer;
+    }
+    if (canvas && !meta && width > 0 && height > 0 && includePixels) {
+      // Only check without mutating uninitialized canvas contexts via probe metadata
+      hasWebgl = false;
+    }
     var pixelVariance = undefined;
     var isBlank = undefined;
-    if (canvas) {
+    if (canvas && includePixels && width > 0 && height > 0) {
       try {
-        hasWebgl = Boolean(canvas.getContext('webgl2') || canvas.getContext('webgl'));
+        var p = document.createElement('canvas');
+        p.width = 48;
+        p.height = 36;
+        var pctx = p.getContext('2d');
+        if (pctx) {
+          pctx.drawImage(canvas, 0, 0, 48, 36);
+          var img = pctx.getImageData(0, 0, 48, 36).data;
+          var res2d = computeVarianceFromBytes(img, 4);
+          pixelVariance = res2d.variance;
+          isBlank = res2d.isBlank;
+        }
       } catch (e) {}
-      if (includePixels && width > 0 && height > 0) {
+      if ((isBlank === true || pixelVariance === undefined) && meta && meta.isWebgl && meta.context && !meta.lost) {
         try {
-          var probe = document.createElement('canvas');
-          probe.width = 48;
-          probe.height = 36;
-          var pctx = probe.getContext('2d');
-          if (pctx) {
-            pctx.drawImage(canvas, 0, 0, 48, 36);
-            var img = pctx.getImageData(0, 0, 48, 36).data;
-            var sum = 0;
-            var sumSq = 0;
-            var count = img.length / 4;
-            for (var i = 0; i < img.length; i += 4) {
-              var lum = 0.299 * img[i] + 0.587 * img[i + 1] + 0.114 * img[i + 2];
-              sum += lum;
-              sumSq += lum * lum;
-            }
-            var mean = sum / count;
-            pixelVariance = Math.max(0, (sumSq / count) - (mean * mean));
-            isBlank = pixelVariance < 1.2;
+          var gl = meta.context;
+          var sampleW = Math.min(32, Math.max(1, width));
+          var sampleH = Math.min(24, Math.max(1, height));
+          var startX = Math.max(0, Math.floor((width - sampleW) / 2));
+          var startY = Math.max(0, Math.floor((height - sampleH) / 2));
+          var buf = new Uint8Array(sampleW * sampleH * 4);
+          gl.readPixels(startX, startY, sampleW, sampleH, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+          var resGl = computeVarianceFromBytes(buf, 4);
+          if (pixelVariance === undefined || resGl.variance > pixelVariance) {
+            pixelVariance = resGl.variance;
+            isBlank = resGl.isBlank;
           }
         } catch (e) {}
       }
@@ -279,6 +417,10 @@ function buildBridgeScript(): string {
         width: width,
         height: height,
         hasWebgl: hasWebgl,
+        webglVersion: hasWebgl ? webglVersion : (probe ? probe.version : 'None'),
+        webglRenderer: webglRenderer,
+        webglContextLost: webglContextLost,
+        webglSupported: probe ? probe.supported : undefined,
         pixelVariance: pixelVariance,
         isBlank: isBlank,
         mode: state.mode,
@@ -305,6 +447,12 @@ function buildBridgeScript(): string {
     }
   }, 1500);
 
+  window.addEventListener('load', function() {
+    setTimeout(function() {
+      sampleCanvasMetrics(false);
+    }, 350);
+  });
+
   window.addEventListener('message', function(e) {
     if (!e.data || typeof e.data !== 'object') return;
     if (e.data.type === 'builder:inspect') {
@@ -314,7 +462,7 @@ function buildBridgeScript(): string {
     } else if (e.data.type === 'builder:game-command') {
       var cmd = e.data.command;
       var hook = window.__nvGame || window.__GAME_TEST__;
-      if (cmd === 'inspectCanvas') {
+      if (cmd === 'inspectCanvas' || cmd === 'checkWebgl') {
         sampleCanvasMetrics(true);
       } else if (hook && cmd === 'pause' && typeof hook.pause === 'function') {
         hook.pause();

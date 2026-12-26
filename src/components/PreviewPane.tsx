@@ -24,7 +24,7 @@ import {
 
 export interface PreviewGameCommand {
   id: number;
-  command: 'pause' | 'resume' | 'restart' | 'toggleDebug' | 'inspectCanvas';
+  command: 'pause' | 'resume' | 'restart' | 'toggleDebug' | 'inspectCanvas' | 'checkWebgl';
 }
 
 interface PreviewPaneProps {
@@ -272,17 +272,27 @@ export function PreviewPane({
         ) : isReactTs && bundleError ? (
           (() => {
             const isMissingEntry = /tidak ditemukan entry point/i.test(bundleError);
+            const isMissingLocalImport = /Import lokal\s+"[^"]+"/i.test(bundleError);
             return (
               <div className="flex-1 flex flex-col items-center justify-center text-center px-6 bg-red-50/90 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 rounded-xl gap-3">
                 <p className="text-sm font-semibold text-red-900 dark:text-red-200">
                   {isMissingEntry
                     ? 'File utama game belum lengkap'
-                    : 'Error kompilasi React + TypeScript'}
+                    : isMissingLocalImport
+                      ? 'Import lokal atau file barrel belum lengkap'
+                      : 'Error kompilasi React + TypeScript'}
                 </p>
                 {isMissingEntry && (
                   <p className="max-w-md text-xs text-red-800/80 dark:text-red-200/80">
                     AI sebelumnya berhenti sebelum membuat file utama (engine.ts / App.tsx / main.tsx).
                     Klik tombol di bawah untuk melengkapinya tanpa menghapus file helper yang sudah ada.
+                  </p>
+                )}
+                {isMissingLocalImport && (
+                  <p className="max-w-md text-xs text-red-800/80 dark:text-red-200/80">
+                    Ada import lokal (seperti <code>./pages</code> atau komponen) yang file atau{' '}
+                    <code>index.ts</code> barrel-nya belum tersedia di proyek. Klik tombol di bawah
+                    agar AI melengkapi file tersebut secara otomatis tanpa menghapus kode yang ada.
                   </p>
                 )}
                 <pre className="max-w-xl w-full text-left font-mono text-[11px] bg-white/90 dark:bg-[#0d1117] border border-red-200/80 dark:border-red-900/50 rounded-lg p-3 overflow-auto max-h-48 text-red-700 dark:text-red-300 whitespace-pre-wrap">
@@ -305,7 +315,9 @@ export function PreviewPane({
                   <span>
                     {isMissingEntry
                       ? 'Lengkapi file utama dengan AI'
-                      : 'Perbaiki otomatis dengan AI'}
+                      : isMissingLocalImport
+                        ? 'Lengkapi file & import dengan AI'
+                        : 'Perbaiki otomatis dengan AI'}
                   </span>
                 </button>
               </div>

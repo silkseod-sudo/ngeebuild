@@ -186,3 +186,43 @@ test('bundleVirtualReactProject resolves diverse entry points without missing en
   assert.equal(qa.ok, true, qa.checks.filter((c) => c.status === 'fail').map((c) => c.details).join('; '));
 });
 
+test('bundleVirtualReactProject recovers missing directory barrels like ./pages, case mismatch, and src-prefix drift', async () => {
+  const { repairMissingBarrelIndexes } = await import('../server/reactBundler.ts');
+
+  const projectWithMissingPagesIndex = {
+    'index.html': '<!doctype html><html><body><div id="root"></div></body></html>',
+    'src/main.tsx': `import React from 'react';
+import { createRoot } from 'react-dom/client';
+import App from './App';
+createRoot(document.getElementById('root')!).render(<App />);`,
+    'src/App.tsx': `import React from 'react';
+import { HomePage, AboutPage } from './pages';
+import { PrimaryButton } from './components/button';
+export default function App() {
+  return <div><HomePage /><AboutPage /><PrimaryButton /></div>;
+}`,
+    'src/pages/HomePage.tsx': `export function HomePage() { return <h1>HomeBarrelOK</h1>; }`,
+    'src/pages/AboutPage.tsx': `export default function AboutPage() { return <p>AboutBarrelOK</p>; }`,
+    'src/components/Button.tsx': `export function PrimaryButton() { return <button>BtnCaseOK</button>; }`,
+  };
+
+  const bundled = await bundleVirtualReactProject(projectWithMissingPagesIndex);
+  assert.equal(bundled.ok, true, bundled.diagnostics.join('; '));
+  assert.ok(bundled.js?.includes('HomeBarrelOK'));
+  assert.ok(bundled.js?.includes('AboutBarrelOK'));
+  assert.ok(bundled.js?.includes('BtnCaseOK'));
+  assert.ok(bundled.warnings.some((w) => w.includes('src/pages/index.ts')));
+
+  const repaired = repairMissingBarrelIndexes(projectWithMissingPagesIndex);
+  assert.ok(repaired.createdBarrels.includes('src/pages/index.ts'));
+  assert.ok(repaired.files['src/pages/index.ts'].includes('export { HomePage }'));
+  assert.ok(repaired.files['src/pages/index.ts'].includes('export { default as AboutPage }'));
+
+  // Genuinely missing import still fails clearly with actionable hint
+  const trulyMissing = await bundleVirtualReactProject({
+    'src/App.tsx': `import { MissingWidget } from './widgets/DoesNotExist'; export default function App() { return <MissingWidget />; }`,
+  });
+  assert.equal(trulyMissing.ok, false);
+  assert.ok(trulyMissing.diagnostics.some((d) => d.includes('./widgets/DoesNotExist')));
+  assert.ok(trulyMissing.diagnostics.some((d) => d.includes('Buat file atau barrel')));
+});

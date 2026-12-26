@@ -252,6 +252,8 @@ export function analyzeRequirements(params: {
     'Validate all form/API inputs before state mutation',
   ];
 
+  const isGameTrack = Boolean(params.isGame) || requiresGameLoop;
+  const skillTrack: '100x-engineer' | 'gamedev' = isGameTrack ? 'gamedev' : '100x-engineer';
   const skillRoute = routeEngineeringSkillRequest({
     prompt: params.prompt,
     currentFiles: params.currentFiles,
@@ -276,13 +278,16 @@ export function analyzeRequirements(params: {
       securityBaseline,
     },
     stackReason: params.stackReason,
-    engineeringSkillMode: skillRoute.primarySkillId,
-    verifyEnabled: skillRoute.verifyEnabled,
-    judgeRounds: skillRoute.judgeRounds,
-    soloMode: skillRoute.soloMode,
-    activeEngineeringSkills: [skillRoute.primarySkillId, ...skillRoute.companionSkillIds],
+    skillTrack,
+    engineeringSkillMode: isGameTrack ? 'gamedev' : skillRoute.primarySkillId,
+    verifyEnabled: isGameTrack ? true : skillRoute.verifyEnabled,
+    judgeRounds: isGameTrack ? 1 : skillRoute.judgeRounds,
+    soloMode: isGameTrack ? false : skillRoute.soloMode,
+    activeEngineeringSkills: isGameTrack
+      ? []
+      : [skillRoute.primarySkillId, ...skillRoute.companionSkillIds],
     activeRuntimeCatalog: [...ALL_RUNTIME_TARGETS],
-    activeGameSkillsCount: gamePackSummary.combinedActiveSkills,
+    activeGameSkillsCount: isGameTrack ? gamePackSummary.combinedActiveSkills : 0,
   };
 }
 
@@ -293,15 +298,13 @@ export function buildLayer1SystemInstruction(params: {
   projectContext: ProjectContextSummary;
   checkpoint?: BuildCheckpoint | null;
 }): string {
+  const isGameTrack =
+    params.requirements.skillTrack === 'gamedev' || params.requirements.requiresGameLoop;
   const skillPack = getGameSkillPackSummary();
   const engSkillPack = getEngineeringSkillPackSummary();
   const nativeToolchains = getAllNativeToolchainsStatus();
   const activeEngMode = params.requirements.engineeringSkillMode || '100x';
-  const activeEngSkills = params.requirements.activeEngineeringSkills || [activeEngMode];
-  const primaryEngExcerpt = getEngineeringSkillPromptExcerpt(activeEngMode, 750);
-  const productExcerpt = getEngineeringReferenceExcerpt('product', 600);
-  const looksExcerpt = getEngineeringReferenceExcerpt('looks', 500);
-  const mustNotBreakExcerpt = getEngineeringReferenceExcerpt('must-not-break', 450);
+  const activeEngSkills = params.requirements.activeEngineeringSkills || [];
 
   const mcpCaps = getAvailableMcpCapabilities()
     .filter((c) => c.available)
@@ -328,6 +331,35 @@ export function buildLayer1SystemInstruction(params: {
 CRITICAL: Preserve working files already present in CURRENT PROJECT FILES and complete only the remaining/failing modules.`
       : '';
 
+  if (isGameTrack) {
+    return `${params.baseSystemInstruction}
+
+---
+NGEEVIBE GAME DEV BUILDER CONTRACT (SKILL TRACK: gamedev):
+- Skill Isolation: Strictly GAME DEV TRACK ONLY — 100x-engineer web/app skills are EXCLUDED for this build.
+- Category: ${params.requirements.projectCategory} | Target Runtime: ${params.requirements.runtimeTarget}
+- Available Game Engines: threejs-3d, phaser-2d, pixijs-2d, canvas-2d
+- Native Engine Toolchains: ${nativeToolchainLine}
+- Architecture Layers: ${params.requirements.architecturePlan.layers.join(' -> ')}
+- Active Game Dev Specialists (${params.specialists.length}): ${params.specialists.map((s) => s.name).join(', ')}
+- Active Game Dev Skill Registry: ${skillPack.combinedActiveSkills}/${skillPack.combinedTotalSkills} Game Dev skills (100x-engineer web skills: 0 loaded) | MCP Tools: ${mcpCaps}
+- Existing files count: ${params.projectContext.fileCount}
+
+ACCEPTANCE CRITERIA (GAME DEV QA):
+${criteriaLines}
+
+STRICT GAME DEV DELIVERY REQUIREMENTS:
+- Use Three.js r184 (WebGL2/WebGL1 + RoomEnvironment + ACESFilmic + procedural PBR + Web Audio), Phaser 3.90, PixiJS v8 (preference: 'webgl'), or Canvas 2D cleanly with zero external 404 assets.
+- Enable WebGL context safely (detect software WebGL via renderer string only, handle webglcontextlost gracefully, support pointer lock for FPS/3D cameras).
+- Always generate zero-404 procedural assets (models/sprites, PBR CanvasTextures, Web Audio SFX) and expose window.__nvGame telemetry hook (getState, pause, resume, restart, toggleDebug).
+- Keep all imports, exports, casing, and entry files 100% consistent so pre-build audit and runtime bundle pass on first run.${continuationBlock}`;
+  }
+
+  const primaryEngExcerpt = getEngineeringSkillPromptExcerpt(activeEngMode, 750);
+  const productExcerpt = getEngineeringReferenceExcerpt('product', 600);
+  const looksExcerpt = getEngineeringReferenceExcerpt('looks', 500);
+  const mustNotBreakExcerpt = getEngineeringReferenceExcerpt('must-not-break', 450);
+
   const skill100xGuidanceBlock = primaryEngExcerpt
     ? `\nACTIVE 100x-ENGINEER-SKILL MODE (${activeEngMode}):\n${primaryEngExcerpt}${
         productExcerpt ? `\n\nPRODUCT READINESS (100x references/product.md):\n${productExcerpt}` : ''
@@ -339,7 +371,8 @@ CRITICAL: Preserve working files already present in CURRENT PROJECT FILES and co
   return `${params.baseSystemInstruction}
 
 ---
-NGEEVIBE LAYER-1 BUILDER ENGINE CONTRACT:
+NGEEVIBE LAYER-1 BUILDER ENGINE CONTRACT (SKILL TRACK: 100x-engineer):
+- Skill Isolation: Strictly 100x-ENGINEER WEB & APPS TRACK ONLY — Game Dev skills are EXCLUDED for this build.
 - Category: ${params.requirements.projectCategory} | Target Runtime: ${params.requirements.runtimeTarget} | 100x Mode: ${activeEngMode}
 - Available Multi-Runtime Catalog (${ALL_RUNTIME_TARGETS.length} runtimes): ${runtimeCatalogLine}
 - Native Engine Toolchains: ${nativeToolchainLine}
@@ -347,14 +380,14 @@ NGEEVIBE LAYER-1 BUILDER ENGINE CONTRACT:
 - Data Strategy: ${params.requirements.architecturePlan.dataStrategy}
 - Active Specialists (${params.specialists.length}): ${params.specialists.map((s) => s.name).join(', ')}
 - Active Engineering Skills (${activeEngSkills.length}/${engSkillPack.totalSkills}): ${activeEngSkills.join(', ')}
-- Skill Registry: ${skillPack.combinedActiveSkills}/${skillPack.combinedTotalSkills} game/3D/2D skills + ${engSkillPack.activeSkills}/${engSkillPack.totalSkills} 100x-engineer skills (${engSkillPack.packName}) | MCP Tools: ${mcpCaps}
+- Skill Registry: ${engSkillPack.activeSkills}/${engSkillPack.totalSkills} 100x-engineer skills (${engSkillPack.packName}; Game Dev skills: 0 loaded) | MCP Tools: ${mcpCaps}
 - Existing files count: ${params.projectContext.fileCount}
 
 ACCEPTANCE CRITERIA THAT WILL BE VERIFIED BY THE 100x ENGINEERING ENGINE & INDEPENDENT JUDGE:
 ${criteriaLines}
 
 STRICT DELIVERY REQUIREMENTS:
-- Orchestrate ALL available runtimes & active skills appropriately: pick the best compatible runtime (defaulting to React 19 + TypeScript + Vite for interactive web/SaaS apps, or Three.js r184 / Phaser 3.90 / PixiJS v8 / Canvas 2D / Python / PHP-Laravel / Node API / Next.js / Vue Vite when requested) and keep live browser preview working cleanly.
+- Use the 100x-engineer workflow to build clean, production-grade web apps, dashboards, SaaS, APIs, or mobile-ready PWAs (defaulting to React 19 + TypeScript + Vite; supporting Next.js, Vue Vite, Node API, Python, PHP-Laravel, and static web when requested).
 - Build REAL, interactive, end-to-end working logic — NEVER emit dead buttons, empty handlers, or mockup-only placeholders.
 - Keep UI copy crisp, plain, and specific (unslop-text discipline: no generic AI hype or filler text).
 - Keep all imports, exports, casing, and entry files 100% consistent so pre-build audit and runtime bundle pass on first run.${skill100xGuidanceBlock}${continuationBlock}`;

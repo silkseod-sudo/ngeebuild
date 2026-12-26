@@ -50,6 +50,7 @@ import {
   validateSingleGameSkill,
 } from './server/gameSkillsRegistry.ts';
 import {
+  generateAutoAssetPack,
   generateGameAsset,
   getAssetGeneratorStatus,
   type GameAssetKind,
@@ -997,6 +998,27 @@ async function startServer() {
     }
     const result = await generateGameAsset({ kind, name: name || 'GameAsset', prompt: prompt || name });
     res.json(result);
+  });
+
+  app.post('/api/game/assets/auto-pack', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu untuk membuat paket aset otomatis.' });
+      return;
+    }
+    const rl = checkRateLimit(`game-asset-pack:${decoded.uid}`, 12);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Terlalu banyak permintaan paket aset. Tunggu ${rl.retryAfterSec} detik.` });
+      return;
+    }
+    const projectName = String(req.body?.projectName || 'NgeeVibe Project').trim();
+    const description = String(req.body?.description || '').trim();
+    const files =
+      req.body?.files && typeof req.body.files === 'object' && !Array.isArray(req.body.files)
+        ? (req.body.files as Record<string, string>)
+        : {};
+    const pack = generateAutoAssetPack({ projectName, description, files });
+    res.json(pack);
   });
 
   app.post('/api/game/plan', async (req, res) => {

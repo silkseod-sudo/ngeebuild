@@ -473,6 +473,7 @@ RULES:
 8. Security: NEVER use eval(), new Function(), document.write(), dangerouslySetInnerHTML with user input, or hardcoded API keys.
 9. ZERO MISSING MODULE & BUILD ERROR PROTOCOL (WAJIB):
    - NEVER import a local file that has not been created/emitted in this project.
+   - If you import a directory barrel (e.g. import { Home } from './pages' or './components'), ALWAYS emit the corresponding index.ts barrel (e.g. src/pages/index.ts) or import each file directly (./pages/Home).
    - Match file paths & capitalization EXACTLY (e.g. ./components/Header === src/components/Header.tsx).
    - Verify named vs default exports match across every caller and target module; avoid circular runtime imports.
    - NEVER write empty files, stub placeholders, universal "any", or delete working features to silence errors.
@@ -570,10 +571,10 @@ export function orchestrateBuildRequest(params: {
       targetStack,
       context,
     });
-    const stackReason = `Game Director mengaktifkan mode ${gamePlan.genreLabel} (${gamePlan.runtimeMode}, ${gamePlan.complexity}) dengan seluruh 92 skill game dev (10 Three.js + 82 specialist) terverifikasi.`;
+    const stackReason = `Track Game Dev: mengaktifkan ${gamePlan.genreLabel} (${gamePlan.runtimeMode}, ${gamePlan.complexity}) dengan 92 skill game dev terpisah dari 100x Engineer.`;
     const planSteps = [
       ...gamePlan.tasks.map((t) => `[${t.skillId}] ${t.title}`),
-      `[unified-gamedev-suite] Orkestrasi seluruh 92 skill game dev (10 Three.js + 82 awesome gamedev agent skills)`,
+      `[unified-gamedev-suite] Track Game Dev aktif (92 skill game dev · web builder terpisah)`,
     ];
     const systemInstruction =
       targetStack === 'static-web'
@@ -602,7 +603,8 @@ export function orchestrateBuildRequest(params: {
   });
 
   const planSteps = [
-    'Menganalisis konteks & kebutuhan proyek',
+    'Menganalisis konteks & kebutuhan proyek web/aplikasi',
+    `Track 100x Engineer aktif (terpisah dari skill Game Dev)`,
     recommendation.reason,
     `Mengaktifkan spesialis: ${specialists.map((s) => s.name.replace(' Specialist', '')).join(', ')}`,
     targetStack === 'react-ts'
@@ -618,7 +620,7 @@ export function orchestrateBuildRequest(params: {
 
   return {
     targetStack,
-    stackReason: recommendation.reason,
+    stackReason: `Track 100x Engineer: ${recommendation.reason}`,
     context,
     specialists,
     planSteps,
@@ -772,7 +774,7 @@ export function buildCompactRepairSystemInstruction(targetStack: TargetStack): s
 Target stack: ${targetStack}.
 MANDATORY REPAIR RULES:
 1. Fix ALL reported compile, missing-module, missing-export, case-mismatch, dependency, entry, and security errors in one pass. Do NOT stop after fixing only one error.
-2. AUTOMATIC MISSING FILE RECOVERY: If an imported module/file is missing, check if the symbol already exists in another module; if not, CREATE the missing file with complete working implementation & matching exports, OR fix the import path & exact casing.
+2. AUTOMATIC MISSING FILE & BARREL RECOVERY: If an imported module or directory barrel (like "./pages" -> src/pages/index.ts) is missing, check if the child/symbol files already exist and CREATE the missing index.ts barrel (or missing module with full implementation & matching exports), OR fix the import path & exact casing.
 3. FORBIDDEN SHORTCUTS: NEVER create empty stub files, NEVER use "any" as a universal bypass, NEVER remove working features/UI to hide errors, NEVER leave "// ... rest of code".
 4. Emit ONLY the fixed/created files using raw <file path="...">...</file> tags with complete valid contents and NO markdown code fences.
 5. Allowed packages: ${allowed}. NEVER import Node.js built-ins (fs, path, crypto, process, etc.).

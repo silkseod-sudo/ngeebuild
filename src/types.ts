@@ -284,6 +284,10 @@ export interface GameTelemetrySnapshot {
   width: number;
   height: number;
   hasWebgl: boolean;
+  webglVersion?: 'WebGL 2' | 'WebGL 1' | 'None';
+  webglRenderer?: string;
+  webglContextLost?: boolean;
+  webglSupported?: boolean;
   pixelVariance?: number;
   isBlank?: boolean;
   mode?: string;

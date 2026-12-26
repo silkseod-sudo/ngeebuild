@@ -1292,6 +1292,15 @@ function BuilderApp() {
     }));
   };
 
+  const handleUpdateFilesBatch = (fileEntries: Record<string, string>) => {
+    if (!activeProject) return;
+    updateProjectById(activeProject.id, (proj) => ({
+      ...proj,
+      updatedAt: Date.now(),
+      files: { ...proj.files, ...fileEntries },
+    }));
+  };
+
   const handleCreateFile = (filePath: string) => {
     if (!activeProject) return;
     const starterContent = filePath.endsWith('.css')
@@ -1956,6 +1965,7 @@ function BuilderApp() {
                       runtimeLogs={logs}
                       onSendGameCommand={sendGameCommand}
                       onInsertAssetFile={(filePath, code) => handleUpdateFile(filePath, code)}
+                      onInsertAssetFiles={handleUpdateFilesBatch}
                       onQaReportUpdated={(report) =>
                         updateProjectById(activeProject.id, (proj) => ({
                           ...proj,

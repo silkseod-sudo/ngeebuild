@@ -563,4 +563,79 @@ test('Multi-engine runtime manager runs web app, 2D game, and 3D game concurrent
   );
 });
 
+test('Skill tracks strictly separate 100x-engineer (web/apps) from Game Dev (2D/3D games)', () => {
+  const webBuild = prepareAutonomousBuild({
+    ownerId: `track_web_${Date.now()}`,
+    projectId: 'proj_track_web',
+    prompt: 'Buat aplikasi SaaS manajemen stok gudang dan laporan keuangan',
+    currentFiles: {},
+  });
+  assert.equal(webBuild.requirements.skillTrack, '100x-engineer');
+  assert.ok((webBuild.requirements.activeEngineeringSkills || []).length >= 1);
+  assert.equal(webBuild.requirements.activeGameSkillsCount, 0);
+  assert.ok(webBuild.layer1SystemInstruction.includes('SKILL TRACK: 100x-engineer'));
+  assert.ok(webBuild.layer1SystemInstruction.includes('Game Dev skills are EXCLUDED'));
 
+  const gameBuild = prepareAutonomousBuild({
+    ownerId: `track_game_${Date.now()}`,
+    projectId: 'proj_track_game',
+    prompt: 'Buat game horror 3D rumah tua dengan senter Three.js',
+    currentFiles: {},
+  });
+  assert.equal(gameBuild.requirements.skillTrack, 'gamedev');
+  assert.equal((gameBuild.requirements.activeEngineeringSkills || []).length, 0);
+  assert.equal(gameBuild.requirements.activeGameSkillsCount, 92);
+  assert.ok(gameBuild.layer1SystemInstruction.includes('SKILL TRACK: gamedev'));
+  assert.ok(gameBuild.layer1SystemInstruction.includes('100x-engineer web/app skills are EXCLUDED'));
+  assert.ok(!gameBuild.layer1SystemInstruction.includes('ACTIVE 100x-ENGINEER-SKILL MODE'));
+
+  const cpRoot = path.resolve(process.cwd(), '.ngeevibe-checkpoints');
+  if (fs.existsSync(cpRoot)) {
+    fs.rmSync(cpRoot, { recursive: true, force: true });
+  }
+});
+
+test('generateAutoAssetPack builds complete 3D and 2D zero-404 asset packs with registry and manifest', async () => {
+  const { generateAutoAssetPack } = await import('../server/gameAssetGenerator.ts');
+
+  const pack3d = generateAutoAssetPack({
+    projectName: 'Rumah Gelap 3D',
+    description: 'Game horror mansion gelap dengan Three.js',
+    files: { 'src/game/engine.ts': "import * as THREE from 'three';" },
+  });
+  assert.equal(pack3d.ok, true);
+  assert.equal(pack3d.engine, 'threejs');
+  assert.equal(pack3d.theme, 'horror');
+  assert.ok(pack3d.files['src/assets/index.ts']);
+  assert.ok(pack3d.files['GAME_ASSETS_MANIFEST.json']);
+  assert.ok(pack3d.assets.some((a) => a.kind === 'model_3d'));
+  assert.ok(pack3d.assets.some((a) => a.kind === 'texture_2d'));
+  assert.ok(pack3d.assets.some((a) => a.kind === 'audio_sfx'));
+
+  const pack2d = generateAutoAssetPack({
+    projectName: 'Sky Forest Runner',
+    description: 'Platformer hutan Phaser 2D',
+    files: { 'src/game/engine.ts': "import * as Phaser from 'phaser';" },
+  });
+  assert.equal(pack2d.engine, 'phaser');
+  assert.equal(pack2d.theme, 'nature');
+  assert.ok(pack2d.assets.some((a) => a.kind === 'sprite_2d'));
+  assert.ok(pack2d.files['src/assets/index.ts']);
+  assert.ok(pack2d.files['GAME_ASSETS_MANIFEST.json']);
+});
+
+test('Preview bridge tracks WebGL passively and published sandbox enables pointer lock', async () => {
+  const { injectBridgeIntoHtml } = await import('../src/utils/previewBundler.ts');
+  const html = injectBridgeIntoHtml('<!doctype html><html><head></head><body></body></html>');
+  assert.ok(html.includes('__nvWebglPatched'));
+  assert.ok(html.includes('webglcontextlost'));
+  assert.ok(html.includes('readPixels'));
+  assert.ok(html.includes('checkWebgl'));
+  assert.ok(!html.includes("canvas.getContext('webgl2') || canvas.getContext('webgl')"));
+
+  const publishedView = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/PublishedSiteView.tsx'),
+    'utf8'
+  );
+  assert.ok(publishedView.includes('allow-pointer-lock'));
+});

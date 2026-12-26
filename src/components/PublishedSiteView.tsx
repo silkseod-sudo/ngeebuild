@@ -83,7 +83,7 @@ export function PublishedSiteView({ slug }: PublishedSiteViewProps) {
         title={site.title}
         srcDoc={site.html}
         // Omit allow-same-origin intentionally so published HTML cannot access Builder's origin or auth session
-        sandbox="allow-scripts allow-forms allow-modals allow-popups"
+        sandbox="allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock"
         className="w-full h-full border-0 bg-white block"
       />
     </div>

@@ -44,7 +44,13 @@ import { GAME_STARTER_TEMPLATES, type GameStarterTemplate } from '../gameTemplat
 import { safeIdToken } from '../services/saasStore';
 import { isReactTsProject } from '../utils/previewBundler';
 
-export type GameStudioCommand = 'pause' | 'resume' | 'restart' | 'toggleDebug' | 'inspectCanvas';
+export type GameStudioCommand =
+  | 'pause'
+  | 'resume'
+  | 'restart'
+  | 'toggleDebug'
+  | 'inspectCanvas'
+  | 'checkWebgl';
 
 type StudioTab = 'skills' | 'director' | 'inspector' | 'runtimes' | 'assets' | 'qa';
 
@@ -56,6 +62,7 @@ interface GameStudioPanelProps {
   runtimeLogs: RuntimeLogEntry[];
   onSendGameCommand: (cmd: GameStudioCommand) => void;
   onInsertAssetFile: (filePath: string, code: string) => void;
+  onInsertAssetFiles?: (files: Record<string, string>) => void;
   onQaReportUpdated: (report: GameQaReport) => void;
   onFixWithAi: (message: string) => void;
   onResumeBuild: (prompt: string) => void;
@@ -129,6 +136,7 @@ export function GameStudioPanel({
   runtimeLogs,
   onSendGameCommand,
   onInsertAssetFile,
+  onInsertAssetFiles,
   onQaReportUpdated,
   onFixWithAi,
   onResumeBuild,
@@ -188,6 +196,20 @@ export function GameStudioPanel({
   const [assetName, setAssetName] = useState('LanternProp');
   const [assetPrompt, setAssetPrompt] = useState('Lentera antik besi berkarat dengan cahaya hangat');
   const [assetGenerating, setAssetGenerating] = useState(false);
+  const [autoInsertAsset, setAutoInsertAsset] = useState(true);
+  const [autoPackRunning, setAutoPackRunning] = useState(false);
+  const [lastAutoPack, setLastAutoPack] = useState<{
+    theme: string;
+    engine: string;
+    assets: Array<{ kind: string; name: string; filePath: string; exportName: string }>;
+    registryPath: string;
+    manifestPath: string;
+  } | null>(null);
+  const [browserWebglInfo, setBrowserWebglInfo] = useState<{
+    supported: boolean;
+    version: string;
+    renderer: string;
+  } | null>(null);
   const [lastAsset, setLastAsset] = useState<AssetGenerationResult | null>(null);
 
   // QA state
@@ -542,15 +564,108 @@ export function GameStudioPanel({
       const data = (await res.json()) as AssetGenerationResult & { error?: string };
       if (!res.ok || !data.ok) throw new Error(data.error || 'Gagal membuat aset.');
       setLastAsset(data);
-      onToast(
-        data.fallbackUsed
-          ? `Aset prosedural lokal dibuat: ${data.filePath}`
-          : `Aset ${data.providerUsed} siap: ${data.filePath}`
-      );
+      if (autoInsertAsset) {
+        onInsertAssetFile(data.filePath, data.code);
+        onToast(`Aset otomatis dibuat & disisipkan: ${data.filePath}`);
+      } else {
+        onToast(
+          data.fallbackUsed
+            ? `Aset prosedural lokal dibuat: ${data.filePath}`
+            : `Aset ${data.providerUsed} siap: ${data.filePath}`
+        );
+      }
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Gagal membuat aset game.');
     } finally {
       setAssetGenerating(false);
+    }
+  };
+
+  const handleGenerateAutoAssetPack = async () => {
+    if (!firebaseUser) {
+      onToast('Silakan masuk terlebih dahulu untuk membuat paket aset otomatis.');
+      return;
+    }
+    setAutoPackRunning(true);
+    try {
+      const token = await safeIdToken(firebaseUser);
+      if (!token) throw new Error('Token sesi tidak valid.');
+      const res = await fetch('/api/game/assets/auto-pack', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          projectName: project.name,
+          description: project.description || '',
+          files: project.files,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        theme: string;
+        engine: string;
+        assets: Array<{ kind: string; name: string; filePath: string; exportName: string }>;
+        registryPath: string;
+        manifestPath: string;
+        files: Record<string, string>;
+      };
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'Gagal membuat paket aset otomatis.');
+      }
+      if (onInsertAssetFiles) {
+        onInsertAssetFiles(data.files);
+      } else {
+        for (const [filePath, code] of Object.entries(data.files)) {
+          onInsertAssetFile(filePath, code);
+        }
+      }
+      setLastAutoPack({
+        theme: data.theme,
+        engine: data.engine,
+        assets: data.assets,
+        registryPath: data.registryPath,
+        manifestPath: data.manifestPath,
+      });
+      onToast(
+        `${data.assets.length} aset + index.ts + manifes (${data.engine}/${data.theme}) otomatis terpasang ke proyek!`
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Gagal membuat paket aset otomatis.');
+    } finally {
+      setAutoPackRunning(false);
+    }
+  };
+
+  const handleProbeAndActivateWebgl = () => {
+    onSendGameCommand('checkWebgl');
+    try {
+      const probeCanvas = document.createElement('canvas');
+      probeCanvas.width = 1;
+      probeCanvas.height = 1;
+      const gl2 = probeCanvas.getContext('webgl2', { failIfMajorPerformanceCaveat: false });
+      const gl1 = gl2
+        ? null
+        : probeCanvas.getContext('webgl', { failIfMajorPerformanceCaveat: false }) ||
+          probeCanvas.getContext('experimental-webgl');
+      const gl = gl2 || (gl1 as WebGLRenderingContext | null);
+      if (gl) {
+        const ext = gl.getExtension('WEBGL_debug_renderer_info');
+        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+        const rendererLabel = String(gl.getParameter(param) || 'GPU Aktif');
+        const version = gl2 ? 'WebGL 2' : 'WebGL 1';
+        gl.getExtension('WEBGL_lose_context')?.loseContext();
+        setBrowserWebglInfo({ supported: true, version, renderer: rendererLabel });
+        onToast(`${version} aktif & terverifikasi (${rendererLabel.slice(0, 40)}).`);
+      } else {
+        setBrowserWebglInfo({ supported: false, version: 'Nonaktif', renderer: 'Tidak tersedia' });
+        onToast('WebGL tidak tersedia di browser ini. Aktifkan akselerasi hardware.');
+      }
+    } catch {
+      setBrowserWebglInfo({ supported: false, version: 'Error', renderer: 'Gagal probing' });
+      onToast('Gagal memeriksa WebGL browser.');
     }
   };
 
@@ -614,6 +729,23 @@ export function GameStudioPanel({
     if (cmd === 'inspect') {
       onSendGameCommand('inspectCanvas');
       pushCmdLog(cmd, 'Perintah uji piksel & metrik dikirim ke pratinjau game.', 'ok');
+      return;
+    }
+
+    if (cmd === 'webgl') {
+      handleProbeAndActivateWebgl();
+      pushCmdLog(
+        cmd,
+        'Pemeriksaan WebGL2/WebGL1 dikirim ke pratinjau dan diverifikasi pada browser.',
+        'ok'
+      );
+      return;
+    }
+
+    if (cmd === 'auto-assets') {
+      pushCmdLog(cmd, 'Membuat dan memasang paket aset otomatis sesuai engine/tema...', 'info');
+      await handleGenerateAutoAssetPack();
+      pushCmdLog(cmd, 'Paket aset otomatis telah disisipkan ke proyek (src/assets/index.ts).', 'ok');
       return;
     }
 
@@ -746,10 +878,13 @@ export function GameStudioPanel({
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
+                <p className="text-[10px] font-mono uppercase tracking-wider text-blue-600 dark:text-cyan-400 mb-0.5">
+                  Track Khusus Game Dev · Terpisah dari 100x Engineer Web Builder
+                </p>
                 <h3 className="text-sm font-semibold">Registry 92 Game Development Skills (10 Three.js + 82 Awesome Gamedev)</h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   {skillPack
-                    ? `Total ${skillPack.totalSkills} skill terverifikasi & aktif · Apache-2.0 License · Router & Engine Support Lengkap`
+                    ? `Total ${skillPack.totalSkills} skill game aktif khusus membangun game 2D/3D · Proyek web & aplikasi memakai 100x Engineer`
                     : 'Memuat 92 skill game development terverifikasi...'}
                 </p>
               </div>
@@ -1267,7 +1402,18 @@ export function GameStudioPanel({
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
                 {[
                   ['Resolusi', telemetry?.canvasFound ? `${telemetry.width}×${telemetry.height}` : '—'],
-                  ['WebGL', telemetry ? (telemetry.hasWebgl ? 'Aktif' : 'Nonaktif') : '—'],
+                  [
+                    'WebGL',
+                    telemetry?.webglContextLost
+                      ? 'Terputus'
+                      : telemetry?.hasWebgl
+                        ? `${telemetry.webglVersion || 'WebGL'} Aktif`
+                        : browserWebglInfo?.supported
+                          ? `Siap (${browserWebglInfo.version})`
+                          : telemetry?.webglSupported
+                            ? `Siap (${telemetry.webglVersion || 'WebGL'})`
+                            : 'Belum Aktif',
+                  ],
                   ['Mode', telemetry?.mode || '—'],
                   ['Level', telemetry?.level ?? '—'],
                   ['Skor', telemetry?.score ?? '—'],
@@ -1290,6 +1436,12 @@ export function GameStudioPanel({
                   </div>
                 ))}
               </div>
+
+              {(telemetry?.webglRenderer || browserWebglInfo?.renderer) && (
+                <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                  GPU / Renderer: {telemetry?.webglRenderer || browserWebglInfo?.renderer}
+                </p>
+              )}
 
               {telemetry?.pixelVariance !== undefined && (
                 <div
@@ -1341,6 +1493,14 @@ export function GameStudioPanel({
                 </button>
                 <button
                   type="button"
+                  onClick={handleProbeAndActivateWebgl}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+                >
+                  <Cpu className="w-3.5 h-3.5" />
+                  <span>Aktifkan &amp; Uji WebGL</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => onSendGameCommand('inspectCanvas')}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
                 >
@@ -1387,6 +1547,66 @@ export function GameStudioPanel({
         {/* TAB 4: ASSET MANAGER */}
         {activeTab === 'assets' && (
           <div className="space-y-4">
+            {/* Automatic Asset Pack Card */}
+            <div className="rounded-xl border border-blue-200 dark:border-cyan-500/35 bg-blue-50/70 dark:bg-cyan-500/10 p-4 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    Assets Otomatis (Zero-404)
+                  </h3>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
+                    Deteksi engine &amp; tema proyek secara otomatis, lalu buat dan pasang paket
+                    model 3D / sprite 2D, tekstur PBR, synthesizer Web Audio, <code>src/assets/index.ts</code>,
+                    dan manifes dalam satu klik.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={autoPackRunning}
+                  onClick={() => void handleGenerateAutoAssetPack()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 dark:bg-cyan-500 dark:hover:bg-cyan-400 text-white dark:text-[#07090d] cursor-pointer disabled:opacity-50 shrink-0"
+                >
+                  {autoPackRunning ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5" />
+                  )}
+                  <span>{autoPackRunning ? 'Memasang Aset...' : 'Pasang Paket Otomatis'}</span>
+                </button>
+              </div>
+
+              {lastAutoPack && (
+                <div className="rounded-lg bg-white/90 dark:bg-[#0d1118] border border-slate-200 dark:border-slate-800 p-3 space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    <span>
+                      Engine: <strong className="text-slate-800 dark:text-white">{lastAutoPack.engine}</strong>
+                    </span>
+                    <span>
+                      Tema: <strong className="text-slate-800 dark:text-white">{lastAutoPack.theme}</strong>
+                    </span>
+                  </div>
+                  <ul className="space-y-1 font-mono text-[11px] text-slate-700 dark:text-slate-200">
+                    {lastAutoPack.assets.map((item) => (
+                      <li key={item.filePath} className="flex items-center justify-between gap-2">
+                        <span className="truncate">{item.filePath}</span>
+                        <span className="text-[10px] text-emerald-600 dark:text-emerald-400 shrink-0">
+                          Terpasang
+                        </span>
+                      </li>
+                    ))}
+                    <li className="flex items-center justify-between gap-2 text-blue-600 dark:text-cyan-400">
+                      <span className="truncate">{lastAutoPack.registryPath}</span>
+                      <span className="text-[10px] shrink-0">Registry</span>
+                    </li>
+                    <li className="flex items-center justify-between gap-2 text-blue-600 dark:text-cyan-400">
+                      <span className="truncate">{lastAutoPack.manifestPath}</span>
+                      <span className="text-[10px] shrink-0">Manifes</span>
+                    </li>
+                  </ul>
+                </div>
+              )}
+            </div>
+
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] p-4 space-y-2.5">
               <h3 className="text-sm font-semibold">Status Generator Aset</h3>
               <div className="space-y-1.5">
@@ -1470,6 +1690,16 @@ export function GameStudioPanel({
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#161b25] text-xs resize-none focus:outline-none focus:border-blue-500"
                 />
               </div>
+
+              <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={autoInsertAsset}
+                  onChange={(e) => setAutoInsertAsset(e.target.checked)}
+                  className="rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500"
+                />
+                <span>Otomatis sisipkan file aset langsung ke proyek</span>
+              </label>
 
               <button
                 type="submit"

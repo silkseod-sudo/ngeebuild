@@ -12,9 +12,9 @@ export interface VirtualBundleResult {
   externals?: string[];
 }
 
-const MAX_FILES = 60;
+const MAX_FILES = 120;
 const MAX_FILE_BYTES = 250_000;
-const MAX_TOTAL_BYTES = 2_000_000;
+const MAX_TOTAL_BYTES = 4_000_000;
 
 // Explicit allowlist of browser-safe ESM packages resolved via esm.sh in sandboxed preview
 // Using ?external=react,react-dom guarantees every package shares ONE exact React 19 singleton.
@@ -574,6 +574,258 @@ export function resolveVirtualModule(
   return null;
 }
 
+const BARREL_CODE_FILE_RE = /\.(tsx|ts|jsx|js|mjs)$/i;
+
+function sanitizeExportIdentifier(raw: string): string {
+  const cleaned = raw.replace(/[^A-Za-z0-9_$]/g, '');
+  if (!cleaned) return 'ModuleExport';
+  return /^\d/.test(cleaned) ? `_${cleaned}` : cleaned;
+}
+
+function extractSimpleExportNames(source: string): { named: string[]; hasDefault: boolean } {
+  const named = new Set<string>();
+  const hasDefault = /\bexport\s+default\b/.test(source);
+
+  const declRe = /\bexport\s+(?:async\s+)?(?:function|class|const|let|var|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)/g;
+  let m: RegExpExecArray | null;
+  while ((m = declRe.exec(source)) !== null) {
+    named.add(m[1]);
+  }
+
+  const braceRe = /\bexport\s+\{([^}]+)\}(?!\s*from\b)/g;
+  while ((m = braceRe.exec(source)) !== null) {
+    const items = m[1].split(',');
+    for (const rawItem of items) {
+      const cleaned = rawItem.replace(/\btype\s+/g, '').trim();
+      if (!cleaned) continue;
+      const parts = cleaned.split(/\s+as\s+/i).map((p) => p.trim());
+      const exported = parts[1] || parts[0];
+      if (exported && exported !== 'default' && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(exported)) {
+        named.add(exported);
+      }
+    }
+  }
+
+  return { named: Array.from(named), hasDefault };
+}
+
+function findDirectoryChildrenForBarrel(
+  dirBase: string,
+  fileMap: Record<string, string>
+): string[] {
+  const normalizedDir = normalizeVirtualPath(dirBase);
+  if (!normalizedDir) return [];
+  const lowerDir = normalizedDir.toLowerCase();
+  const prefix = `${lowerDir}/`;
+
+  return Object.keys(fileMap)
+    .filter((filePath) => {
+      const lower = filePath.toLowerCase();
+      if (!lower.startsWith(prefix)) return false;
+      if (isDevToolPath(filePath) || /\.d\.ts$/i.test(filePath)) return false;
+      const rest = filePath.slice(prefix.length);
+      if (rest.includes('/')) return false; // only direct child modules
+      if (/^index\.(tsx|ts|jsx|js|mjs)$/i.test(rest)) return false;
+      return BARREL_CODE_FILE_RE.test(rest);
+    })
+    .sort((a, b) => a.localeCompare(b));
+}
+
+function buildBarrelSourceForDirectory(
+  dirBase: string,
+  children: string[],
+  fileMap: Record<string, string>
+): string {
+  const usedExports = new Set<string>();
+  const lines: string[] = [
+    `// Auto-synthesized barrel for "${dirBase}" (missing index.ts recovered safely).`,
+  ];
+
+  for (const childPath of children) {
+    const source = fileMap[childPath] || '';
+    const relName = path.posix.basename(childPath).replace(/\.(tsx|ts|jsx|js|mjs)$/i, '');
+    const importSpec = `./${relName}`;
+    const { named, hasDefault } = extractSimpleExportNames(source);
+
+    const safeNamed: string[] = [];
+    for (const sym of named) {
+      if (!usedExports.has(sym)) {
+        usedExports.add(sym);
+        safeNamed.push(sym);
+      }
+    }
+    if (safeNamed.length > 0) {
+      lines.push(`export { ${safeNamed.join(', ')} } from '${importSpec}';`);
+    }
+
+    if (hasDefault) {
+      const alias = sanitizeExportIdentifier(relName);
+      if (!usedExports.has(alias)) {
+        usedExports.add(alias);
+        lines.push(`export { default as ${alias} } from '${importSpec}';`);
+      }
+    }
+  }
+
+  return `${lines.join('\n')}\n`;
+}
+
+/**
+ * Generates missing directory barrel index.ts files (e.g. src/pages/index.ts) when
+ * project modules import a folder path like "./pages" and child files already exist inside it.
+ */
+export function repairMissingBarrelIndexes(files: Record<string, string>): {
+  files: Record<string, string>;
+  createdBarrels: string[];
+} {
+  const nextFiles: Record<string, string> = { ...files };
+  const createdBarrels: string[] = [];
+  const importRe = /(?:from|import)\s*['"]((?:@\/|\.\.?\/)[^'"]+)['"]/g;
+
+  for (const [importer, content] of Object.entries(files)) {
+    if (!BARREL_CODE_FILE_RE.test(importer)) continue;
+    let m: RegExpExecArray | null;
+    while ((m = importRe.exec(content)) !== null) {
+      const spec = m[1];
+      if (resolveVirtualModule(spec, importer, nextFiles)) continue;
+
+      const candidateBases = buildCandidateBases(spec, importer);
+      for (const base of candidateBases) {
+        const clean = normalizeVirtualPath(base);
+        if (!clean) continue;
+        const children = findDirectoryChildrenForBarrel(clean, nextFiles);
+        if (children.length === 0) continue;
+        const actualDir = path.posix.dirname(children[0]);
+        const barrelPath = `${actualDir}/index.ts`;
+        if (!(barrelPath in nextFiles)) {
+          nextFiles[barrelPath] = buildBarrelSourceForDirectory(actualDir, children, nextFiles);
+          createdBarrels.push(barrelPath);
+        }
+        break;
+      }
+    }
+  }
+
+  return { files: nextFiles, createdBarrels };
+}
+
+function buildCandidateBases(specifier: string, importer: string): string[] {
+  const fromDir = importer ? path.posix.dirname(importer) : '';
+  const bases: string[] = [];
+
+  if (specifier.startsWith('@/')) {
+    const rest = specifier.slice(2);
+    bases.push(`src/${rest}`, rest);
+  } else if (specifier.startsWith('./') || specifier.startsWith('../')) {
+    const joined = path.posix.normalize(path.posix.join(fromDir, specifier));
+    bases.push(joined);
+    // Recover common AI path drift: "./src/pages" from inside src/App.tsx or "./pages" from root when src/pages exists
+    if (joined.startsWith('src/src/')) {
+      bases.push(joined.slice(4));
+    } else if (!joined.startsWith('src/')) {
+      bases.push(`src/${joined}`);
+    } else if (joined.startsWith('src/')) {
+      bases.push(joined.slice(4));
+    }
+  }
+  return Array.from(new Set(bases));
+}
+
+function findSimilarVirtualFiles(specifier: string, fileMap: Record<string, string>): string[] {
+  const cleaned = specifier
+    .replace(/^@\//, '')
+    .replace(/^\.\//, '')
+    .replace(/^(\.\.\/)+/, '')
+    .replace(/\.(tsx|ts|jsx|js|mjs|css|json)$/i, '')
+    .toLowerCase();
+  const base = path.posix.basename(cleaned);
+  if (!cleaned && !base) return [];
+
+  const matches = Object.keys(fileMap).filter((f) => {
+    const lower = f.toLowerCase();
+    return (
+      lower.includes(cleaned) ||
+      (base.length >= 2 && lower.includes(base))
+    );
+  });
+  return matches.slice(0, 4);
+}
+
+function resolvePreviewModuleWithFallbacks(
+  specifier: string,
+  importer: string,
+  virtualFiles: Record<string, string>,
+  warnings: string[]
+): string | null {
+  // 1) Strict exact match first
+  const exact = resolveVirtualModule(specifier, importer, virtualFiles);
+  if (exact) return exact;
+
+  // Build lowercase index once per miss
+  const lowerMap = new Map<string, string>();
+  for (const key of Object.keys(virtualFiles)) {
+    lowerMap.set(key.toLowerCase(), key);
+  }
+
+  const candidateBases = buildCandidateBases(specifier, importer);
+  for (const base of candidateBases) {
+    const clean = normalizeVirtualPath(base);
+    if (!clean) continue;
+
+    const candidates = [
+      clean,
+      `${clean}.tsx`,
+      `${clean}.ts`,
+      `${clean}.jsx`,
+      `${clean}.js`,
+      `${clean}.mjs`,
+      `${clean}.json`,
+      `${clean}.css`,
+      `${clean}/index.tsx`,
+      `${clean}/index.ts`,
+      `${clean}/index.jsx`,
+      `${clean}/index.js`,
+    ];
+    if (/\.(?:m?js|jsx)$/i.test(clean)) {
+      const stripped = clean.replace(/\.(?:m?js|jsx)$/i, '');
+      candidates.push(`${stripped}.ts`, `${stripped}.tsx`, `${stripped}.jsx`, `${stripped}.js`);
+    }
+
+    // 2) Exact match across src/-normalized fallback bases
+    for (const c of candidates) {
+      if (Object.prototype.hasOwnProperty.call(virtualFiles, c)) {
+        warnings.push(`${importer}: Import "${specifier}" dipetakan otomatis ke "${c}".`);
+        return c;
+      }
+    }
+
+    // 3) Case-insensitive match
+    for (const c of candidates) {
+      const ci = lowerMap.get(c.toLowerCase());
+      if (ci) {
+        warnings.push(`${importer}: Import "${specifier}" dicocokkan case-insensitive ke "${ci}".`);
+        return ci;
+      }
+    }
+
+    // 4) Auto-synthesize missing directory barrel (e.g. "./pages" -> src/pages/index.ts)
+    const children = findDirectoryChildrenForBarrel(clean, virtualFiles);
+    if (children.length > 0) {
+      const actualDir = path.posix.dirname(children[0]);
+      const barrelPath = `${actualDir}/index.ts`;
+      if (!Object.prototype.hasOwnProperty.call(virtualFiles, barrelPath)) {
+        virtualFiles[barrelPath] = buildBarrelSourceForDirectory(actualDir, children, virtualFiles);
+        warnings.push(
+          `${importer}: Barrel "${barrelPath}" dibuat otomatis dari ${children.length} file di "${actualDir}/" untuk import "${specifier}".`
+        );
+      }
+      return barrelPath;
+    }
+  }
+
+  return null;
+}
+
 const DEPRECATED_THREE_GEOMS =
   /\b(Box|Sphere|Plane|Cylinder|Cone|Torus|TorusKnot|Ring|Circle|Dodecahedron|Icosahedron|Octahedron|Tetrahedron|Capsule|Tube|Shape|Extrude|Lathe|Edges|Wireframe|Polyhedron)BufferGeometry\b/g;
 
@@ -810,14 +1062,24 @@ export async function bundleVirtualReactProject(
           };
         }
 
-        // Resolve relative or @/ virtual imports inside the project map only
+        // Resolve relative or @/ virtual imports inside the project map (with barrel & casing recovery)
         if (spec.startsWith('./') || spec.startsWith('../') || spec.startsWith('@/')) {
-          const resolved = resolveVirtualModule(spec, args.importer, virtualFiles);
+          const resolved = resolvePreviewModuleWithFallbacks(
+            spec,
+            args.importer,
+            virtualFiles,
+            entryWarnings
+          );
           if (!resolved) {
+            const similar = findSimilarVirtualFiles(spec, virtualFiles);
+            const hint =
+              similar.length > 0
+                ? ` File serupa: ${similar.join(', ')}.`
+                : ` Buat file atau barrel "${spec}/index.ts" dengan export yang dibutuhkan.`;
             return {
               errors: [
                 {
-                  text: `Import lokal "${spec}" dari "${args.importer || entryFile}" tidak ditemukan di file proyek.`,
+                  text: `Import lokal "${spec}" dari "${args.importer || entryFile}" tidak ditemukan di file proyek.${hint}`,
                 },
               ],
             };

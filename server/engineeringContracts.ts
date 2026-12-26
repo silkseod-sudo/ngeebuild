@@ -64,6 +64,7 @@ export interface RequirementAnalysisResult {
   };
   stackReason: string;
   engineeringSkillMode?: string;
+  skillTrack?: '100x-engineer' | 'gamedev';
   verifyEnabled?: boolean;
   judgeRounds?: number;
   soloMode?: boolean;
