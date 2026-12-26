@@ -644,32 +644,15 @@ ${modeNote}
 
 ${threejsRules}
 
-OUTPUT FORMAT (STRICT — NO markdown code fences around tags):
+OUTPUT FORMAT (STRICT — ENTRY-FIRST ORDER, NO markdown code fences around tags):
+ALWAYS emit the core entry files FIRST in this exact order so the project is ALWAYS runnable even on tight output budgets:
 <title>Judul Game 2-4 kata</title>
 <summary>Ringkasan singkat 1-2 kalimat mengenai game, kontrol, level, dan fitur yang dibangun.</summary>
 <file path="index.html">
 ...complete HTML with <div id="root"></div> and viewport meta...
 </file>
 <file path="src/index.css">
-...clean styling (no backdrop-blur over WebGL canvas — use crisp solid/rgba panels)...
-</file>
-<file path="src/game/random.ts">
-...seeded mulberry32 RNG helper...
-</file>
-<file path="src/game/audio.ts">
-...procedural Web Audio SFX/ambience synthesizer with unlock & mute...
-</file>
-<file path="src/game/types.ts">
-...typed game state, entities, HUD snapshot, level config...
-</file>
-<file path="src/game/assets.ts">
-...procedural CanvasTextures & multi-part composite THREE.Group factories (if 3D)...
-</file>
-<file path="src/game/engine.ts">
-...self-contained GameEngine class with loop, controls (keyboard+mouse+touch+gamepad), AI, physics/collision, levels, save/load localStorage, dispose(), window.__nvGame hook...
-</file>
-<file path="src/App.tsx">
-...minimal clean UI shell: isolated viewport canvas container + start overlay + minimal HUD + inventory/level badge + pause/gameover/win modals + mobile touch controls...
+...clean styling with html, body, #root { width:100%; height:100%; margin:0; padding:0; overflow:hidden; } (no backdrop-blur over WebGL canvas)...
 </file>
 <file path="src/main.tsx">
 import { StrictMode } from 'react';
@@ -686,6 +669,12 @@ if (container) {
   );
 }
 </file>
+<file path="src/App.tsx">
+...compact clean UI shell: isolated viewport canvas container + start overlay + minimal HUD + inventory/level badge + pause/gameover/win modals + mobile touch controls...
+</file>
+<file path="src/game/engine.ts">
+...compact self-contained GameEngine class (~250-400 lines) with seeded mulberry32 RNG, Web Audio SFX (unlock+mute), procedural textures & multi-part composite models (if 3D), lighting/RoomEnvironment, loop, controls (keyboard+mouse+touch+gamepad), AI, physics/collision, levels, save/load localStorage, dispose(), window.__nvGame hook...
+</file>
 <suggestions>
 - Saran peningkatan game 1 (maks 12 kata)
 - Saran peningkatan game 2 (maks 12 kata)
@@ -698,7 +687,7 @@ ALLOWED EXTERNAL PACKAGES (ONLY these may be imported):
 - lil-gui, cannon-es, simplex-noise, gsap, howler, stats.js, canvas-confetti, zustand, matter-js, lucide-react, clsx, tailwind-merge
 
 CRITICAL RULES:
-1. Emit 100% complete file contents. NEVER write placeholders like "// ... rest of code". Keep each file crisp, modular, and under ~450 lines so the full response finishes cleanly without truncation.
+1. Emit 100% complete file contents. NEVER write placeholders like "// ... rest of code". Prefer the 5 core files above (~350-650 lines total) so every build completes cleanly without truncation — do NOT emit separate bulky random.ts/assets.ts/audio.ts files BEFORE src/main.tsx, src/App.tsx, and src/game/engine.ts!
 2. Ensure full playable state machine: 'title' -> 'playing' -> 'paused' / 'gameover' / 'victory', with instant Retry / Next Level.
 3. Always verify every local import path & export name (default vs named) matches an emitted or existing file before closing your response.
 4. Always set html, body, #root { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; } in src/index.css so WebGL canvas never collapses to 0px height.

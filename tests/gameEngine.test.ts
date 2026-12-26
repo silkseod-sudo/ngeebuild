@@ -19,6 +19,9 @@ import { runGameQaSuite } from '../server/gameQaEngine.ts';
 import {
   buildAutoRepairPrompt,
   buildCompactRepairSystemInstruction,
+  buildMissingEntryContinuationInstruction,
+  extractExportSummary,
+  hasReactEntryFile,
   orchestrateBuildRequest,
   validateGeneratedOutput,
 } from '../server/aiOrchestrator.ts';
@@ -493,4 +496,40 @@ test('bundler normalizes Three.js r184 addon extensions, legacy APIs, TS .js imp
   assert.ok(repairPrompt.includes('TRUNCATED FILES'));
   assert.ok(repairPrompt.includes('src/game/engine.ts'));
 });
+
+test('missing-entry detection and entry-first Game Director order prevent incomplete builds', () => {
+  const partialFiles = {
+    'index.html': '<!doctype html><html><body><div id="root"></div></body></html>',
+    'src/index.css': 'html,body,#root{width:100%;height:100%;margin:0;}',
+    'src/game/random.ts': 'export function mulberry32(seed: number) { return () => seed; }',
+    'src/game/assets.ts': 'export function createWoodTexture() { return null; } export class PropFactory {}',
+    'src/game/audio.ts': 'export default class AudioEngine { play() {} } export const sfx = 1;',
+  };
+  assert.equal(hasReactEntryFile(partialFiles), false);
+  assert.equal(
+    hasReactEntryFile({ ...partialFiles, 'src/main.tsx': 'console.log(1);' }),
+    true
+  );
+
+  const summary = extractExportSummary(partialFiles);
+  assert.ok(summary.includes('src/game/random.ts: mulberry32'));
+  assert.ok(summary.includes('src/game/assets.ts: createWoodTexture, PropFactory'));
+  assert.ok(summary.includes('AudioEngine'));
+  assert.ok(summary.includes('default'));
+
+  const contPrompt = buildMissingEntryContinuationInstruction(partialFiles, false);
+  assert.ok(contPrompt.includes('src/game/engine.ts'));
+  assert.ok(contPrompt.includes('src/App.tsx'));
+  assert.ok(contPrompt.includes('src/main.tsx'));
+  assert.ok(contPrompt.includes('mulberry32'));
+
+  const plan = buildGameDirectorPlan({ prompt: 'Buat game horror 3D 5 level dengan monster AI' });
+  const sys = buildGameDirectorSystemInstruction(plan, false);
+  const idxMain = sys.indexOf('<file path="src/main.tsx">');
+  const idxApp = sys.indexOf('<file path="src/App.tsx">');
+  const idxEngine = sys.indexOf('<file path="src/game/engine.ts">');
+  assert.ok(idxMain > 0 && idxApp > idxMain && idxEngine > idxApp, 'Expected entry-first order: main -> App -> engine');
+  assert.ok(!sys.includes('<file path="src/game/random.ts">'));
+});
+
 

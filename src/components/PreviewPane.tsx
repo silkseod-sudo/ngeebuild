@@ -270,30 +270,47 @@ export function PreviewPane({
             </p>
           </div>
         ) : isReactTs && bundleError ? (
-          <div className="flex-1 flex flex-col items-center justify-center text-center px-6 bg-red-50/90 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 rounded-xl gap-3">
-            <p className="text-sm font-semibold text-red-900 dark:text-red-200">
-              Error kompilasi React + TypeScript
-            </p>
-            <pre className="max-w-xl w-full text-left font-mono text-[11px] bg-white/90 dark:bg-[#0d1117] border border-red-200/80 dark:border-red-900/50 rounded-lg p-3 overflow-auto max-h-48 text-red-700 dark:text-red-300 whitespace-pre-wrap">
-              {bundleError}
-            </pre>
-            <button
-              type="button"
-              onClick={() =>
-                onFixError({
-                  id: `compile_${Date.now()}`,
-                  level: 'error',
-                  message: bundleError,
-                  source: 'esbuild',
-                  timestamp: Date.now(),
-                })
-              }
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer"
-            >
-              <Wrench className="w-3.5 h-3.5" />
-              <span>Perbaiki otomatis dengan AI</span>
-            </button>
-          </div>
+          (() => {
+            const isMissingEntry = /tidak ditemukan entry point/i.test(bundleError);
+            return (
+              <div className="flex-1 flex flex-col items-center justify-center text-center px-6 bg-red-50/90 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 rounded-xl gap-3">
+                <p className="text-sm font-semibold text-red-900 dark:text-red-200">
+                  {isMissingEntry
+                    ? 'File utama game belum lengkap'
+                    : 'Error kompilasi React + TypeScript'}
+                </p>
+                {isMissingEntry && (
+                  <p className="max-w-md text-xs text-red-800/80 dark:text-red-200/80">
+                    AI sebelumnya berhenti sebelum membuat file utama (engine.ts / App.tsx / main.tsx).
+                    Klik tombol di bawah untuk melengkapinya tanpa menghapus file helper yang sudah ada.
+                  </p>
+                )}
+                <pre className="max-w-xl w-full text-left font-mono text-[11px] bg-white/90 dark:bg-[#0d1117] border border-red-200/80 dark:border-red-900/50 rounded-lg p-3 overflow-auto max-h-48 text-red-700 dark:text-red-300 whitespace-pre-wrap">
+                  {bundleError}
+                </pre>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onFixError({
+                      id: `compile_${Date.now()}`,
+                      level: 'error',
+                      message: bundleError,
+                      source: 'esbuild',
+                      timestamp: Date.now(),
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <Wrench className="w-3.5 h-3.5" />
+                  <span>
+                    {isMissingEntry
+                      ? 'Lengkapi file utama dengan AI'
+                      : 'Perbaiki otomatis dengan AI'}
+                  </span>
+                </button>
+              </div>
+            );
+          })()
         ) : isReactTs && !srcDoc ? (
           <div className="flex-1 flex flex-col items-center justify-center text-center px-6 bg-white/80 dark:bg-[#11141b]/80 border border-slate-200 dark:border-slate-800 rounded-xl">
             <p className="text-sm font-medium text-slate-700 dark:text-slate-300">

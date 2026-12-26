@@ -792,3 +792,81 @@ export function buildAutoRepairPrompt(errors: ValidationIssue[], truncatedFiles:
   );
 }
 
+const KNOWN_REACT_ENTRY_REGEX =
+  /^(?:src\/)?(?:main|index|app)\.(?:tsx|jsx|ts|js)$/i;
+
+export function hasReactEntryFile(files: Record<string, string>): boolean {
+  for (const key of Object.keys(files)) {
+    const clean = key.replace(/^\/+/, '');
+    if (KNOWN_REACT_ENTRY_REGEX.test(clean)) return true;
+  }
+  const indexHtml = files['index.html'] || '';
+  const scriptMatches = Array.from(
+    indexHtml.matchAll(/<script\b[^>]*src=["']([^"']+)["'][^>]*>/gi)
+  );
+  for (const m of scriptMatches) {
+    const rawSrc = m[1].trim().replace(/^\.?\/+/, '');
+    if (rawSrc && rawSrc in files) return true;
+  }
+  return false;
+}
+
+export function extractExportSummary(files: Record<string, string>): string {
+  const lines: string[] = [];
+  for (const [filePath, content] of Object.entries(files)) {
+    if (!/\.(?:tsx?|jsx?|mjs)$/i.test(filePath)) continue;
+    const exportsSet = new Set<string>();
+    const namedRegex =
+      /\bexport\s+(?:async\s+)?(?:function|const|let|class|interface|type|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)/g;
+    let m: RegExpExecArray | null;
+    while ((m = namedRegex.exec(content)) !== null) {
+      exportsSet.add(m[1]);
+    }
+    const braceRegex = /\bexport\s*\{([^}]+)\}/g;
+    while ((m = braceRegex.exec(content)) !== null) {
+      for (const part of m[1].split(',')) {
+        const name = part.trim().split(/\s+as\s+/i).pop()?.trim();
+        if (name && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name)) {
+          exportsSet.add(name);
+        }
+      }
+    }
+    const defaultMatch = content.match(
+      /\bexport\s+default\s+(?:async\s+)?(?:function|class)\s+([A-Za-z_$][A-Za-z0-9_$]*)/
+    );
+    if (defaultMatch) exportsSet.add(`default (${defaultMatch[1]})`);
+    else if (/\bexport\s+default\b/.test(content)) exportsSet.add('default');
+    const summary = exportsSet.size > 0 ? Array.from(exportsSet).slice(0, 12).join(', ') : '(no exports)';
+    lines.push(`- ${filePath}: ${summary}`);
+  }
+  return lines.join('\n');
+}
+
+export function buildMissingEntryContinuationInstruction(
+  files: Record<string, string>,
+  hasEngineFile: boolean
+): string {
+  const exportSummary = extractExportSummary(files);
+  const missingList = [
+    ...(hasEngineFile ? [] : ['src/game/engine.ts']),
+    'src/App.tsx',
+    'src/main.tsx',
+  ];
+  return `You are NgeeVibe Game Director completing an INCOMPLETE React + TypeScript game build.
+The previous generation stopped after writing helper files and did NOT emit the entry point!
+
+EXISTING FILES & EXPORTS (DO NOT rewrite these unless fixing a syntax error):
+${exportSummary || '- (none)'}
+
+YOUR EXACT TASK:
+Emit ONLY the missing core file(s) right now in this order:
+${missingList.map((f, i) => `${i + 1}. ${f}`).join('\n')}
+
+RULES:
+- Import and reuse the existing helper files above using their EXACT exported names (check paths & default vs named exports!).
+- Keep code compact, complete, and immediately playable (~150-350 lines total across the emitted files).
+- Use React 19 + TypeScript + Three.js r184 APIs (BoxGeometry/SphereGeometry, outputColorSpace = THREE.SRGBColorSpace, .js on three/addons/*.js).
+- Provide start overlay, HUD, pause/gameover/victory modals, instant Restart, mobile touch controls, and window.__nvGame hook.
+- Default visible UI copy to Bahasa Indonesia.
+- Output raw <file path="...">...</file> tags directly with NO markdown code fences and NO "// ... rest of code".`;
+}

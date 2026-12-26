@@ -32,6 +32,8 @@ import {
 import {
   buildAutoRepairPrompt,
   buildCompactRepairSystemInstruction,
+  buildMissingEntryContinuationInstruction,
+  hasReactEntryFile,
   orchestrateBuildRequest,
   SPECIALIST_PROFILES,
   validateGeneratedOutput,
@@ -1224,7 +1226,23 @@ async function startServer() {
       };
 
       const textPrompt = buildTextPrompt(body);
-      const initialResult = await runModelGeneration(textPrompt, plan.systemInstruction, true, true);
+      const isRepairingIncompleteProject =
+        hasExistingFiles &&
+        plan.targetStack === 'react-ts' &&
+        isReactProjectFiles(currentFiles) &&
+        !hasReactEntryFile(currentFiles);
+      const initialSystemInstruction = isRepairingIncompleteProject
+        ? buildMissingEntryContinuationInstruction(
+            currentFiles,
+            Object.keys(currentFiles).some((k) => /engine\.[tj]sx?$/i.test(k))
+          )
+        : plan.systemInstruction;
+      const initialResult = await runModelGeneration(
+        textPrompt,
+        initialSystemInstruction,
+        !isRepairingIncompleteProject,
+        true
+      );
       let fullText = initialResult.fullText;
       let promptTokens = initialResult.promptTokens;
       let completionTokens = initialResult.completionTokens;
@@ -1281,6 +1299,61 @@ async function startServer() {
         plan.targetStack === 'react-ts' && !hasReactFiles && 'index.html' in mergedFiles
           ? 'static-web'
           : plan.targetStack;
+
+      // Dedicated continuation pass if model stopped after helper files (e.g. random/assets/audio) before emitting engine/App/main
+      if (
+        effectiveStack === 'react-ts' &&
+        !hasReactEntryFile(mergedFiles) &&
+        !clientClosed
+      ) {
+        const hasEngineFile = Object.keys(mergedFiles).some((k) => /engine\.[tj]sx?$/i.test(k));
+        writeSse(res, {
+          type: 'status',
+          message: `Melengkapi file utama game (${hasEngineFile ? 'App.tsx, main.tsx' : 'engine.ts, App.tsx, main.tsx'})...`,
+        });
+        try {
+          const contPrompt = buildTextPrompt({
+            ...body,
+            currentFiles: mergedFiles,
+            errorContext: undefined,
+            prompt:
+              `The previous step stopped before emitting the entry point. Keep ALL existing files intact and emit ONLY the missing core files (${hasEngineFile ? '' : 'src/game/engine.ts, '}src/App.tsx, src/main.tsx) wiring up the existing helper exports cleanly. Original request: ${prompt || 'Build a complete playable game'}`,
+          });
+          const contResult = await runModelGeneration(
+            contPrompt,
+            buildMissingEntryContinuationInstruction(mergedFiles, hasEngineFile),
+            false,
+            true
+          );
+          promptTokens += contResult.promptTokens;
+          completionTokens += contResult.completionTokens;
+          totalTokens += contResult.totalTokens;
+          estimatedUsage = estimatedUsage || contResult.estimatedUsage;
+
+          const parsedCont = parseGeneratedFilesDetailed(contResult.fullText);
+          truncatedFiles = Array.from(new Set([...truncatedFiles, ...parsedCont.truncatedFiles]));
+          const contKeys = Object.keys(parsedCont.files);
+          if (contKeys.length > 0) {
+            mergedFiles = { ...mergedFiles, ...parsedCont.files };
+            changedFiles = Array.from(new Set([...changedFiles, ...contKeys]));
+            const contScaffold = ensureMinimalProjectScaffold(mergedFiles, effectiveStack, prelimTitle);
+            if (contScaffold.addedPaths.length > 0) {
+              mergedFiles = contScaffold.files;
+              changedFiles = Array.from(new Set([...changedFiles, ...contScaffold.addedPaths]));
+            }
+            const contEntryFix = repairReactEntryInFiles(mergedFiles);
+            if (contEntryFix.repairedPath) {
+              mergedFiles = contEntryFix.files;
+              if (!changedFiles.includes(contEntryFix.repairedPath)) {
+                changedFiles.push(contEntryFix.repairedPath);
+              }
+            }
+            entryAutoRepaired = true;
+          }
+        } catch (contErr) {
+          console.warn('Missing-entry continuation pass failed:', sanitizeErrorMessage(contErr));
+        }
+      }
 
       writeSse(res, {
         type: 'status',

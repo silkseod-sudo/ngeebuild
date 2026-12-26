@@ -1175,6 +1175,7 @@ function BuilderApp() {
 
   const handleFixError = (errorEntry: RuntimeLogEntry) => {
     if (!activeProject || isGenerating) return;
+    const isMissingEntry = /tidak ditemukan entry point/i.test(errorEntry.message || '');
     const details = `${errorEntry.message}${
       errorEntry.source
         ? ` (${errorEntry.source}${errorEntry.line ? `:${errorEntry.line}` : ''})`
@@ -1182,7 +1183,9 @@ function BuilderApp() {
     }`;
     void runBuildRequest(
       activeProject,
-      'Perbaiki error runtime ini dan pastikan seluruh interaksi DOM berjalan lancar.',
+      isMissingEntry
+        ? 'Lengkapi file utama yang hilang (src/game/engine.ts jika belum ada, src/App.tsx, dan src/main.tsx) dengan tetap memakai seluruh file helper yang sudah ada. Jangan tulis ulang file yang sudah lengkap.'
+        : 'Perbaiki error runtime ini dan pastikan seluruh interaksi DOM berjalan lancar.',
       { errorContext: details }
     );
   };
