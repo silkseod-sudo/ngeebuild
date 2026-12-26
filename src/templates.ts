@@ -21,7 +21,7 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
     id: 'focus-tracker',
     name: 'Fokus & Kebiasaan',
     category: 'Produktivitas',
-    summary: 'Timer Pomodoro yang dipadukan dengan tabel kebiasaan mingguan yang tersimpan lokal.',
+    summary: 'Timer fokus Pomodoro plus tracker kebiasaan mingguan yang otomatis kesimpen di browser.',
     prompt: 'Buat aplikasi pelacak Fokus & Kebiasaan dengan timer Pomodoro dan daftar kebiasaan mingguan yang tersimpan di localStorage.',
     files: {
       'index.html': `<!doctype html>
@@ -602,8 +602,8 @@ renderHabits();`,
   {
     id: 'kanban-board',
     name: 'Papan Proyek',
-    category: 'Ruang Kerja',
-    summary: 'Papan tugas tiga kolom yang rapi dengan pencarian, filter prioritas, dan tambah tugas.',
+    category: 'Produktivitas',
+    summary: 'Papan tugas 3 kolom yang rapi—ada fitur cari, filter prioritas, sama tambah tugas cepat.',
     prompt: 'Buat papan proyek Kanban tiga kolom dengan pencarian, filter prioritas, tombol pindah kolom, dan penyimpanan localStorage.',
     files: {
       'index.html': `<!doctype html>
@@ -938,7 +938,7 @@ render();`,
     id: 'invoice-studio',
     name: 'Studio Faktur',
     category: 'Bisnis',
-    summary: 'Faktur klien yang dapat diedit dengan total otomatis, pengaturan pajak, dan tampilan cetak.',
+    summary: 'Bikin tagihan klien yang gampang diedit—total & pajak keitung otomatis, tinggal print atau simpan PDF.',
     prompt: 'Buat pembuat faktur yang dapat diedit dengan item dinamis, perhitungan pajak, pilihan mata uang, dan tombol cetak.',
     files: {
       'index.html': `<!doctype html>
