@@ -378,8 +378,19 @@ export function selectSpecialists(params: {
     chosen.add('deployment');
   }
 
+  const wantsAllSpecialists =
+    /\b(semua\s*skill|seluruh\s*skill|all\s*skills?|semua\s*runtime|all\s*runtimes?|full[- ]?stack|lengkap|end[- ]?to[- ]?end)\b/i.test(
+      text
+    );
+  if (wantsAllSpecialists) {
+    for (const id of Object.keys(SPECIALIST_PROFILES) as SpecialistId[]) {
+      chosen.add(id);
+    }
+  }
+
+  const maxSpecialists = wantsAllSpecialists || params.context.stack === 'empty' ? 12 : 8;
   return Array.from(chosen)
-    .slice(0, 5)
+    .slice(0, maxSpecialists)
     .map((id) => SPECIALIST_PROFILES[id]);
 }
 

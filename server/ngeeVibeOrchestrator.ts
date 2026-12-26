@@ -84,6 +84,7 @@ export function prepareAutonomousBuild(input: OrchestratedBuildInput): Orchestra
     errorContext: input.errorContext,
     isGame: Boolean(orchestrationPlan.gamePlan),
     gameRuntimeMode: orchestrationPlan.gamePlan?.runtimeMode,
+    gameEngine: orchestrationPlan.gamePlan?.smartRoute?.engine,
   });
 
   const layer1SystemInstruction = buildLayer1SystemInstruction({

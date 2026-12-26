@@ -15,9 +15,11 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Server,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Square,
   Terminal,
   Volume2,
   Wrench,
@@ -44,7 +46,7 @@ import { isReactTsProject } from '../utils/previewBundler';
 
 export type GameStudioCommand = 'pause' | 'resume' | 'restart' | 'toggleDebug' | 'inspectCanvas';
 
-type StudioTab = 'skills' | 'director' | 'inspector' | 'assets' | 'qa';
+type StudioTab = 'skills' | 'director' | 'inspector' | 'runtimes' | 'assets' | 'qa';
 
 interface GameStudioPanelProps {
   project: BuilderProject;
@@ -83,10 +85,38 @@ interface AssetGenerationResult {
   dataUrl?: string;
 }
 
+interface RuntimeInstanceSummary {
+  processId: number;
+  instanceId: string;
+  runtimeTarget: string;
+  runtimeCategory: 'web-app' | 'game-2d' | 'game-3d' | 'backend-api';
+  assignedPort: number;
+  status: 'idle' | 'spawning' | 'running' | 'stopped' | 'failed' | 'terminated';
+  uptimeSeconds: number;
+  restartsCount: number;
+  previewUrl: string;
+  logs: Array<{ timestamp: number; level: string; message: string }>;
+}
+
+const RUNTIME_TARGET_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: 'react-vite', label: 'Web App · React + Vite' },
+  { value: 'static-web', label: 'Web App · Static HTML/JS' },
+  { value: 'nextjs', label: 'Web App · Next.js' },
+  { value: 'vue-vite', label: 'Web App · Vue + Vite' },
+  { value: 'threejs-3d', label: 'Game 3D · Three.js r184' },
+  { value: 'phaser-2d', label: 'Game 2D · Phaser 3.90' },
+  { value: 'pixijs-2d', label: 'Game 2D · PixiJS v8' },
+  { value: 'canvas-2d', label: 'Game 2D · Canvas 2D' },
+  { value: 'node-api', label: 'Backend · Node.js API' },
+  { value: 'python', label: 'Backend · Python FastAPI' },
+  { value: 'php-laravel', label: 'Backend · PHP Laravel' },
+];
+
 const TAB_ITEMS: Array<{ id: StudioTab; label: string; icon: typeof Gamepad2 }> = [
   { id: 'skills', label: 'Skills', icon: Layers },
   { id: 'director', label: 'Director', icon: Cpu },
   { id: 'inspector', label: 'Scene', icon: Activity },
+  { id: 'runtimes', label: 'Runtime', icon: Server },
   { id: 'assets', label: 'Aset', icon: Box },
   { id: 'qa', label: 'QA', icon: ShieldCheck },
 ];
@@ -163,6 +193,157 @@ export function GameStudioPanel({
   // QA state
   const [qaRunning, setQaRunning] = useState(false);
   const [qaReport, setQaReport] = useState<GameQaReport | null>(project.lastQaReport ?? null);
+
+  // Multi-Engine Runtime Manager state
+  const [runtimeInstances, setRuntimeInstances] = useState<RuntimeInstanceSummary[]>([]);
+  const [runtimeBusy, setRuntimeBusy] = useState(false);
+  const [runtimeError, setRuntimeError] = useState('');
+  const [selectedNewRuntime, setSelectedNewRuntime] = useState('phaser-2d');
+
+  const loadRuntimeInstances = useCallback(async () => {
+    if (!firebaseUser) {
+      setRuntimeInstances([]);
+      return;
+    }
+    try {
+      const token = await safeIdToken(firebaseUser);
+      if (!token) return;
+      const res = await fetch(
+        `/api/runtime/sandboxes/${encodeURIComponent(project.id)}/instances`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      const data = (await res.json()) as { instances?: RuntimeInstanceSummary[]; error?: string };
+      if (!res.ok) throw new Error(data.error || 'Gagal memuat daftar runtime.');
+      setRuntimeInstances(Array.isArray(data.instances) ? data.instances : []);
+      setRuntimeError('');
+    } catch (err) {
+      setRuntimeError(err instanceof Error ? err.message : 'Gagal memuat runtime.');
+    }
+  }, [firebaseUser, project.id]);
+
+  const handleLaunchMultiEngine = async () => {
+    if (!firebaseUser) {
+      onToast('Silakan masuk terlebih dahulu untuk mengelola runtime multi-engine.');
+      return;
+    }
+    setRuntimeBusy(true);
+    try {
+      const token = await safeIdToken(firebaseUser);
+      if (!token) throw new Error('Sesi tidak valid.');
+      const res = await fetch(
+        `/api/runtime/sandboxes/${encodeURIComponent(project.id)}/launch-multi`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            files: project.files,
+            runtimes: ['react-vite', 'phaser-2d', 'threejs-3d'],
+          }),
+        }
+      );
+      const data = (await res.json()) as { instances?: RuntimeInstanceSummary[]; error?: string };
+      if (!res.ok) throw new Error(data.error || 'Gagal menjalankan multi-engine runtime.');
+      await loadRuntimeInstances();
+      onToast(`3 runtime aktif bersamaan: Web App + Game 2D + Game 3D (${data.instances?.length ?? 3} proses).`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Gagal menjalankan multi-engine runtime.');
+    } finally {
+      setRuntimeBusy(false);
+    }
+  };
+
+  const handleStartSingleRuntime = async (runtimeTarget: string) => {
+    if (!firebaseUser) {
+      onToast('Silakan masuk terlebih dahulu untuk menjalankan runtime.');
+      return;
+    }
+    setRuntimeBusy(true);
+    try {
+      const token = await safeIdToken(firebaseUser);
+      if (!token) throw new Error('Sesi tidak valid.');
+      const res = await fetch(
+        `/api/runtime/sandboxes/${encodeURIComponent(project.id)}/start`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            files: project.files,
+            runtimeTarget,
+            instanceId: runtimeTarget,
+          }),
+        }
+      );
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(data.error || `Gagal menjalankan ${runtimeTarget}.`);
+      await loadRuntimeInstances();
+      onToast(`Runtime ${runtimeTarget} aktif.`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Gagal menjalankan runtime.');
+    } finally {
+      setRuntimeBusy(false);
+    }
+  };
+
+  const handleRuntimeAction = async (
+    action: 'restart' | 'stop',
+    instanceId: string
+  ) => {
+    if (!firebaseUser) return;
+    setRuntimeBusy(true);
+    try {
+      const token = await safeIdToken(firebaseUser);
+      if (!token) throw new Error('Sesi tidak valid.');
+      const res = await fetch(
+        `/api/runtime/sandboxes/${encodeURIComponent(project.id)}/${action}`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ instanceId, files: project.files }),
+        }
+      );
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(data.error || `Gagal ${action} ${instanceId}.`);
+      await loadRuntimeInstances();
+      onToast(`Runtime ${instanceId} berhasil di-${action}.`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Aksi runtime gagal.');
+    } finally {
+      setRuntimeBusy(false);
+    }
+  };
+
+  const handleStopAllRuntimes = async () => {
+    if (!firebaseUser) return;
+    setRuntimeBusy(true);
+    try {
+      const token = await safeIdToken(firebaseUser);
+      if (!token) throw new Error('Sesi tidak valid.');
+      const res = await fetch(
+        `/api/runtime/sandboxes/${encodeURIComponent(project.id)}/stop-all`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+        }
+      );
+      const data = (await res.json()) as { stoppedCount?: number; error?: string };
+      if (!res.ok) throw new Error(data.error || 'Gagal menghentikan semua runtime.');
+      await loadRuntimeInstances();
+      onToast(`${data.stoppedCount ?? 0} runtime dihentikan.`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Gagal menghentikan semua runtime.');
+    } finally {
+      setRuntimeBusy(false);
+    }
+  };
 
   // Engine Compatibility check state
   const [engineCompatRunning, setEngineCompatRunning] = useState(false);
@@ -260,7 +441,8 @@ export function GameStudioPanel({
     void loadSkills();
     void loadAssetStatus();
     void loadDesignCatalog();
-  }, [loadAssetStatus, loadDesignCatalog, loadSkills]);
+    void loadRuntimeInstances();
+  }, [loadAssetStatus, loadDesignCatalog, loadRuntimeInstances, loadSkills]);
 
   const handleOpenSkillDetail = async (skillId: string) => {
     setDetailLoading(true);
@@ -1585,6 +1767,156 @@ export function GameStudioPanel({
                   </div>
                 </div>
               </>
+            )}
+          </div>
+        )}
+
+        {/* TAB: MULTI-ENGINE RUNTIME MANAGER */}
+        {activeTab === 'runtimes' && (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] p-4 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-semibold">Manajer Multi-Engine Runtime</h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Jalankan aplikasi web, game 2D, dan game 3D secara bersamaan pada port &amp; sandbox terisolasi.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={runtimeBusy}
+                    onClick={() => void handleLaunchMultiEngine()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white cursor-pointer disabled:opacity-50"
+                  >
+                    {runtimeBusy ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Play className="w-3.5 h-3.5" />
+                    )}
+                    <span>Jalankan Web + 2D + 3D</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={runtimeBusy || runtimeInstances.length === 0}
+                    onClick={() => void handleStopAllRuntimes()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-40"
+                  >
+                    <Square className="w-3 h-3" />
+                    <span>Stop Semua</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <select
+                  value={selectedNewRuntime}
+                  onChange={(e) => setSelectedNewRuntime(e.target.value)}
+                  className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#161b25] text-xs focus:outline-none focus:border-blue-500"
+                >
+                  {RUNTIME_TARGET_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={runtimeBusy}
+                  onClick={() => void handleStartSingleRuntime(selectedNewRuntime)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 dark:bg-cyan-500 text-white dark:text-[#07090d] hover:opacity-90 cursor-pointer disabled:opacity-50"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Tambah Runtime</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={runtimeBusy}
+                  onClick={() => void loadRuntimeInstances()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Segarkan</span>
+                </button>
+              </div>
+
+              {!firebaseUser && (
+                <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                  Masuk ke akun Anda untuk menjalankan dan memantau proses runtime sandbox terisolasi.
+                </p>
+              )}
+              {runtimeError && (
+                <p className="text-[11px] text-red-600 dark:text-red-400">{runtimeError}</p>
+              )}
+            </div>
+
+            {runtimeInstances.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                Belum ada runtime aktif untuk proyek ini. Klik <strong>Jalankan Web + 2D + 3D</strong> untuk memulai eksekusi bersamaan.
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {runtimeInstances.map((inst) => (
+                  <div
+                    key={inst.instanceId}
+                    className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] p-3.5 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 text-xs font-semibold">
+                          <span className="font-mono">{inst.runtimeTarget}</span>
+                          <span className="text-[11px] font-normal text-slate-500 uppercase">
+                            {inst.runtimeCategory}
+                          </span>
+                          <span
+                            className={`text-[11px] font-mono ${
+                              inst.status === 'running'
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            {inst.status}
+                          </span>
+                        </div>
+                        <p className="text-[11px] font-mono text-slate-500 mt-0.5">
+                          PID {inst.processId} · Port {inst.assignedPort} · Restart {inst.restartsCount}x · Uptime {inst.uptimeSeconds}s
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={runtimeBusy}
+                          onClick={() => void handleRuntimeAction('restart', inst.instanceId)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-40"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>Restart</span>
+                        </button>
+                        {inst.status === 'running' && (
+                          <button
+                            type="button"
+                            disabled={runtimeBusy}
+                            onClick={() => void handleRuntimeAction('stop', inst.instanceId)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-red-200 dark:border-red-900/60 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer disabled:opacity-40"
+                          >
+                            <Square className="w-3 h-3" />
+                            <span>Stop</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {inst.logs.length > 0 && (
+                      <div className="rounded-lg bg-[#0c1018] text-slate-300 font-mono text-[10px] p-2.5 max-h-24 overflow-y-auto space-y-0.5">
+                        {inst.logs.slice(-4).map((l, idx) => (
+                          <div key={idx} className="truncate">
+                            [{l.level}] {l.message}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         )}

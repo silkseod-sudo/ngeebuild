@@ -763,8 +763,30 @@ export function routeEngineeringSkillRequest(params: {
     reasons.push('Router 100x standar untuk build baru end-to-end.');
   }
 
-  if (/\b(mobile|hp|ponsel|touch|game|responsive)\b/i.test(lower)) {
+  if (/\b(mobile|hp|ponsel|touch|game|responsive|web|app|aplikasi)\b/i.test(lower) || !hasFiles) {
     referenceDocs.add('mobile-web');
+  }
+
+  // Automatically engage all active engineering skills & core references for web/app builds
+  const wantsAllSkillsOrBuild =
+    workType === 'full_product' ||
+    workType === 'feature' ||
+    workType === 'fix' ||
+    /\b(semua\s*skill|seluruh\s*skill|all\s*skills?|semua\s*runtime|all\s*runtimes?|web|aplikasi|app)\b/i.test(lower);
+
+  if (wantsAllSkillsOrBuild && verifyEnabled) {
+    for (const coreRef of ['product', 'core', 'build', 'looks', 'polish', 'must-not-break', 'properties']) {
+      referenceDocs.add(coreRef);
+    }
+    const enabledIds = Array.from(engineeringSkillRegistry.values())
+      .filter((s) => s.status === 'active' && s.id !== primarySkillId)
+      .map((s) => s.id as EngineeringSkillId);
+    const mergedCompanions = new Set<EngineeringSkillId>([...companionSkillIds, ...enabledIds]);
+    companionSkillIds.length = 0;
+    companionSkillIds.push(...mergedCompanions);
+    reasons.push(
+      `Orkestrasi multi-skill aktif: seluruh ${1 + companionSkillIds.length} skill engineering aktif dipakai bersama.`
+    );
   }
 
   const skillRec = getEngineeringSkill(primarySkillId);

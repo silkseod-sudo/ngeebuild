@@ -1333,8 +1333,24 @@ function BuilderApp() {
   const handleExportZip = async () => {
     if (!activeProject || Object.keys(activeProject.files).length === 0) return;
     setExportOpen(false);
-    await exportProjectAsZip(activeProject);
-    showToast('Arsip ZIP berhasil diunduh');
+    let prebuiltHtml: string | undefined;
+    if (isReactTsProject(activeProject.files)) {
+      try {
+        const res = await fetch('/api/preview/bundle', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ files: activeProject.files }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { html?: string };
+        if (res.ok && data.html) prebuiltHtml = data.html;
+      } catch {
+        // Still export complete source ZIP with install-and-run scripts
+      }
+    }
+    const result = await exportProjectAsZip(activeProject, { prebuiltHtml });
+    showToast(
+      `ZIP ${result.engine} diunduh · ${result.fileCount} file, ${result.detectedDependencies.length} dependensi${prebuiltHtml ? ', dist siap jalan' : ''}${result.assetCount > 0 ? `, ${result.assetCount} aset` : ''}`
+    );
   };
 
   const handleExportHtml = async () => {
@@ -1764,7 +1780,7 @@ function BuilderApp() {
                   <Download className="w-3.5 h-3.5 text-slate-500" />
                   <div>
                     <div className="font-semibold">Unduh ZIP</div>
-                    <div className="text-[11px] text-slate-500">Semua file sumber + README</div>
+                    <div className="text-[11px] text-slate-500">Sumber, dependensi &amp; aset 3D</div>
                   </div>
                 </button>
                 <button

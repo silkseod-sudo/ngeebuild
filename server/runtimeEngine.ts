@@ -36,13 +36,35 @@ export function safeProjectKey(projectId: string): string {
   return String(projectId || 'default').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'default';
 }
 
-function sandboxKey(ownerId: string, projectId: string): string {
-  return `${safeOwnerHash(ownerId)}:${safeProjectKey(projectId)}`;
+export type RuntimeCategory = 'web-app' | 'game-2d' | 'game-3d' | 'backend-api';
+
+export function classifyRuntimeCategory(runtimeTarget: RuntimeTarget): RuntimeCategory {
+  if (runtimeTarget === 'threejs-3d') return 'game-3d';
+  if (runtimeTarget === 'phaser-2d' || runtimeTarget === 'pixijs-2d' || runtimeTarget === 'canvas-2d') {
+    return 'game-2d';
+  }
+  if (runtimeTarget === 'node-api' || runtimeTarget === 'python' || runtimeTarget === 'php-laravel') {
+    return 'backend-api';
+  }
+  return 'web-app';
 }
 
-export function getIsolatedSandboxDir(ownerId: string, projectId: string): string {
+export function safeRuntimeKey(instanceId?: string): string {
+  if (!instanceId) return 'default';
+  return String(instanceId).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40) || 'default';
+}
+
+function sandboxKey(ownerId: string, projectId: string, instanceId?: string): string {
+  const base = `${safeOwnerHash(ownerId)}:${safeProjectKey(projectId)}`;
+  return instanceId ? `${base}:${safeRuntimeKey(instanceId)}` : base;
+}
+
+export function getIsolatedSandboxDir(ownerId: string, projectId: string, instanceId?: string): string {
   const oHash = safeOwnerHash(ownerId);
   const pKey = safeProjectKey(projectId);
+  if (instanceId) {
+    return path.resolve(SANDBOX_BASE_ROOT, oHash, pKey, 'runtimes', safeRuntimeKey(instanceId));
+  }
   return path.resolve(SANDBOX_BASE_ROOT, oHash, pKey);
 }
 
@@ -113,15 +135,20 @@ export function cleanIsolatedSandbox(ownerId: string, projectId: string): boolea
   return true;
 }
 
-export function allocateIsolatedSandboxSlot(ownerId: string, projectId: string): {
+export function allocateIsolatedSandboxSlot(
+  ownerId: string,
+  projectId: string,
+  instanceId?: string
+): {
   isolationId: string;
   assignedPort: number;
 } {
+  const seed = instanceId ? `${ownerId}:${projectId}:${safeRuntimeKey(instanceId)}` : `${ownerId}:${projectId}`;
   const hash = crypto
     .createHash('sha256')
-    .update(`${ownerId}:${projectId}`)
+    .update(seed)
     .digest('hex');
-  const portOffset = parseInt(hash.slice(0, 4), 16) % 900;
+  const portOffset = parseInt(hash.slice(0, 6), 16) % 900;
   return {
     isolationId: `nv_iso_${hash.slice(0, 12)}`,
     assignedPort: 4100 + portOffset,
@@ -130,10 +157,12 @@ export function allocateIsolatedSandboxSlot(ownerId: string, projectId: string):
 
 export interface SandboxProcessRecord {
   processId: number;
+  instanceId: string;
   ownerId: string;
   projectId: string;
   isolationId: string;
   runtimeTarget: RuntimeTarget;
+  runtimeCategory: RuntimeCategory;
   assignedPort: number;
   status: 'idle' | 'spawning' | 'running' | 'stopped' | 'failed' | 'terminated';
   startedAt: number;
@@ -349,15 +378,60 @@ export function buildSandboxEnvironment(params: {
  * Sandbox Process Manager: Manages isolated virtual processes for each project.
  * Supports start, stop, restart, log appending, and zombie process cleanup.
  */
+function findBestProjectProcess(
+  ownerId: string,
+  projectId: string,
+  instanceId?: string
+): { key: string; proc: SandboxProcessRecord } | null {
+  if (instanceId) {
+    const exactKey = sandboxKey(ownerId, projectId, instanceId);
+    const exact = activeProcessRegistry.get(exactKey);
+    if (exact && exact.ownerId === ownerId) return { key: exactKey, proc: exact };
+    return null;
+  }
+  const legacyKey = sandboxKey(ownerId, projectId);
+  const legacy = activeProcessRegistry.get(legacyKey);
+  if (legacy && legacy.ownerId === ownerId) return { key: legacyKey, proc: legacy };
+
+  let best: { key: string; proc: SandboxProcessRecord } | null = null;
+  for (const [k, proc] of activeProcessRegistry.entries()) {
+    if (proc.ownerId === ownerId && proc.projectId === projectId) {
+      if (!best || proc.updatedAt > best.proc.updatedAt) {
+        best = { key: k, proc };
+      }
+    }
+  }
+  return best;
+}
+
+function allocateUniquePortForOwner(basePort: number, excludeKey?: string): number {
+  const usedPorts = new Set<number>();
+  for (const [k, proc] of activeProcessRegistry.entries()) {
+    if (k !== excludeKey && proc.status === 'running') {
+      usedPorts.add(proc.assignedPort);
+    }
+  }
+  let candidate = basePort;
+  while (usedPorts.has(candidate) && candidate < 5999) {
+    candidate += 1;
+  }
+  return candidate;
+}
+
 export function spawnSandboxProcess(params: {
   ownerId: string;
   projectId: string;
   files: Record<string, string>;
   runtimeTarget: RuntimeTarget;
+  instanceId?: string;
 }): SandboxProcessRecord {
-  const key = sandboxKey(params.ownerId, params.projectId);
+  const instanceId = safeRuntimeKey(params.instanceId || params.runtimeTarget);
+  const key = sandboxKey(params.ownerId, params.projectId, instanceId);
   const existing = activeProcessRegistry.get(key);
-  const { isolationId, assignedPort } = allocateIsolatedSandboxSlot(params.ownerId, params.projectId);
+  const slot = allocateIsolatedSandboxSlot(params.ownerId, params.projectId, instanceId);
+  const assignedPort = allocateUniquePortForOwner(slot.assignedPort, key);
+  const isolationId = slot.isolationId;
+  const runtimeCategory = classifyRuntimeCategory(params.runtimeTarget);
   const dbConfig = resolveSandboxDatabaseConfig(params.ownerId, params.projectId, params.files, params.runtimeTarget);
   const { env } = buildSandboxEnvironment({
     ownerId: params.ownerId,
@@ -373,10 +447,12 @@ export function spawnSandboxProcess(params: {
 
   const record: SandboxProcessRecord = {
     processId,
+    instanceId,
     ownerId: params.ownerId,
     projectId: params.projectId,
     isolationId,
     runtimeTarget: params.runtimeTarget,
+    runtimeCategory,
     assignedPort,
     status: 'running',
     startedAt: now,
@@ -388,7 +464,11 @@ export function spawnSandboxProcess(params: {
     env,
     database: dbConfig,
     logs: [
-      { timestamp: now, level: 'info', message: `Sandbox process initialized (target: ${params.runtimeTarget}, port: ${assignedPort}).` },
+      {
+        timestamp: now,
+        level: 'info',
+        message: `Sandbox runtime [${runtimeCategory}] initialized (target: ${params.runtimeTarget}, instance: ${instanceId}, port: ${assignedPort}).`,
+      },
       { timestamp: now + 5, level: 'stdout', message: `Environment configuration applied: ${Object.keys(env).join(', ')}.` },
     ],
     errorCount: 0,
@@ -398,14 +478,33 @@ export function spawnSandboxProcess(params: {
   return record;
 }
 
+export function spawnMultiEngineWorkspace(params: {
+  ownerId: string;
+  projectId: string;
+  files: Record<string, string>;
+  runtimes: RuntimeTarget[];
+}): SandboxProcessRecord[] {
+  const uniqueTargets = Array.from(new Set(params.runtimes));
+  return uniqueTargets.map((runtimeTarget) =>
+    spawnSandboxProcess({
+      ownerId: params.ownerId,
+      projectId: params.projectId,
+      files: params.files,
+      runtimeTarget,
+      instanceId: runtimeTarget,
+    })
+  );
+}
+
 export function stopSandboxProcess(
   ownerId: string,
   projectId: string,
-  reason = 'Graceful shutdown requested by user.'
+  reason = 'Graceful shutdown requested by user.',
+  instanceId?: string
 ): boolean {
-  const key = sandboxKey(ownerId, projectId);
-  const proc = activeProcessRegistry.get(key);
-  if (!proc) return false;
+  const found = findBestProjectProcess(ownerId, projectId, instanceId);
+  if (!found) return false;
+  const { proc } = found;
 
   proc.status = 'stopped';
   proc.updatedAt = Date.now();
@@ -413,35 +512,75 @@ export function stopSandboxProcess(
   proc.logs.push({
     timestamp: Date.now(),
     level: 'info',
-    message: `Sandbox process stopped: ${reason}`,
+    message: `Sandbox process [${proc.instanceId}] stopped: ${reason}`,
   });
   return true;
+}
+
+export function stopAllProjectRuntimes(
+  ownerId: string,
+  projectId: string,
+  reason = 'Batch shutdown requested by user.'
+): number {
+  let stopped = 0;
+  const now = Date.now();
+  for (const proc of activeProcessRegistry.values()) {
+    if (proc.ownerId === ownerId && proc.projectId === projectId && proc.status === 'running') {
+      proc.status = 'stopped';
+      proc.updatedAt = now;
+      proc.exitCode = 0;
+      proc.logs.push({
+        timestamp: now,
+        level: 'info',
+        message: `Sandbox process [${proc.instanceId}] stopped: ${reason}`,
+      });
+      stopped += 1;
+    }
+  }
+  return stopped;
 }
 
 export function restartSandboxProcess(
   ownerId: string,
   projectId: string,
-  files?: Record<string, string>
+  files?: Record<string, string>,
+  instanceId?: string
 ): SandboxProcessRecord | null {
-  const key = sandboxKey(ownerId, projectId);
-  const existing = activeProcessRegistry.get(key);
-  if (!existing) return null;
+  const found = findBestProjectProcess(ownerId, projectId, instanceId);
+  if (!found) return null;
+  const { proc: existing } = found;
 
-  stopSandboxProcess(ownerId, projectId, 'Restart requested.');
+  stopSandboxProcess(ownerId, projectId, 'Restart requested.', existing.instanceId);
   return spawnSandboxProcess({
     ownerId,
     projectId,
     files: files || {},
     runtimeTarget: existing.runtimeTarget,
+    instanceId: existing.instanceId,
   });
 }
 
-export function getSandboxProcess(ownerId: string, projectId: string): SandboxProcessRecord | null {
-  const key = sandboxKey(ownerId, projectId);
-  const proc = activeProcessRegistry.get(key);
-  if (!proc || proc.ownerId !== ownerId) return null;
-  proc.uptimeSeconds = Math.max(0, Math.floor((Date.now() - proc.startedAt) / 1000));
-  return proc;
+export function getSandboxProcess(
+  ownerId: string,
+  projectId: string,
+  instanceId?: string
+): SandboxProcessRecord | null {
+  const found = findBestProjectProcess(ownerId, projectId, instanceId);
+  if (!found) return null;
+  found.proc.uptimeSeconds = Math.max(0, Math.floor((Date.now() - found.proc.startedAt) / 1000));
+  return found.proc;
+}
+
+export function listProjectSandboxProcesses(ownerId: string, projectId: string): SandboxProcessRecord[] {
+  const list: SandboxProcessRecord[] = [];
+  const now = Date.now();
+  for (const proc of activeProcessRegistry.values()) {
+    if (proc.ownerId === ownerId && proc.projectId === projectId) {
+      proc.uptimeSeconds = Math.max(0, Math.floor((now - proc.startedAt) / 1000));
+      list.push(proc);
+    }
+  }
+  return list.sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 export function listUserSandboxProcesses(ownerId: string): SandboxProcessRecord[] {
@@ -460,11 +599,12 @@ export function appendSandboxProcessLog(
   ownerId: string,
   projectId: string,
   level: SandboxProcessRecord['logs'][number]['level'],
-  message: string
+  message: string,
+  instanceId?: string
 ): void {
-  const key = sandboxKey(ownerId, projectId);
-  const proc = activeProcessRegistry.get(key);
-  if (!proc || proc.ownerId !== ownerId) return;
+  const found = findBestProjectProcess(ownerId, projectId, instanceId);
+  if (!found) return;
+  const { proc } = found;
 
   proc.logs.push({ timestamp: Date.now(), level, message });
   if (proc.logs.length > 200) {
@@ -480,9 +620,10 @@ export function appendSandboxProcessLog(
 export function getSandboxProcessLogs(
   ownerId: string,
   projectId: string,
-  limit = 50
+  limit = 50,
+  instanceId?: string
 ): SandboxProcessRecord['logs'] {
-  const proc = getSandboxProcess(ownerId, projectId);
+  const proc = getSandboxProcess(ownerId, projectId, instanceId);
   if (!proc) return [];
   return proc.logs.slice(-Math.min(limit, 200));
 }
@@ -541,6 +682,8 @@ export async function verifyProjectRuntime(params: {
     params.runtimeTarget === 'react-vite' ||
     params.runtimeTarget === 'static-web' ||
     params.runtimeTarget === 'threejs-3d' ||
+    params.runtimeTarget === 'phaser-2d' ||
+    params.runtimeTarget === 'pixijs-2d' ||
     params.runtimeTarget === 'canvas-2d';
 
   let startupVerified = false;

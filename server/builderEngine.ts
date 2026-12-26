@@ -3,6 +3,7 @@ import {
   type SpecialistProfile,
 } from './aiOrchestrator.ts';
 import { getGameSkillPackSummary } from './gameSkillsRegistry.ts';
+import { getAllNativeToolchainsStatus } from './gameDevRouter.ts';
 import {
   getEngineeringReferenceExcerpt,
   getEngineeringSkillPackSummary,
@@ -16,6 +17,20 @@ import {
   type RequirementAnalysisResult,
   type RuntimeTarget,
 } from './engineeringContracts.ts';
+
+export const ALL_RUNTIME_TARGETS: RuntimeTarget[] = [
+  'react-vite',
+  'static-web',
+  'nextjs',
+  'vue-vite',
+  'node-api',
+  'python',
+  'php-laravel',
+  'threejs-3d',
+  'phaser-2d',
+  'pixijs-2d',
+  'canvas-2d',
+];
 
 export interface McpToolCapability {
   id: string;
@@ -59,13 +74,19 @@ export function detectRequestedRuntime(params: {
   defaultStack: 'react-ts' | 'static-web';
   isGame?: boolean;
   gameRuntimeMode?: 'threejs-3d' | 'canvas-2d';
+  gameEngine?: string;
 }): RuntimeTarget {
   const text = (params.prompt || '').toLowerCase();
   const fileKeys = Object.keys(params.currentFiles || {}).map((k) => k.toLowerCase());
+  const engine = (params.gameEngine || '').toLowerCase();
 
   if (params.isGame) {
+    if (engine === 'phaser' || /\bphaser\b/.test(text)) return 'phaser-2d';
+    if (engine === 'pixijs' || /\bpixi(?:\.?js)?\b/.test(text)) return 'pixijs-2d';
     return params.gameRuntimeMode === 'canvas-2d' ? 'canvas-2d' : 'threejs-3d';
   }
+  if (/\bphaser\b/.test(text)) return 'phaser-2d';
+  if (/\bpixi(?:\.?js)?\b/.test(text)) return 'pixijs-2d';
   if (/\b(laravel|php)\b/.test(text) || fileKeys.some((k) => k.endsWith('.php') || k === 'composer.json')) {
     return 'php-laravel';
   }
@@ -93,6 +114,7 @@ export function analyzeRequirements(params: {
   errorContext?: string;
   isGame?: boolean;
   gameRuntimeMode?: 'threejs-3d' | 'canvas-2d';
+  gameEngine?: string;
 }): RequirementAnalysisResult {
   const text = `${params.prompt || ''} ${params.errorContext || ''}`;
   const lower = text.toLowerCase();
@@ -103,6 +125,7 @@ export function analyzeRequirements(params: {
     defaultStack: params.recommendedStack,
     isGame: params.isGame,
     gameRuntimeMode: params.gameRuntimeMode,
+    gameEngine: params.gameEngine,
   });
 
   const requiresDatabase = /\b(database|db|sql|postgres|mysql|sqlite|firestore|prisma|drizzle|crud|tabel|riwayat|inventori|transaksi|simpan)\b/i.test(text);
@@ -113,7 +136,10 @@ export function analyzeRequirements(params: {
 
   let projectCategory: ProjectCategory = 'website';
   if (requiresGameLoop) {
-    projectCategory = runtimeTarget === 'canvas-2d' ? 'game-2d' : 'game-3d';
+    projectCategory =
+      runtimeTarget === 'canvas-2d' || runtimeTarget === 'phaser-2d' || runtimeTarget === 'pixijs-2d'
+        ? 'game-2d'
+        : 'game-3d';
   } else if (/\b(electron|desktop\s*app|tauri)\b/i.test(lower)) {
     projectCategory = 'desktop-app';
   } else if (/\b(mobile\s*app|pwa|android|ios)\b/i.test(lower)) {
@@ -232,6 +258,7 @@ export function analyzeRequirements(params: {
     errorContext: params.errorContext,
   });
 
+  const gamePackSummary = getGameSkillPackSummary();
   return {
     projectCategory,
     runtimeTarget,
@@ -254,6 +281,8 @@ export function analyzeRequirements(params: {
     judgeRounds: skillRoute.judgeRounds,
     soloMode: skillRoute.soloMode,
     activeEngineeringSkills: [skillRoute.primarySkillId, ...skillRoute.companionSkillIds],
+    activeRuntimeCatalog: [...ALL_RUNTIME_TARGETS],
+    activeGameSkillsCount: gamePackSummary.combinedActiveSkills,
   };
 }
 
@@ -266,12 +295,12 @@ export function buildLayer1SystemInstruction(params: {
 }): string {
   const skillPack = getGameSkillPackSummary();
   const engSkillPack = getEngineeringSkillPackSummary();
+  const nativeToolchains = getAllNativeToolchainsStatus();
   const activeEngMode = params.requirements.engineeringSkillMode || '100x';
+  const activeEngSkills = params.requirements.activeEngineeringSkills || [activeEngMode];
   const primaryEngExcerpt = getEngineeringSkillPromptExcerpt(activeEngMode, 750);
-  const productExcerpt =
-    activeEngMode === '100x-cook' || activeEngMode === '100x-grind'
-      ? getEngineeringReferenceExcerpt('product', 700)
-      : '';
+  const productExcerpt = getEngineeringReferenceExcerpt('product', 600);
+  const looksExcerpt = getEngineeringReferenceExcerpt('looks', 500);
   const mustNotBreakExcerpt = getEngineeringReferenceExcerpt('must-not-break', 450);
 
   const mcpCaps = getAvailableMcpCapabilities()
@@ -282,6 +311,11 @@ export function buildLayer1SystemInstruction(params: {
   const criteriaLines = params.requirements.acceptanceCriteria
     .map((c) => `- [${c.priority.toUpperCase()}] ${c.title}`)
     .join('\n');
+
+  const runtimeCatalogLine = ALL_RUNTIME_TARGETS.join(', ');
+  const nativeToolchainLine = nativeToolchains
+    .map((t) => `${t.engine}(${t.installed ? 'ready' : 'manifest-only'})`)
+    .join(', ');
 
   const continuationBlock =
     params.checkpoint &&
@@ -297,7 +331,9 @@ CRITICAL: Preserve working files already present in CURRENT PROJECT FILES and co
   const skill100xGuidanceBlock = primaryEngExcerpt
     ? `\nACTIVE 100x-ENGINEER-SKILL MODE (${activeEngMode}):\n${primaryEngExcerpt}${
         productExcerpt ? `\n\nPRODUCT READINESS (100x references/product.md):\n${productExcerpt}` : ''
-      }${mustNotBreakExcerpt ? `\n\nMUST-NOT-BREAK RULE:\n${mustNotBreakExcerpt}` : ''}`
+      }${looksExcerpt ? `\n\nVISUAL CRAFT (100x references/looks.md):\n${looksExcerpt}` : ''}${
+        mustNotBreakExcerpt ? `\n\nMUST-NOT-BREAK RULE:\n${mustNotBreakExcerpt}` : ''
+      }`
     : '';
 
   return `${params.baseSystemInstruction}
@@ -305,16 +341,20 @@ CRITICAL: Preserve working files already present in CURRENT PROJECT FILES and co
 ---
 NGEEVIBE LAYER-1 BUILDER ENGINE CONTRACT:
 - Category: ${params.requirements.projectCategory} | Target Runtime: ${params.requirements.runtimeTarget} | 100x Mode: ${activeEngMode}
+- Available Multi-Runtime Catalog (${ALL_RUNTIME_TARGETS.length} runtimes): ${runtimeCatalogLine}
+- Native Engine Toolchains: ${nativeToolchainLine}
 - Architecture Layers: ${params.requirements.architecturePlan.layers.join(' -> ')}
 - Data Strategy: ${params.requirements.architecturePlan.dataStrategy}
-- Active Specialists: ${params.specialists.map((s) => s.name).join(', ')}
-- Skill Registry: ${skillPack.combinedActiveSkills}/${skillPack.combinedTotalSkills} game skills + ${engSkillPack.activeSkills}/${engSkillPack.totalSkills} 100x-engineer skills (${engSkillPack.packName}) | MCP Tools: ${mcpCaps}
+- Active Specialists (${params.specialists.length}): ${params.specialists.map((s) => s.name).join(', ')}
+- Active Engineering Skills (${activeEngSkills.length}/${engSkillPack.totalSkills}): ${activeEngSkills.join(', ')}
+- Skill Registry: ${skillPack.combinedActiveSkills}/${skillPack.combinedTotalSkills} game/3D/2D skills + ${engSkillPack.activeSkills}/${engSkillPack.totalSkills} 100x-engineer skills (${engSkillPack.packName}) | MCP Tools: ${mcpCaps}
 - Existing files count: ${params.projectContext.fileCount}
 
 ACCEPTANCE CRITERIA THAT WILL BE VERIFIED BY THE 100x ENGINEERING ENGINE & INDEPENDENT JUDGE:
 ${criteriaLines}
 
 STRICT DELIVERY REQUIREMENTS:
+- Orchestrate ALL available runtimes & active skills appropriately: pick the best compatible runtime (defaulting to React 19 + TypeScript + Vite for interactive web/SaaS apps, or Three.js r184 / Phaser 3.90 / PixiJS v8 / Canvas 2D / Python / PHP-Laravel / Node API / Next.js / Vue Vite when requested) and keep live browser preview working cleanly.
 - Build REAL, interactive, end-to-end working logic — NEVER emit dead buttons, empty handlers, or mockup-only placeholders.
 - Keep UI copy crisp, plain, and specific (unslop-text discipline: no generic AI hype or filler text).
 - Keep all imports, exports, casing, and entry files 100% consistent so pre-build audit and runtime bundle pass on first run.${skill100xGuidanceBlock}${continuationBlock}`;

@@ -77,10 +77,13 @@ import {
   cleanIsolatedSandbox,
   getSandboxProcess,
   getSandboxProcessLogs,
+  listProjectSandboxProcesses,
   listUserSandboxProcesses,
   readIsolatedSandboxFile,
   restartSandboxProcess,
+  spawnMultiEngineWorkspace,
   spawnSandboxProcess,
+  stopAllProjectRuntimes,
   stopSandboxProcess,
   syncFilesToIsolatedSandbox,
 } from './server/runtimeEngine.ts';
@@ -680,6 +683,70 @@ async function startServer() {
     res.json({ ok: true, sandboxes: processes });
   });
 
+  app.get('/api/runtime/sandboxes/:projectId/instances', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const projectId = String(req.params.projectId || '').trim();
+    const instances = listProjectSandboxProcesses(decoded.uid, projectId);
+    const byCategory = {
+      'web-app': instances.filter((i) => i.runtimeCategory === 'web-app').length,
+      'game-2d': instances.filter((i) => i.runtimeCategory === 'game-2d').length,
+      'game-3d': instances.filter((i) => i.runtimeCategory === 'game-3d').length,
+      'backend-api': instances.filter((i) => i.runtimeCategory === 'backend-api').length,
+    };
+    res.json({
+      ok: true,
+      instances,
+      summary: {
+        total: instances.length,
+        running: instances.filter((i) => i.status === 'running').length,
+        byCategory,
+      },
+    });
+  });
+
+  app.post('/api/runtime/sandboxes/:projectId/launch-multi', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const projectId = String(req.params.projectId || '').trim();
+    const files =
+      req.body?.files && typeof req.body.files === 'object' && !Array.isArray(req.body.files)
+        ? (req.body.files as Record<string, string>)
+        : {};
+    const requestedRuntimes: RuntimeTarget[] =
+      Array.isArray(req.body?.runtimes) && req.body.runtimes.length > 0
+        ? (req.body.runtimes as RuntimeTarget[])
+        : ['react-vite', 'phaser-2d', 'threejs-3d'];
+    const instances = spawnMultiEngineWorkspace({
+      ownerId: decoded.uid,
+      projectId,
+      files,
+      runtimes: requestedRuntimes,
+    });
+    res.json({ ok: true, instances });
+  });
+
+  app.post('/api/runtime/sandboxes/:projectId/stop-all', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const projectId = String(req.params.projectId || '').trim();
+    const stoppedCount = stopAllProjectRuntimes(
+      decoded.uid,
+      projectId,
+      String(req.body?.reason || 'Pengguna menghentikan semua runtime.')
+    );
+    res.json({ ok: true, stoppedCount });
+  });
+
   app.get('/api/runtime/sandboxes/:projectId', async (req, res) => {
     const decoded = await verifyBearerToken(req.headers.authorization);
     if (!decoded) {
@@ -687,7 +754,8 @@ async function startServer() {
       return;
     }
     const projectId = String(req.params.projectId || '').trim();
-    const proc = getSandboxProcess(decoded.uid, projectId);
+    const instanceId = typeof req.query.instanceId === 'string' ? req.query.instanceId.trim() : undefined;
+    const proc = getSandboxProcess(decoded.uid, projectId, instanceId || undefined);
     if (!proc) {
       res.status(404).json({ error: `Sandbox untuk proyek "${projectId}" tidak ditemukan.` });
       return;
@@ -707,11 +775,13 @@ async function startServer() {
         ? (req.body.files as Record<string, string>)
         : {};
     const runtimeTarget: RuntimeTarget = req.body?.runtimeTarget || 'react-vite';
+    const instanceId = typeof req.body?.instanceId === 'string' ? req.body.instanceId.trim() : undefined;
     const proc = spawnSandboxProcess({
       ownerId: decoded.uid,
       projectId,
       files,
       runtimeTarget,
+      instanceId: instanceId || undefined,
     });
     res.json({ ok: true, sandbox: proc });
   });
@@ -723,10 +793,12 @@ async function startServer() {
       return;
     }
     const projectId = String(req.params.projectId || '').trim();
+    const instanceId = typeof req.body?.instanceId === 'string' ? req.body.instanceId.trim() : undefined;
     const success = stopSandboxProcess(
       decoded.uid,
       projectId,
-      String(req.body?.reason || 'Pengguna menghentikan proses.')
+      String(req.body?.reason || 'Pengguna menghentikan proses.'),
+      instanceId || undefined
     );
     res.json({ ok: success });
   });
@@ -738,11 +810,12 @@ async function startServer() {
       return;
     }
     const projectId = String(req.params.projectId || '').trim();
+    const instanceId = typeof req.body?.instanceId === 'string' ? req.body.instanceId.trim() : undefined;
     const files =
       req.body?.files && typeof req.body.files === 'object' && !Array.isArray(req.body.files)
         ? (req.body.files as Record<string, string>)
         : undefined;
-    const proc = restartSandboxProcess(decoded.uid, projectId, files);
+    const proc = restartSandboxProcess(decoded.uid, projectId, files, instanceId || undefined);
     if (!proc) {
       res.status(404).json({ error: `Sandbox "${projectId}" belum berjalan untuk di-restart.` });
       return;
@@ -757,8 +830,9 @@ async function startServer() {
       return;
     }
     const projectId = String(req.params.projectId || '').trim();
+    const instanceId = typeof req.query.instanceId === 'string' ? req.query.instanceId.trim() : undefined;
     const limit = Math.max(1, Math.min(200, Number(req.query.limit) || 50));
-    const logs = getSandboxProcessLogs(decoded.uid, projectId, limit);
+    const logs = getSandboxProcessLogs(decoded.uid, projectId, limit, instanceId || undefined);
     res.json({ ok: true, logs });
   });
 

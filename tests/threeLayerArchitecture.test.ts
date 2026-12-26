@@ -384,4 +384,183 @@ test('Runtime Engine sandbox isolation, process management, database, and auto-d
   assert.equal(fs.existsSync(sandDir), false);
 });
 
+test('Multi-runtime and all-skills orchestration engages full runtime catalog, specialists, and engineering skills', async () => {
+  const { ALL_RUNTIME_TARGETS } = await import('../server/builderEngine.ts');
+  const { selectSpecialists, analyzeProjectContext } = await import('../server/aiOrchestrator.ts');
+
+  assert.ok(ALL_RUNTIME_TARGETS.includes('phaser-2d'));
+  assert.ok(ALL_RUNTIME_TARGETS.includes('pixijs-2d'));
+  assert.ok(ALL_RUNTIME_TARGETS.includes('threejs-3d'));
+  assert.ok(ALL_RUNTIME_TARGETS.includes('php-laravel'));
+  assert.ok(ALL_RUNTIME_TARGETS.includes('python'));
+  assert.ok(ALL_RUNTIME_TARGETS.includes('nextjs'));
+  assert.ok(ALL_RUNTIME_TARGETS.includes('vue-vite'));
+  assert.equal(ALL_RUNTIME_TARGETS.length, 11);
+
+  assert.equal(
+    detectRequestedRuntime({
+      prompt: 'Buat game platformer Phaser',
+      currentFiles: {},
+      defaultStack: 'react-ts',
+      isGame: true,
+      gameEngine: 'phaser',
+    }),
+    'phaser-2d'
+  );
+  assert.equal(
+    detectRequestedRuntime({
+      prompt: 'Buat arena shooter PixiJS',
+      currentFiles: {},
+      defaultStack: 'react-ts',
+      isGame: true,
+      gameEngine: 'pixijs',
+    }),
+    'pixijs-2d'
+  );
+
+  const specialists = selectSpecialists({
+    prompt: 'Gunakan semua runtime dan skill yang tersedia untuk membuat web dan aplikasi lengkap',
+    targetStack: 'react-ts',
+    context: analyzeProjectContext({}),
+  });
+  assert.equal(specialists.length, 12);
+
+  const built = prepareAutonomousBuild({
+    ownerId: `all_skills_${Date.now()}`,
+    projectId: 'proj_all_skills',
+    prompt: 'Gunakan semua runtime dan skill yang tersedia untuk membuat web dan aplikasi lengkap',
+    currentFiles: {},
+  });
+  assert.ok((built.requirements.activeEngineeringSkills || []).length >= 14);
+  assert.equal((built.requirements.activeRuntimeCatalog || []).length, 11);
+  assert.ok(built.layer1SystemInstruction.includes('Available Multi-Runtime Catalog (11 runtimes)'));
+  assert.ok(built.layer1SystemInstruction.includes('Native Engine Toolchains:'));
+  assert.ok(built.layer1SystemInstruction.includes('Active Specialists (12):'));
+
+  const cpRoot = path.resolve(process.cwd(), '.ngeevibe-checkpoints');
+  if (fs.existsSync(cpRoot)) {
+    fs.rmSync(cpRoot, { recursive: true, force: true });
+  }
+});
+
+test('buildProjectZip packages complete multi-engine dependencies, configs, binary assets, and GAME_ASSETS_MANIFEST.json', async () => {
+  const JSZip = (await import('jszip')).default;
+  const { buildProjectZip } = await import('../src/utils/exportProject.ts');
+  const { GAME_STARTER_TEMPLATES } = await import('../src/gameTemplates.ts');
+
+  const horrorTpl = GAME_STARTER_TEMPLATES.find((t) => t.id === 'horror-3d-mansion');
+  assert.ok(horrorTpl);
+
+  const zipRes = await buildProjectZip(
+    {
+      id: 'test-horror',
+      name: horrorTpl.name,
+      description: horrorTpl.summary,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      files: {
+        ...horrorTpl.files,
+        'src/assets/models/custom.glb': 'data:model/gltf-binary;base64,Z2xURg==',
+      },
+      messages: [],
+      versions: [],
+      activeVersionId: 'v1',
+    },
+    { prebuiltHtml: '<!doctype html><html><body>Prebuilt OK</body></html>' }
+  );
+
+  assert.equal(zipRes.engine, 'threejs');
+  assert.ok(zipRes.detectedDependencies.includes('three'));
+  assert.ok(zipRes.assetCount >= 2);
+
+  const arrayBuf = await zipRes.blob.arrayBuffer();
+  const parsed = await JSZip.loadAsync(arrayBuf);
+  assert.ok(parsed.file('package.json'));
+  assert.ok(parsed.file('tsconfig.json'));
+  assert.ok(parsed.file('vite.config.ts'));
+  assert.ok(parsed.file('index.html'));
+  assert.ok(parsed.file('src/vite-env.d.ts'));
+  assert.ok(parsed.file('dist/index.html'));
+  assert.ok(parsed.file('install-and-run.bat'));
+  assert.ok(parsed.file('install-and-run.sh'));
+  assert.ok(parsed.file('NODE_MODULES_INFO.json'));
+  assert.ok(parsed.file('GAME_ASSETS_MANIFEST.json'));
+  assert.ok(parsed.file('README.md'));
+
+  const nmInfo = JSON.parse(await parsed.file('NODE_MODULES_INFO.json')!.async('string'));
+  assert.equal(nmInfo.bundledRawNodeModules, false);
+  assert.equal(nmInfo.prebuiltDistIncluded, true);
+  assert.ok(nmInfo.dependencies.includes('three'));
+
+  const pkg = JSON.parse(await parsed.file('package.json')!.async('string'));
+  assert.ok(pkg.dependencies.three);
+  assert.ok(pkg.devDependencies['@types/three']);
+
+  const glbBytes = await parsed.file('src/assets/models/custom.glb')!.async('string');
+  assert.equal(glbBytes, 'glTF');
+
+  const manifest = JSON.parse(await parsed.file('GAME_ASSETS_MANIFEST.json')!.async('string'));
+  assert.equal(manifest.engine, 'threejs');
+  assert.ok(manifest.assets.binaryFiles.includes('src/assets/models/custom.glb'));
+  assert.ok(manifest.assets.models3d.includes('src/game/assets.ts'));
+  assert.ok(manifest.assets.shaders.includes('src/game/assets.ts'));
+});
+
+test('Multi-engine runtime manager runs web app, 2D game, and 3D game concurrently with isolated ports and lifecycle', async () => {
+  const {
+    listProjectSandboxProcesses,
+    restartSandboxProcess,
+    spawnMultiEngineWorkspace,
+    stopAllProjectRuntimes,
+    stopSandboxProcess,
+  } = await import('../server/runtimeEngine.ts');
+
+  const ownerA = `multi_rt_a_${Date.now()}`;
+  const ownerB = `multi_rt_b_${Date.now()}`;
+  const projectId = 'proj_multi_concurrent';
+
+  const launched = spawnMultiEngineWorkspace({
+    ownerId: ownerA,
+    projectId,
+    files: { 'src/App.tsx': 'export default function App() { return null; }' },
+    runtimes: ['react-vite', 'phaser-2d', 'pixijs-2d', 'threejs-3d'],
+  });
+
+  assert.equal(launched.length, 4);
+  const ports = new Set(launched.map((p) => p.assignedPort));
+  const isoIds = new Set(launched.map((p) => p.isolationId));
+  assert.equal(ports.size, 4, 'Every concurrent runtime must have a unique port');
+  assert.equal(isoIds.size, 4, 'Every concurrent runtime must have a unique isolationId');
+
+  // Owner B cannot see Owner A's concurrent runtimes
+  assert.equal(listProjectSandboxProcesses(ownerB, projectId).length, 0);
+
+  // Category classification
+  const byTarget = Object.fromEntries(launched.map((p) => [p.runtimeTarget, p]));
+  assert.equal(byTarget['react-vite'].runtimeCategory, 'web-app');
+  assert.equal(byTarget['phaser-2d'].runtimeCategory, 'game-2d');
+  assert.equal(byTarget['pixijs-2d'].runtimeCategory, 'game-2d');
+  assert.equal(byTarget['threejs-3d'].runtimeCategory, 'game-3d');
+
+  // Stopping 2D game must NOT stop 3D game or web app
+  assert.equal(stopSandboxProcess(ownerA, projectId, 'Stop 2D only', 'phaser-2d'), true);
+  const afterStop = listProjectSandboxProcesses(ownerA, projectId);
+  assert.equal(afterStop.find((p) => p.instanceId === 'phaser-2d')?.status, 'stopped');
+  assert.equal(afterStop.find((p) => p.instanceId === 'threejs-3d')?.status, 'running');
+  assert.equal(afterStop.find((p) => p.instanceId === 'react-vite')?.status, 'running');
+
+  // Restarting 3D game increments its restart count independently
+  const restarted3d = restartSandboxProcess(ownerA, projectId, {}, 'threejs-3d');
+  assert.ok(restarted3d);
+  assert.equal(restarted3d.restartsCount, 1);
+  assert.equal(restarted3d.status, 'running');
+
+  // Batch shutdown stops remaining 3 running instances
+  assert.equal(stopAllProjectRuntimes(ownerA, projectId, 'Cleanup'), 3);
+  assert.equal(
+    listProjectSandboxProcesses(ownerA, projectId).filter((p) => p.status === 'running').length,
+    0
+  );
+});
+
 

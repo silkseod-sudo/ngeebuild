@@ -22,6 +22,8 @@ export type RuntimeTarget =
   | 'python'
   | 'php-laravel'
   | 'threejs-3d'
+  | 'phaser-2d'
+  | 'pixijs-2d'
   | 'canvas-2d';
 
 export type ProjectCategory =
@@ -66,6 +68,8 @@ export interface RequirementAnalysisResult {
   judgeRounds?: number;
   soloMode?: boolean;
   activeEngineeringSkills?: string[];
+  activeRuntimeCatalog?: RuntimeTarget[];
+  activeGameSkillsCount?: number;
 }
 
 export interface VerificationLedgerEntry {
