@@ -106,6 +106,7 @@ export interface GameDirectorPlan {
   designDisciplines?: string[];
   designDisciplineNotes?: Record<string, string>;
   workflowStages?: GameWorkflowStage[];
+  gameEngineering?: import('./gameEngineeringEngine.ts').GameEngineeringBlueprint;
   designBrief: {
     playerPromise: string;
     coreLoop: string;

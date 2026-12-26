@@ -75,6 +75,9 @@ export interface RequirementAnalysisResult {
   worldTasteEnabled?: boolean;
   worldTasteDirection?: string;
   worldTasteTechMode?: string;
+  gameEngineeringEnabled?: boolean;
+  openWorldEnabled?: boolean;
+  antiRobloxVisualQuality?: boolean;
 }
 
 export interface VerificationLedgerEntry {
@@ -210,6 +213,8 @@ export interface EvidenceBuildReport {
     findings: string[];
   };
   worldTasteReport?: WorldTasteEvaluationReport;
+  gameEngineeringReport?: import('./gameEngineeringEngine.ts').GameEngineeringVerificationReport;
+  gameQaReport?: import('./gameQaEngine.ts').GameQaReport;
 }
 
 export interface BuildCheckpoint {
@@ -230,6 +235,17 @@ export interface BuildCheckpoint {
   repairAttempts: number;
   nextExecutionInstructions: string;
   lastEvidenceReport?: EvidenceBuildReport;
+  optimizerState?: {
+    modelId: string;
+    contextWindowTokens: number;
+    compressedPromptTokens: number;
+    architecturalDecisions: string[];
+    splitStageIds: string[];
+    completedStageIds: string[];
+    pendingStageIds: string[];
+    persistentSummary: string;
+    hitTokenLimit?: boolean;
+  };
   createdAt: number;
   updatedAt: number;
 }

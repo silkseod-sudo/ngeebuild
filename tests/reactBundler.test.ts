@@ -175,7 +175,7 @@ test('bundleVirtualReactProject resolves diverse entry points without missing en
   // 6. Static HTML/JS Three.js game + inserted .ts asset file must stay static-web & pass QA
   const staticWithAsset = {
     'index.html': '<!doctype html><html><body><canvas id="c"></canvas><script src="https://cdn.example.com/three.js"></script><script src="app.js"></script></body></html>',
-    'app.js': 'const scene = new THREE.Scene(); window.addEventListener("keydown", () => {}); console.log(scene);',
+    'app.js': 'const scene = new THREE.Scene(); window.addEventListener("keydown", () => {}); window.__nvGame = { getState: () => ({ mode: "playing" }) }; localStorage.setItem("game", "1"); let gameState = "playing"; let pause = () => {}; let gameover = () => {}; console.log(scene, gameState, pause, gameover);',
     'src/assets/models/LanternProp.ts': 'import * as THREE from "three"; export const mk = () => new THREE.Group();',
   };
   assert.equal(isReactProjectFiles(staticWithAsset), false);

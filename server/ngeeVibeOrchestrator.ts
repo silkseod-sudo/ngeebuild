@@ -39,6 +39,19 @@ import {
 } from './worldTasteEngine.ts';
 
 import type { GameRuntimePreference } from './gameDevRouter.ts';
+import {
+  runGameEngineeringVerification,
+  type GameEngineeringVerificationReport,
+} from './gameEngineeringEngine.ts';
+import { runGameQaSuite, type GameQaReport } from './gameQaEngine.ts';
+import {
+  buildPersistentProjectContext,
+  compressUserPrompt,
+  fitSystemInstructionToBudget,
+  planAutomaticTaskSplitting,
+  resolveModelTokenBudget,
+  type SmartOptimizerState,
+} from './promptContextOptimizer.ts';
 
 export interface OrchestratedBuildInput {
   ownerId: string;
@@ -50,6 +63,9 @@ export interface OrchestratedBuildInput {
   forceGameMode?: boolean;
   preferredGameRuntime?: GameRuntimePreference;
   resumeFromCheckpoint?: boolean;
+  providerId?: 'bankai' | 'gemini';
+  modelId?: string;
+  maxTokensHint?: number;
 }
 
 export interface OrchestratedBuildContext {
@@ -59,25 +75,53 @@ export interface OrchestratedBuildContext {
   layer1SystemInstruction: string;
   resumedCheckpoint: BuildCheckpoint | null;
   initialFiles: Record<string, string>;
+  optimizer: SmartOptimizerState;
 }
 
 /**
- * STAGE 1: REQUIREMENT ANALYSIS & CHECKPOINT PREPARATION
+ * STAGE 1: REQUIREMENT ANALYSIS, SMART PROMPT & CONTEXT OPTIMIZER, & CHECKPOINT PREPARATION
  */
 export function prepareAutonomousBuild(input: OrchestratedBuildInput): OrchestratedBuildContext {
   const existingCheckpoint = getBuildCheckpoint(input.ownerId, input.projectId);
-  const canResume =
+  const continuationRequested =
+    Boolean(input.resumeFromCheckpoint) ||
+    /\b(lanjutkan\s*(?:build|proyek|pekerjaan|tahap)?|teruskan\s*build|resume\s*build|continue\s*(?:build|100x)?)\b/i.test(
+      (input.prompt || '').trim()
+    );
+  const hasCheckpointFiles = Object.keys(existingCheckpoint?.files || {}).length > 0;
+  const checkpointRecoverable =
     Boolean(existingCheckpoint) &&
-    (Boolean(input.resumeFromCheckpoint) ||
-      existingCheckpoint!.status === 'interrupted' ||
-      existingCheckpoint!.status === 'failed') &&
-    Object.keys(input.currentFiles).length === 0 &&
-    Object.keys(existingCheckpoint?.files || {}).length > 0;
+    (existingCheckpoint!.status === 'interrupted' ||
+      existingCheckpoint!.status === 'failed' ||
+      (continuationRequested && existingCheckpoint!.status === 'in_progress'));
 
-  const initialFiles = canResume && existingCheckpoint ? existingCheckpoint.files : input.currentFiles;
+  const canResume =
+    checkpointRecoverable &&
+    (Boolean(input.resumeFromCheckpoint) ||
+      continuationRequested ||
+      (Object.keys(input.currentFiles).length === 0 && hasCheckpointFiles));
+
+  const initialFiles =
+    canResume && existingCheckpoint
+      ? { ...existingCheckpoint.files, ...input.currentFiles }
+      : input.currentFiles;
+
+  // Resolve per-model capacity & reserve output token room dynamically
+  const budget = resolveModelTokenBudget({
+    providerId: input.providerId || 'gemini',
+    modelId: input.modelId || (input.providerId === 'bankai' ? 'auto' : 'gemini-helium'),
+    maxTokensHint: input.maxTokensHint,
+  });
+
+  // Compress prompt without losing user intent, tech stack, or constraints
+  const effectiveRawPrompt =
+    canResume && continuationRequested && existingCheckpoint?.prompt && (input.prompt || '').trim().length < 60
+      ? `${existingCheckpoint.prompt}\n[CONTINUATION]: ${input.prompt}`
+      : input.prompt;
+  const promptCompression = compressUserPrompt(effectiveRawPrompt, budget.maxPromptTokens);
 
   const orchestrationPlan = orchestrateBuildRequest({
-    prompt: input.prompt,
+    prompt: promptCompression.optimizedPrompt || effectiveRawPrompt,
     currentFiles: initialFiles,
     errorContext: input.errorContext,
     selectedElement: input.selectedElement,
@@ -86,7 +130,7 @@ export function prepareAutonomousBuild(input: OrchestratedBuildInput): Orchestra
   });
 
   const requirements = analyzeRequirements({
-    prompt: input.prompt,
+    prompt: promptCompression.optimizedPrompt || effectiveRawPrompt,
     currentFiles: initialFiles,
     recommendedStack: orchestrationPlan.targetStack,
     stackReason: orchestrationPlan.stackReason,
@@ -96,7 +140,39 @@ export function prepareAutonomousBuild(input: OrchestratedBuildInput): Orchestra
     gameEngine: orchestrationPlan.gamePlan?.smartRoute?.engine,
   });
 
-  const layer1SystemInstruction = buildLayer1SystemInstruction({
+  let taskSplit = planAutomaticTaskSplitting({
+    prompt: effectiveRawPrompt,
+    optimizedPrompt: promptCompression.optimizedPrompt,
+    requirements,
+    budget,
+    hasExistingFiles: Object.keys(initialFiles).length > 0,
+    errorContext: input.errorContext,
+  });
+
+  // Restore already completed stage progress on checkpoint resume so done work is NEVER repeated
+  const prevDoneStageIds = canResume ? existingCheckpoint?.optimizerState?.completedStageIds || [] : [];
+  if (canResume && prevDoneStageIds.length > 0 && taskSplit.stages.length > 1) {
+    taskSplit = {
+      ...taskSplit,
+      stages: taskSplit.stages.map((st) =>
+        prevDoneStageIds.includes(st.id) ? { ...st, status: 'done' as const } : st
+      ),
+    };
+  }
+
+  const completedStages = taskSplit.stages.filter((s) => s.status === 'done').map((s) => s.id);
+  const pendingStages = taskSplit.stages.filter((s) => s.status !== 'done').map((s) => s.id);
+
+  const persistentContext = buildPersistentProjectContext({
+    files: initialFiles,
+    prompt: promptCompression.optimizedPrompt,
+    requirements,
+    completedStages,
+    pendingStages,
+    previousDecisions: canResume ? existingCheckpoint?.optimizerState?.architecturalDecisions : undefined,
+  });
+
+  const rawLayer1 = buildLayer1SystemInstruction({
     baseSystemInstruction: orchestrationPlan.systemInstruction,
     requirements,
     specialists: orchestrationPlan.specialists,
@@ -104,7 +180,16 @@ export function prepareAutonomousBuild(input: OrchestratedBuildInput): Orchestra
     checkpoint: canResume ? existingCheckpoint : null,
   });
 
-  const buildId = `bld_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const layer1SystemInstruction = fitSystemInstructionToBudget(rawLayer1, budget.maxSystemTokens);
+  const buildId = canResume && existingCheckpoint ? existingCheckpoint.buildId : `bld_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+  const optimizer: SmartOptimizerState = {
+    budget,
+    promptCompression,
+    taskSplit,
+    persistentContext,
+    continuationRequested: canResume,
+  };
 
   saveBuildCheckpoint({
     buildId,
@@ -112,12 +197,16 @@ export function prepareAutonomousBuild(input: OrchestratedBuildInput): Orchestra
     projectId: input.projectId,
     stage: 'REQUIREMENT_ANALYSIS',
     status: 'in_progress',
-    prompt: input.prompt,
+    prompt: promptCompression.optimizedPrompt || input.prompt,
     targetStack: orchestrationPlan.targetStack,
     runtimeTarget: requirements.runtimeTarget,
-    currentTask: 'Builder Engine generation',
-    completedTasks: ['REQUIREMENT_ANALYSIS'],
+    currentTask:
+      pendingStages.length > 0
+        ? `Stage: ${taskSplit.stages.find((s) => s.id === pendingStages[0])?.title || pendingStages[0]}`
+        : 'Builder Engine generation',
+    completedTasks: Array.from(new Set(['REQUIREMENT_ANALYSIS', ...completedStages])),
     pendingTasks: [
+      ...pendingStages,
       'BUILDER_ENGINE',
       'RUNTIME_ENGINE',
       'ENGINEERING_ENGINE',
@@ -128,9 +217,22 @@ export function prepareAutonomousBuild(input: OrchestratedBuildInput): Orchestra
     files: initialFiles,
     errorState: input.errorContext ? [input.errorContext] : [],
     acceptanceCriteria: requirements.acceptanceCriteria,
-    repairAttempts: 0,
-    nextExecutionInstructions: 'Execute Layer-1 Builder Engine to generate or update project files.',
-    createdAt: Date.now(),
+    repairAttempts: canResume && existingCheckpoint ? existingCheckpoint.repairAttempts : 0,
+    nextExecutionInstructions:
+      taskSplit.shouldSplit && pendingStages.length > 0
+        ? `Execute remaining task stage (${pendingStages[0]}) cleanly without repeating completed stages.`
+        : 'Execute Layer-1 Builder Engine to generate or update project files.',
+    optimizerState: {
+      modelId: budget.modelId,
+      contextWindowTokens: budget.contextWindowTokens,
+      compressedPromptTokens: promptCompression.optimizedTokens,
+      architecturalDecisions: persistentContext.architecturalDecisions,
+      splitStageIds: taskSplit.stages.map((s) => s.id),
+      completedStageIds: completedStages,
+      pendingStageIds: pendingStages,
+      persistentSummary: persistentContext.summaryText,
+    },
+    createdAt: canResume && existingCheckpoint ? existingCheckpoint.createdAt : Date.now(),
     updatedAt: Date.now(),
   });
 
@@ -141,6 +243,7 @@ export function prepareAutonomousBuild(input: OrchestratedBuildInput): Orchestra
     layer1SystemInstruction,
     resumedCheckpoint: canResume ? existingCheckpoint : null,
     initialFiles,
+    optimizer,
   };
 }
 
@@ -161,6 +264,7 @@ export function checkpointBuildStage(params: {
   repairAttempts: number;
   nextExecutionInstructions: string;
   lastEvidenceReport?: EvidenceBuildReport;
+  optimizerState?: BuildCheckpoint['optimizerState'];
 }): void {
   const existing = getBuildCheckpoint(params.ownerId, params.projectId);
   saveBuildCheckpoint({
@@ -187,6 +291,7 @@ export function checkpointBuildStage(params: {
     repairAttempts: params.repairAttempts,
     nextExecutionInstructions: params.nextExecutionInstructions,
     lastEvidenceReport: params.lastEvidenceReport,
+    optimizerState: params.optimizerState ?? existing?.optimizerState,
     createdAt: existing?.createdAt || Date.now(),
     updatedAt: Date.now(),
   });
@@ -340,6 +445,37 @@ export async function executeVerificationPipeline(params: {
     worldTasteBlockingIssues = wtRun.blockingIssues;
   }
 
+  let gameEngineeringReport: GameEngineeringVerificationReport | undefined;
+  let gameQaReport: GameQaReport | undefined;
+  const gameBlockingIssues: ValidationIssue[] = [];
+  if (params.requirements.skillTrack === 'gamedev' || params.requirements.gameEngineeringEnabled) {
+    params.onStatus?.(
+      'Game Engineering & QA Engine: memverifikasi struktur anti-broken, aset 404, fisika, game feel & performa...'
+    );
+    gameEngineeringReport = runGameEngineeringVerification({
+      prompt: params.prompt,
+      files: params.mergedFiles,
+      targetStack: params.targetStack,
+      genre: params.requirements.projectCategory,
+      dimension: params.requirements.runtimeTarget === 'threejs-3d' ? '3d' : '2d',
+      runtimeMode: params.requirements.runtimeTarget,
+    });
+    gameQaReport = await runGameQaSuite({
+      files: params.mergedFiles,
+    });
+    for (const issue of gameEngineeringReport.blockingIssues) {
+      gameBlockingIssues.push(issue);
+    }
+    for (const qc of gameQaReport.checks.filter((c) => c.status === 'fail')) {
+      gameBlockingIssues.push({
+        severity: 'error',
+        code: `GAME_QA_${qc.id.toUpperCase()}`,
+        message: `[Game QA · ${qc.name}] ${qc.details}`,
+        suggestion: qc.fixHint || 'Perbaiki masalah pada file sumber game dan verifikasi ulang.',
+      });
+    }
+  }
+
   const ledger = buildVerificationLedger({
     files: params.mergedFiles,
     validation,
@@ -349,7 +485,7 @@ export async function executeVerificationPipeline(params: {
     judge,
   });
 
-  // Collect blocking repair issues from validation, regression, runtime deps, World-Taste criticals, or critical/major judge findings
+  // Collect blocking repair issues from validation, regression, runtime deps, World-Taste criticals, Game Engineering/QA, or critical/major judge findings
   const repairIssues: ValidationIssue[] = [...validation.errors];
   if (!regression.ok) {
     repairIssues.push({
@@ -370,6 +506,11 @@ export async function executeVerificationPipeline(params: {
   for (const wtIssue of worldTasteBlockingIssues) {
     if (!repairIssues.some((existing) => existing.message === wtIssue.message)) {
       repairIssues.push(wtIssue);
+    }
+  }
+  for (const gIssue of gameBlockingIssues) {
+    if (!repairIssues.some((existing) => existing.message === gIssue.message)) {
+      repairIssues.push(gIssue);
     }
   }
   if (judge.verdict === 'blocked') {
@@ -405,6 +546,8 @@ export async function executeVerificationPipeline(params: {
     propertyChecks,
     productReadiness,
     worldTasteReport,
+    gameEngineeringReport,
+    gameQaReport,
   });
 
   return {

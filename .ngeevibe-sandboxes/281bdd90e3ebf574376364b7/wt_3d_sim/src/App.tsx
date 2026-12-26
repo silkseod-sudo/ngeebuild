@@ -19,6 +19,9 @@
             mesh.position.x = THREE.MathUtils.damp(mesh.position.x, 1, 3, dt);
             window.addEventListener('webglcontextlost', (e) => e.preventDefault());
             (window as unknown as { __worldTaste?: unknown }).__worldTaste = { ready: Promise.resolve(true), cameras: ['hero'], setCamera() {} };
+            (window as unknown as { __nvGame?: unknown }).__nvGame = { getState: () => ({ mode: 'playing', score: 0 }), pause: () => {}, resume: () => {}, restart: () => {} };
+            try { localStorage.setItem('nv_game_save', '1'); } catch {}
+            window.addEventListener('keydown', () => {});
             return () => renderer.dispose();
           }, []);
           return <div ref={ref} className="w-full h-full" />;

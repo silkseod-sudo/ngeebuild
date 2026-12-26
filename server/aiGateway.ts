@@ -484,6 +484,8 @@ export interface StreamUsageResult {
   completionTokens: number;
   totalTokens: number;
   estimatedUsage: boolean;
+  finishReason?: string;
+  hitTokenLimit?: boolean;
 }
 
 export async function streamBankAiChat(params: {
@@ -583,10 +585,11 @@ export async function streamBankAiChat(params: {
     clearTimeout(maxTimer);
     // Non-streaming JSON response fallback
     const json = (await response.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
+      choices?: Array<{ message?: { content?: string }; finish_reason?: string }>;
       usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
     };
     const text = json.choices?.[0]?.message?.content ?? '';
+    const nonStreamFinish = json.choices?.[0]?.finish_reason;
     if (text) params.onDelta(text, text);
     const promptTokens = json.usage?.prompt_tokens ?? estimateTokens(params.systemInstruction + params.userText);
     const completionTokens = json.usage?.completion_tokens ?? estimateTokens(text);
@@ -597,6 +600,8 @@ export async function streamBankAiChat(params: {
       completionTokens,
       totalTokens,
       estimatedUsage: !json.usage,
+      finishReason: nonStreamFinish,
+      hitTokenLimit: nonStreamFinish === 'length' || nonStreamFinish === 'max_tokens',
     };
   }
 
@@ -608,6 +613,7 @@ export async function streamBankAiChat(params: {
   let completionTokens = 0;
   let totalTokens = 0;
   let hasRealUsage = false;
+  let finishReason: string | undefined;
 
   const parseSseLine = (rawLine: string) => {
     const line = rawLine.trim();
@@ -616,10 +622,18 @@ export async function streamBankAiChat(params: {
     if (!payload || payload === '[DONE]') return;
     try {
       const parsed = JSON.parse(payload) as {
-        choices?: Array<{ delta?: { content?: string | Array<{ text?: string }> }; message?: { content?: string } }>;
+        choices?: Array<{
+          delta?: { content?: string | Array<{ text?: string }> };
+          message?: { content?: string };
+          finish_reason?: string;
+        }>;
         usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
       };
-      const rawDelta = parsed.choices?.[0]?.delta?.content ?? parsed.choices?.[0]?.message?.content;
+      const choice = parsed.choices?.[0];
+      if (choice?.finish_reason) {
+        finishReason = choice.finish_reason;
+      }
+      const rawDelta = choice?.delta?.content ?? choice?.message?.content;
       const deltaText =
         typeof rawDelta === 'string'
           ? rawDelta
@@ -687,5 +701,7 @@ export async function streamBankAiChat(params: {
     completionTokens,
     totalTokens,
     estimatedUsage: !hasRealUsage,
+    finishReason,
+    hitTokenLimit: finishReason === 'length' || finishReason === 'max_tokens',
   };
 }

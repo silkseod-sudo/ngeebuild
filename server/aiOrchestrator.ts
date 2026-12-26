@@ -190,6 +190,7 @@ export interface ThreeLayerArchitectureStatus {
   independentJudgeActive: boolean;
   autoRepairEnabled: boolean;
   regressionGuardEnabled: boolean;
+  gameEngineeringActive?: boolean;
 }
 
 export interface OrchestrationPlan {
@@ -613,10 +614,17 @@ export function orchestrateBuildRequest(params: {
       targetStack,
       context,
     });
-    const totalSkillsCount = gamePlan.unifiedSkills?.totalSkills ?? 143;
-    const stackReason = `Track Game Dev: mengaktifkan ${gamePlan.genreLabel} (${gamePlan.runtimeMode}, ${gamePlan.complexity}) dengan ${totalSkillsCount} skill game dev (termasuk 92+, 3 pack Three.js GitHub & World-Taste) terpisah dari 100x Engineer.`;
+    const totalSkillsCount = gamePlan.unifiedSkills?.totalSkills ?? 144;
+    const stackReason = `Track Game Dev: mengaktifkan ${gamePlan.genreLabel} (${gamePlan.runtimeMode}, ${gamePlan.complexity}) dengan ${totalSkillsCount} skill game dev (termasuk 92+, 3 pack Three.js GitHub, World-Taste & Astra Games) + Game Engineering Engine terpisah dari 100x Engineer.`;
     const planSteps = [
       ...gamePlan.tasks.map((t) => `[${t.skillId}] ${t.title}`),
+      '[game-engineering-engine] 3-Pass 60fps Game-Feel, Hardware-Adaptive Perf & Anti-Broken Verification aktif',
+      ...(gamePlan.gameEngineering?.openWorld.enabled
+        ? ['[open-world-spec] World chunk streaming, terrain/roads, NPC/traffic & day-night cycle aktif']
+        : []),
+      ...(gamePlan.gameEngineering?.antiRoblox.enabled
+        ? ['[anti-roblox] Anatomi karakter realistis, material PBR & lighting sinematik aktif']
+        : []),
       ...(gamePlan.worldTaste?.enabled
         ? [`[world-taste] Visual Quality Engineering 3D aktif (${gamePlan.worldTaste.directionName})`]
         : []),
@@ -643,6 +651,7 @@ export function orchestrateBuildRequest(params: {
         independentJudgeActive: true,
         autoRepairEnabled: true,
         regressionGuardEnabled: true,
+        gameEngineeringActive: Boolean(gamePlan.gameEngineering?.enabled),
       },
     };
   }

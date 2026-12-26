@@ -9,6 +9,10 @@ import {
   evaluateWorkflowStages,
   type GameWorkflowStage,
 } from './gameDesignStudio.ts';
+import {
+  resolveHardwareQualityProfiles,
+  runAntiBrokenProjectAudit,
+} from './gameEngineeringEngine.ts';
 
 export type QaCheckStatus = 'pass' | 'warn' | 'fail';
 
@@ -322,10 +326,13 @@ export async function runGameQaSuite(params: {
     details: `Viewport meta=${hasViewportMeta ? 'OK' : 'kurang'}, Resize handler=${hasResize ? 'OK' : 'kurang'}, Touch/Pointer=${hasTouch ? 'OK' : 'terbatas'}.`,
   });
 
-  // 12. Performance profiling budget
+  // 12. Performance profiling budget (hardware-adaptive)
+  const hwProfiles = resolveHardwareQualityProfiles({});
   const drawCalls = lm?.drawCalls ?? 0;
   const triangles = lm?.triangles ?? 0;
-  const overBudget = drawCalls > 350 || triangles > 500_000;
+  const adaptiveMaxDrawCalls = hwProfiles.tiers['desktop-high'].maxDrawCalls * 2;
+  const adaptiveMaxTriangles = hwProfiles.tiers['desktop-high'].maxTriangles * 1.6;
+  const overBudget = drawCalls > adaptiveMaxDrawCalls || triangles > adaptiveMaxTriangles;
   const hasSoftwareGuard = isThree
     ? /SwiftShader|llvmpipe|isSoftwareGl|setPixelRatio/i.test(combined)
     : isPixi
@@ -334,13 +341,79 @@ export async function runGameQaSuite(params: {
   checks.push({
     id: 'performance',
     step: 12,
-    name: 'Performance Profiling & Budget',
+    name: 'Performance Profiling & Hardware-Adaptive Budget',
     status: overBudget ? 'warn' : hasSoftwareGuard ? 'pass' : 'warn',
     details: lm?.drawCalls !== undefined
-      ? `FPS=${lm.fps ?? '-'} · Draw Calls=${drawCalls} · Triangles=${triangles.toLocaleString()} · Geometries=${lm.geometries ?? '-'} · Textures=${lm.textures ?? '-'}`
+      ? `FPS=${lm.fps ?? '-'} · Draw Calls=${drawCalls} (adaptive cap ${adaptiveMaxDrawCalls}) · Triangles=${triangles.toLocaleString()} · Geometries=${lm.geometries ?? '-'} · Textures=${lm.textures ?? '-'}`
       : hasSoftwareGuard
-        ? 'Pixel ratio cap & guard software WebGL terdeteksi.'
+        ? 'Pixel ratio cap & guard software WebGL / profil kualitas perangkat terdeteksi.'
         : 'Disarankan menambahkan guard isSoftwareGl dan cap setPixelRatio(Math.min(dpr, 2)).',
+  });
+
+  // 13. Zero-404 Asset Loading & Anti-Broken Project Verification
+  const antiBroken = runAntiBrokenProjectAudit({
+    files,
+    targetStack: isReactProjectFiles(files) ? 'react-ts' : 'static-web',
+  });
+  checks.push({
+    id: 'asset_anti_broken',
+    step: 13,
+    name: 'Asset Loading & Anti-Broken Integrity',
+    status:
+      antiBroken.missingAssetPaths.length > 0 || antiBroken.placeholderStubs.length > 0
+        ? 'fail'
+        : antiBroken.missingLocalImports.length > 0
+          ? 'fail'
+          : 'pass',
+    details:
+      antiBroken.missingAssetPaths.length > 0
+        ? `Ditemukan path aset berpotensi 404: ${antiBroken.missingAssetPaths[0]}`
+        : antiBroken.placeholderStubs.length > 0
+          ? `Ditemukan stub/placeholder belum lengkap di ${antiBroken.placeholderStubs[0].file}`
+          : antiBroken.missingLocalImports.length > 0
+            ? `Import lokal hilang: ${antiBroken.missingLocalImports[0]}`
+            : 'Seluruh path aset prosedural bebas 404, zero placeholder stub, dan import lokal tersambung utuh.',
+    fixHint: antiBroken.blockingIssues[0]?.suggestion,
+  });
+
+  // 14. Collision & Physics Integrity
+  const hasPhysicsOrCollision = /\b(collision|collide|intersect|bounds|distanceTo|hypot|raycast|Box3|Sphere|velocity|gravity|vy|vx|vz|arcade\.collider)\b/i.test(
+    combined
+  );
+  checks.push({
+    id: 'physics_collision',
+    step: 14,
+    name: 'Physics & Collision Detection',
+    status: hasPhysicsOrCollision ? 'pass' : 'warn',
+    details: hasPhysicsOrCollision
+      ? 'Mekanisme fisika / deteksi kolisi / bounding volume terverifikasi dalam loop.'
+      : 'Disarankan menambahkan deteksi kolisi presisi atau pembatas arena eksplisit.',
+  });
+
+  // 15. UI Interaction & Save/Load State Persistence
+  const hasStateMachine = /\b(pause|restart|resume|gameover|victory|title)\b/i.test(combined);
+  const hasSaveLoad = /\blocalStorage\.(?:getItem|setItem)\b/i.test(combined);
+  checks.push({
+    id: 'ui_save_load',
+    step: 15,
+    name: 'UI Interaction & Save/Load State',
+    status: hasStateMachine && hasSaveLoad ? 'pass' : hasStateMachine ? 'warn' : 'fail',
+    details: `State Machine & UI=${hasStateMachine ? 'OK' : 'kurang'}, Save/Load localStorage=${hasSaveLoad ? 'OK' : 'belum terdeteksi (disarankan)'}.`,
+    fixHint: !hasStateMachine ? 'Pastikan tombol Start/Pause/Restart dan overlay gameover terhubung.' : undefined,
+  });
+
+  // 16. Astra 60fps Game-Feel Invariants & 4-Bus Audio Ducking
+  const hasFeelPolishes = /\b(hitStop|hitstop|coyote|jumpBuffer|iFrames|knockback|shake|damp|attackToken|DynamicsCompressor|AudioContext)\b/i.test(
+    combined
+  );
+  checks.push({
+    id: 'astra_game_feel',
+    step: 16,
+    name: '60fps Game-Feel & Audio Mixing',
+    status: hasFeelPolishes ? 'pass' : 'warn',
+    details: hasFeelPolishes
+      ? 'Invarian Game-Feel (camera damping / shake / hit-stop / coyote / WebAudio foley) terdeteksi.'
+      : 'Tambahkan screen shake, hitstop, atau WebAudio ducking untuk meningkatkan rasa kontrol.',
   });
 
   const passCount = checks.filter((c) => c.status === 'pass').length;

@@ -16,6 +16,8 @@ import {
   sha256Short,
 } from './engineeringContracts.ts';
 import type { WorldTasteEvaluationReport } from './worldTasteEngine.ts';
+import type { GameEngineeringVerificationReport } from './gameEngineeringEngine.ts';
+import type { GameQaReport } from './gameQaEngine.ts';
 
 export type JudgeModelCaller = (params: {
   systemInstruction: string;
@@ -681,6 +683,8 @@ export function compileEvidenceReport(params: {
   propertyChecks?: EvidenceBuildReport['propertyChecks'];
   productReadiness?: EvidenceBuildReport['productReadiness'];
   worldTasteReport?: WorldTasteEvaluationReport;
+  gameEngineeringReport?: GameEngineeringVerificationReport;
+  gameQaReport?: GameQaReport;
 }): EvidenceBuildReport {
   const verifiedCount = params.criteria.filter((c) => c.verified).length;
   const unverifiedTitles = params.criteria.filter((c) => !c.verified).map((c) => c.title);
@@ -711,5 +715,7 @@ export function compileEvidenceReport(params: {
     propertyChecks: params.propertyChecks,
     productReadiness: params.productReadiness,
     worldTasteReport: params.worldTasteReport,
+    gameEngineeringReport: params.gameEngineeringReport,
+    gameQaReport: params.gameQaReport,
   };
 }

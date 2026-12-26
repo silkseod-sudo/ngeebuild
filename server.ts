@@ -98,6 +98,16 @@ import {
   prepareAutonomousBuild,
 } from './server/ngeeVibeOrchestrator.ts';
 import {
+  buildPersistentProjectContext,
+  compactConversationHistory,
+  compressUserPrompt,
+  resolveModelTokenBudget,
+  runPreBuildErrorPreventionCheck,
+  selectRelevantContextFiles,
+  type SmartOptimizerState,
+  type TaskSplitStage,
+} from './server/promptContextOptimizer.ts';
+import {
   getEngineeringSkill,
   getEngineeringSkillPackSummary,
   readEngineeringReference,
@@ -135,6 +145,7 @@ interface BuildRequestBody {
   prompt?: string;
   providerId?: 'bankai' | 'gemini';
   modelId?: string;
+  maxTokensHint?: number;
   baseUrl?: string;
   retryAttempts?: number;
   timeoutMs?: number;
@@ -314,51 +325,73 @@ function writeSse(res: express.Response, payload: Record<string, unknown>) {
   res.write(`data: ${JSON.stringify(payload)}\n\n`);
 }
 
-function buildTextPrompt(body: BuildRequestBody): string {
-  const prompt = (body.prompt ?? '').trim();
+function buildTextPrompt(
+  body: BuildRequestBody,
+  optimizer?: SmartOptimizerState,
+  activeStage?: TaskSplitStage | null
+): string {
+  const budget =
+    optimizer?.budget ||
+    resolveModelTokenBudget({
+      providerId: body.providerId === 'bankai' ? 'bankai' : 'gemini',
+      modelId: body.modelId || (body.providerId === 'bankai' ? 'auto' : 'gemini-helium'),
+      maxTokensHint: body.maxTokensHint,
+    });
+  const rawPrompt = (body.prompt ?? '').trim();
+  const promptCompressed = optimizer?.promptCompression
+    ? optimizer.promptCompression
+    : compressUserPrompt(rawPrompt, budget.maxPromptTokens);
+  const prompt = activeStage
+    ? rawPrompt || promptCompressed.optimizedPrompt
+    : promptCompressed.optimizedPrompt || rawPrompt;
   const errorContext = (body.errorContext ?? '').trim();
   const currentFiles =
     body.currentFiles && typeof body.currentFiles === 'object' ? body.currentFiles : {};
   const hasExistingFiles = Object.keys(currentFiles).length > 0;
   const sections: string[] = [];
 
+  if (optimizer?.persistentContext?.summaryText && (hasExistingFiles || optimizer.continuationRequested)) {
+    sections.push(optimizer.persistentContext.summaryText);
+  }
+
+  if (activeStage && optimizer?.taskSplit?.shouldSplit) {
+    const doneStages = optimizer.taskSplit.stages.filter((s) => s.status === 'done').map((s) => s.title);
+    const remainingStages = optimizer.taskSplit.stages
+      .filter((s) => s.status !== 'done' && s.id !== activeStage.id)
+      .map((s) => s.title);
+    sections.push(
+      `AUTOMATIC TASK STAGE ${activeStage.order}/${optimizer.taskSplit.totalStages}: ${activeStage.title}\n` +
+        `- Scope Target: ${activeStage.targetPatterns.join(', ')}\n` +
+        `- Instruction: ${activeStage.instruction}\n` +
+        (doneStages.length > 0 ? `- Completed Stages (PRESERVE & DO NOT REGENERATE): ${doneStages.join(' | ')}\n` : '') +
+        (remainingStages.length > 0 ? `- Next Pending Stages: ${remainingStages.join(' | ')}` : '- Final integration stage.')
+    );
+  }
+
   if (hasExistingFiles) {
-    const errorLower = errorContext.toLowerCase();
-    const filePriority = (filePath: string) => {
-      const lower = filePath.toLowerCase();
-      if (errorLower && errorLower.includes(lower)) return 0;
-      if (/^(?:index\.html|src\/main\.[tj]sx?|src\/app\.[tj]sx?)$/.test(lower)) return 1;
-      if (lower.startsWith('src/game/')) return 2;
-      if (lower.startsWith('src/components/') || lower === 'app.js') return 3;
-      if (lower.endsWith('.css')) return 4;
-      return 5;
-    };
-    const entries = Object.entries(currentFiles)
-      .sort(([a], [b]) => filePriority(a) - filePriority(b) || a.localeCompare(b))
-      .slice(0, 32);
-    const MAX_CONTEXT_CHARS = 72_000;
-    let usedChars = 0;
-    const chunks: string[] = [];
-    for (const [filePath, content] of entries) {
-      const remaining = MAX_CONTEXT_CHARS - usedChars;
-      if (remaining <= 200) {
-        chunks.push(`<!-- truncated: ${filePath} omitted due to context budget -->`);
-        continue;
-      }
-      const text = typeof content === 'string' ? content : '';
-      const slice = text.length > remaining ? `${text.slice(0, remaining)}\n/* ...truncated... */` : text;
-      usedChars += slice.length;
-      chunks.push(`<file path="${filePath}">\n${slice}\n</file>`);
+    const rel = selectRelevantContextFiles({
+      files: currentFiles,
+      prompt,
+      errorContext,
+      selectedElement: body.selectedElement,
+      targetStage: activeStage ?? optimizer?.taskSplit?.stages.find((s) => s.status !== 'done') ?? null,
+      maxFilesTokens: budget.maxFilesContextTokens,
+    });
+    if (rel.formattedContext) {
+      sections.push(`CURRENT PROJECT FILES (RELEVANT CONTEXT ONLY):\n${rel.formattedContext}`);
     }
-    sections.push(`CURRENT PROJECT FILES:\n${chunks.join('\n\n')}`);
   }
 
   if (Array.isArray(body.history) && body.history.length > 0) {
-    const recentHistory = body.history
-      .slice(-6)
-      .map((item) => `${item.role === 'user' ? 'User' : 'NgeeVibe'}: ${item.content}`)
-      .join('\n');
-    sections.push(`RECENT CONVERSATION:\n${recentHistory}`);
+    const compactHist = compactConversationHistory(body.history, budget.maxHistoryTokens);
+    if (compactHist.messages.length > 0) {
+      const recentHistory = compactHist.messages
+        .map((item) => `${item.role === 'user' ? 'User' : 'NgeeVibe'}: ${item.content}`)
+        .join('\n');
+      sections.push(
+        `RECENT RELEVANT CONTEXT${compactHist.omittedCount > 0 ? ` (${compactHist.omittedCount} older turns compacted)` : ''}:\n${recentHistory}`
+      );
+    }
   }
 
   if (body.selectedElement) {
@@ -1446,9 +1479,13 @@ async function startServer() {
         forceGameMode: body.gameMode === true,
         preferredGameRuntime,
         resumeFromCheckpoint: body.resumeFromCheckpoint === true,
+        providerId,
+        modelId,
+        maxTokensHint: typeof body.maxTokensHint === 'number' ? body.maxTokensHint : undefined,
       });
       orchestratedRef = orchestrated;
       const plan = orchestrated.orchestrationPlan;
+      const optState = orchestrated.optimizer;
       const effectiveBaselineFiles = orchestrated.initialFiles;
       latestMergedFiles = { ...effectiveBaselineFiles };
 
@@ -1471,18 +1508,27 @@ async function startServer() {
         ...(plan.gamePlan ? { gamePlan: plan.gamePlan } : {}),
         ...(plan.engineeringPlan ? { engineeringPlan: plan.engineeringPlan } : {}),
         threeLayerArchitecture: plan.threeLayerArchitecture,
+        optimizer: {
+          modelId: optState.budget.modelId,
+          contextWindowTokens: optState.budget.contextWindowTokens,
+          reservedOutputTokens: optState.budget.reservedOutputTokens,
+          promptCompressed: optState.promptCompression.wasCompressed,
+          savedPromptTokens: optState.promptCompression.savedTokens,
+          splitStagesTotal: optState.taskSplit.totalStages,
+          splitEnabled: optState.taskSplit.shouldSplit,
+        },
       });
 
       writeSse(res, {
         type: 'status',
         message: orchestrated.resumedCheckpoint
-          ? `Melanjutkan dari checkpoint ${orchestrated.resumedCheckpoint.buildId} via ${providerId === 'bankai' ? 'BankAI' : 'Gemini'}...`
+          ? `Melanjutkan dari checkpoint ${orchestrated.resumedCheckpoint.buildId} (${optState.taskSplit.stages.filter((s) => s.status === 'done').length}/${optState.taskSplit.totalStages} tahap selesai) via ${providerId === 'bankai' ? 'BankAI' : 'Gemini'}...`
           : errorContext
             ? `Debugging Specialist mendiagnosis error via ${providerId === 'bankai' ? 'BankAI' : 'Gemini'} (${modelId})...`
             : plan.gamePlan
-              ? `Auto 3-Layer + Stack ${plan.gamePlan.smartRoute?.engine === 'threejs' ? 'Three.js r184' : plan.gamePlan.runtimeMode} (${plan.targetStack === 'react-ts' ? 'React + TS' : 'HTML/JS'}) · ${plan.gamePlan.unifiedSkills?.totalSkills ?? 143} Auto-Skills aktif...`
+              ? `Auto 3-Layer + Stack ${plan.gamePlan.smartRoute?.engine === 'threejs' ? 'Three.js r184' : plan.gamePlan.runtimeMode} · Optimizer (${optState.budget.modelId}: ${Math.round(optState.budget.contextWindowTokens / 1000)}k ctx${optState.taskSplit.shouldSplit ? `, ${optState.taskSplit.totalStages} tahap` : ''})...`
               : plan.engineeringPlan
-                ? `Auto 3-Layer + 100x Engineer (${plan.engineeringPlan.activeSkillsCount} Skill AI aktif · mode ${plan.engineeringPlan.primarySkillId}) · Stack ${plan.targetStack === 'react-ts' ? 'React + TS' : 'HTML/JS'}...`
+                ? `Auto 3-Layer + 100x Engineer (${plan.engineeringPlan.activeSkillsCount} Skill AI · mode ${plan.engineeringPlan.primarySkillId})${optState.taskSplit.shouldSplit ? ` · Split ${optState.taskSplit.totalStages} tahap` : ''}...`
                 : hasExistingFiles
                   ? `Merencanakan pembaruan ${plan.targetStack === 'react-ts' ? 'React + TS' : 'HTML/JS'} (${specialistBadges.length} spesialis)...`
                   : `AI memilih ${plan.targetStack === 'react-ts' ? 'React + TS' : 'HTML/JS'} · Merancang arsitektur...`,
@@ -1602,12 +1648,15 @@ async function startServer() {
 
         const pTok = estimateTokens(systemInstruction + userPromptText);
         const cTok = estimateTokens(accumulatedText);
+        const hitTokenLimit = cTok >= Math.floor(optState.budget.reservedOutputTokens * 0.92);
         return {
           fullText: accumulatedText,
           promptTokens: pTok,
           completionTokens: cTok,
           totalTokens: pTok + cTok,
           estimatedUsage: true,
+          finishReason: hitTokenLimit ? 'max_tokens' : 'stop',
+          hitTokenLimit,
         };
       };
 
@@ -1679,10 +1728,15 @@ async function startServer() {
         }
       };
 
-      const textPrompt = buildTextPrompt({
-        ...body,
-        currentFiles: effectiveBaselineFiles,
-      });
+      const firstPendingStage = optState.taskSplit.stages.find((s) => s.status !== 'done') ?? null;
+      const textPrompt = buildTextPrompt(
+        {
+          ...body,
+          currentFiles: effectiveBaselineFiles,
+        },
+        optState,
+        optState.taskSplit.shouldSplit ? firstPendingStage : null
+      );
       const isRepairingIncompleteProject =
         Object.keys(effectiveBaselineFiles).length > 0 &&
         plan.targetStack === 'react-ts' &&
@@ -1705,6 +1759,7 @@ async function startServer() {
       let completionTokens = initialResult.completionTokens;
       let totalTokens = initialResult.totalTokens;
       let estimatedUsage = initialResult.estimatedUsage;
+      let hitTokenLimit = Boolean(initialResult.hitTokenLimit);
 
       if (clientClosed) {
         checkpointBuildStage({
@@ -1713,7 +1768,7 @@ async function startServer() {
           projectId,
           stage: 'BUILDER_ENGINE',
           status: 'interrupted',
-          prompt,
+          prompt: optState.promptCompression.optimizedPrompt || prompt,
           targetStack: plan.targetStack,
           requirements: orchestrated.requirements,
           files: latestMergedFiles,
@@ -1723,6 +1778,17 @@ async function startServer() {
           errorState: [],
           repairAttempts: 0,
           nextExecutionInstructions: 'Resume initial file generation from last baseline.',
+          optimizerState: {
+            modelId: activeModelId,
+            contextWindowTokens: optState.budget.contextWindowTokens,
+            compressedPromptTokens: optState.promptCompression.optimizedTokens,
+            architecturalDecisions: optState.persistentContext.architecturalDecisions,
+            splitStageIds: optState.taskSplit.stages.map((s) => s.id),
+            completedStageIds: optState.taskSplit.stages.filter((s) => s.status === 'done').map((s) => s.id),
+            pendingStageIds: optState.taskSplit.stages.filter((s) => s.status !== 'done').map((s) => s.id),
+            persistentSummary: optState.persistentContext.summaryText,
+            hitTokenLimit,
+          },
         });
         res.end();
         return;
@@ -1731,6 +1797,7 @@ async function startServer() {
       const parsedInitial = parseGeneratedFilesDetailed(fullText);
       const generatedFiles = parsedInitial.files;
       let truncatedFiles = parsedInitial.truncatedFiles;
+      if (truncatedFiles.length > 0) hitTokenLimit = true;
       let changedFiles = Object.keys(generatedFiles);
 
       if (changedFiles.length === 0) {
@@ -1777,28 +1844,87 @@ async function startServer() {
           ? 'static-web'
           : plan.targetStack;
 
-      // Dedicated continuation pass if model stopped after helper files (e.g. random/assets/audio) before emitting engine/App/main
-      if (
-        effectiveStack === 'react-ts' &&
-        !hasReactEntryFile(mergedFiles) &&
-        !clientClosed
-      ) {
+      // Update split stage completion status from generated outputs & continue sequentially if pending/truncated/token-limited
+      const markCompletedStagesFromFiles = (filesMap: Record<string, string>) => {
+        const keys = Object.keys(filesMap);
+        for (const stage of optState.taskSplit.stages) {
+          if (stage.status === 'done') continue;
+          const matchesStage = stage.targetPatterns.some((pat) => {
+            if (pat === '*') return keys.length > 0;
+            if (pat.endsWith('/*')) {
+              const prefix = pat.slice(0, -1).toLowerCase();
+              return keys.some((k) => k.toLowerCase().startsWith(prefix));
+            }
+            return keys.some((k) => k.toLowerCase() === pat.toLowerCase());
+          });
+          if (matchesStage && truncatedFiles.length === 0) {
+            stage.status = 'done';
+          }
+        }
+      };
+
+      markCompletedStagesFromFiles(mergedFiles);
+      if (firstPendingStage && changedFiles.length > 0 && truncatedFiles.length === 0) {
+        firstPendingStage.status = 'done';
+      }
+
+      // Sequential continuation loop for remaining split stages, truncated output, or missing React entry point
+      let stageContPass = 0;
+      const maxStageContPasses = 2;
+      while (stageContPass < maxStageContPasses && !clientClosed && Date.now() - startedAt < 130_000) {
+        const needsMissingEntry = effectiveStack === 'react-ts' && !hasReactEntryFile(mergedFiles);
+        const remainingStages = optState.taskSplit.stages.filter((s) => s.status !== 'done');
+        const needsContinuation =
+          needsMissingEntry ||
+          truncatedFiles.length > 0 ||
+          (hitTokenLimit && remainingStages.length > 0) ||
+          (optState.taskSplit.shouldSplit && remainingStages.length > 0 && !hasReactEntryFile(mergedFiles));
+
+        if (!needsContinuation) break;
+        stageContPass += 1;
+
+        const nextStage = remainingStages[0] ?? null;
         const hasEngineFile = Object.keys(mergedFiles).some((k) => /engine\.[tj]sx?$/i.test(k));
+        const updatedPersistent = buildPersistentProjectContext({
+          files: mergedFiles,
+          prompt: optState.promptCompression.optimizedPrompt || prompt,
+          requirements: orchestrated.requirements,
+          completedStages: optState.taskSplit.stages.filter((s) => s.status === 'done').map((s) => s.id),
+          pendingStages: remainingStages.map((s) => s.id),
+          previousDecisions: optState.persistentContext.architecturalDecisions,
+        });
+        optState.persistentContext = updatedPersistent;
+
         writeSse(res, {
           type: 'status',
-          message: `Melengkapi file utama game (${hasEngineFile ? 'App.tsx, main.tsx' : 'engine.ts, App.tsx, main.tsx'})...`,
+          message: needsMissingEntry
+            ? `Lanjutan Build ${stageContPass}/${maxStageContPasses}: melengkapi entry point & modul tersisa (${hasEngineFile ? 'App.tsx, main.tsx' : 'engine, App.tsx, main.tsx'})...`
+            : `Tahap Lanjutan ${nextStage ? `${nextStage.order}/${optState.taskSplit.totalStages} (${nextStage.title})` : `${stageContPass}/${maxStageContPasses}`}: melanjutkan tanpa mengulang file selesai...`,
         });
+
         try {
-          const contPrompt = buildTextPrompt({
-            ...body,
-            currentFiles: mergedFiles,
-            errorContext: undefined,
-            prompt:
-              `The previous step stopped before emitting the entry point. Keep ALL existing files intact and emit ONLY the missing core files (${hasEngineFile ? '' : 'src/game/engine.ts, '}src/App.tsx, src/main.tsx) wiring up the existing helper exports cleanly. Original request: ${prompt || 'Build a complete playable game'}`,
-          });
+          const contPromptText = buildTextPrompt(
+            {
+              ...body,
+              currentFiles: mergedFiles,
+              errorContext: undefined,
+              prompt:
+                (truncatedFiles.length > 0
+                  ? `Complete the truncated file(s): ${truncatedFiles.join(', ')}. `
+                  : '') +
+                (nextStage
+                  ? `Execute ONLY remaining stage "${nextStage.title}" (${nextStage.instruction}) using existing files cleanly without rewriting completed files. `
+                  : `Keep ALL existing files intact and complete missing modules/entry files cleanly. `) +
+                `Goal: ${optState.promptCompression.optimizedPrompt || prompt}`,
+            },
+            optState,
+            nextStage
+          );
           const contResult = await runModelGeneration(
-            contPrompt,
-            buildMissingEntryContinuationInstruction(mergedFiles, hasEngineFile),
+            contPromptText,
+            needsMissingEntry && plan.gamePlan
+              ? buildMissingEntryContinuationInstruction(mergedFiles, hasEngineFile)
+              : orchestrated.layer1SystemInstruction,
             false,
             true
           );
@@ -1806,33 +1932,91 @@ async function startServer() {
           completionTokens += contResult.completionTokens;
           totalTokens += contResult.totalTokens;
           estimatedUsage = estimatedUsage || contResult.estimatedUsage;
+          hitTokenLimit = Boolean(contResult.hitTokenLimit);
 
           const parsedCont = parseGeneratedFilesDetailed(contResult.fullText);
-          truncatedFiles = Array.from(new Set([...truncatedFiles, ...parsedCont.truncatedFiles]));
+          truncatedFiles = parsedCont.truncatedFiles;
           const contKeys = Object.keys(parsedCont.files);
-          if (contKeys.length > 0) {
-            mergedFiles = { ...mergedFiles, ...parsedCont.files };
+          if (contKeys.length === 0) break;
+
+          mergedFiles = { ...mergedFiles, ...parsedCont.files };
+          latestMergedFiles = mergedFiles;
+          changedFiles = Array.from(new Set([...changedFiles, ...contKeys]));
+
+          const contScaffold = ensureMinimalProjectScaffold(mergedFiles, effectiveStack, prelimTitle);
+          if (contScaffold.addedPaths.length > 0) {
+            mergedFiles = contScaffold.files;
             latestMergedFiles = mergedFiles;
-            changedFiles = Array.from(new Set([...changedFiles, ...contKeys]));
-            const contScaffold = ensureMinimalProjectScaffold(mergedFiles, effectiveStack, prelimTitle);
-            if (contScaffold.addedPaths.length > 0) {
-              mergedFiles = contScaffold.files;
-              latestMergedFiles = mergedFiles;
-              changedFiles = Array.from(new Set([...changedFiles, ...contScaffold.addedPaths]));
-            }
-            const contEntryFix = repairReactEntryInFiles(mergedFiles);
-            if (contEntryFix.repairedPath) {
-              mergedFiles = contEntryFix.files;
-              latestMergedFiles = mergedFiles;
-              if (!changedFiles.includes(contEntryFix.repairedPath)) {
-                changedFiles.push(contEntryFix.repairedPath);
-              }
-            }
-            entryAutoRepaired = true;
+            changedFiles = Array.from(new Set([...changedFiles, ...contScaffold.addedPaths]));
           }
+          const contEntryFix = repairReactEntryInFiles(mergedFiles);
+          if (contEntryFix.repairedPath) {
+            mergedFiles = contEntryFix.files;
+            latestMergedFiles = mergedFiles;
+            if (!changedFiles.includes(contEntryFix.repairedPath)) {
+              changedFiles.push(contEntryFix.repairedPath);
+            }
+          }
+          entryAutoRepaired = true;
+
+          if (nextStage && truncatedFiles.length === 0) {
+            nextStage.status = 'done';
+          }
+          markCompletedStagesFromFiles(mergedFiles);
+
+          checkpointBuildStage({
+            buildId: orchestrated.buildId,
+            ownerId: decoded.uid,
+            projectId,
+            stage: 'BUILDER_ENGINE',
+            status: 'in_progress',
+            prompt: optState.promptCompression.optimizedPrompt || prompt,
+            targetStack: effectiveStack,
+            requirements: orchestrated.requirements,
+            files: mergedFiles,
+            completedTasks: [
+              'REQUIREMENT_ANALYSIS',
+              ...optState.taskSplit.stages.filter((s) => s.status === 'done').map((s) => s.id),
+            ],
+            pendingTasks: [
+              ...optState.taskSplit.stages.filter((s) => s.status !== 'done').map((s) => s.id),
+              'RUNTIME_ENGINE',
+              'ENGINEERING_ENGINE',
+              'FINAL_VERIFICATION',
+            ],
+            currentTask: nextStage ? `Completed ${nextStage.title}` : `Continuation pass ${stageContPass} completed`,
+            errorState: [],
+            repairAttempts: 0,
+            nextExecutionInstructions: 'Proceed to next pending stage or pre-build verification.',
+            optimizerState: {
+              modelId: activeModelId,
+              contextWindowTokens: optState.budget.contextWindowTokens,
+              compressedPromptTokens: optState.promptCompression.optimizedTokens,
+              architecturalDecisions: optState.persistentContext.architecturalDecisions,
+              splitStageIds: optState.taskSplit.stages.map((s) => s.id),
+              completedStageIds: optState.taskSplit.stages.filter((s) => s.status === 'done').map((s) => s.id),
+              pendingStageIds: optState.taskSplit.stages.filter((s) => s.status !== 'done').map((s) => s.id),
+              persistentSummary: optState.persistentContext.summaryText,
+              hitTokenLimit,
+            },
+          });
         } catch (contErr) {
-          console.warn('Missing-entry continuation pass failed:', sanitizeErrorMessage(contErr));
+          console.warn('Staged continuation pass failed:', sanitizeErrorMessage(contErr));
+          break;
         }
+      }
+
+      // 6. ERROR PREVENTION PRE-BUILD CHECK (before runtime verification & judge)
+      let prePrevention = runPreBuildErrorPreventionCheck({
+        files: mergedFiles,
+        targetStack: effectiveStack,
+        truncatedFiles,
+      });
+      if (!prePrevention.ok) {
+        writeSse(res, {
+          type: 'status',
+          message: `Error Prevention: mendeteksi ${prePrevention.blockingIssues.length} masalah struktur/import/dependensi untuk auto-repair...`,
+        });
       }
 
       checkpointBuildStage({
@@ -1841,16 +2025,31 @@ async function startServer() {
         projectId,
         stage: 'RUNTIME_ENGINE',
         status: 'in_progress',
-        prompt,
+        prompt: optState.promptCompression.optimizedPrompt || prompt,
         targetStack: effectiveStack,
         requirements: orchestrated.requirements,
         files: mergedFiles,
-        completedTasks: ['REQUIREMENT_ANALYSIS', 'BUILDER_ENGINE'],
+        completedTasks: [
+          'REQUIREMENT_ANALYSIS',
+          ...optState.taskSplit.stages.filter((s) => s.status === 'done').map((s) => s.id),
+          'BUILDER_ENGINE',
+        ],
         pendingTasks: ['RUNTIME_ENGINE', 'ENGINEERING_ENGINE', 'INDEPENDENT_JUDGE', 'FINAL_VERIFICATION'],
         currentTask: 'Executing Runtime Engine & 100x Engineering verification',
-        errorState: [],
+        errorState: prePrevention.blockingIssues,
         repairAttempts: 0,
         nextExecutionInstructions: 'Run Runtime & 100x verification pipeline.',
+        optimizerState: {
+          modelId: activeModelId,
+          contextWindowTokens: optState.budget.contextWindowTokens,
+          compressedPromptTokens: optState.promptCompression.optimizedTokens,
+          architecturalDecisions: optState.persistentContext.architecturalDecisions,
+          splitStageIds: optState.taskSplit.stages.map((s) => s.id),
+          completedStageIds: optState.taskSplit.stages.filter((s) => s.status === 'done').map((s) => s.id),
+          pendingStageIds: optState.taskSplit.stages.filter((s) => s.status !== 'done').map((s) => s.id),
+          persistentSummary: optState.persistentContext.summaryText,
+          hitTokenLimit,
+        },
       });
 
       const callJudgeModel = async (judgeInput: {
@@ -1943,6 +2142,22 @@ async function startServer() {
 
       let validation = verificationRun.validation;
       let evidenceReport = verificationRun.evidenceReport;
+
+      if (!prePrevention.ok) {
+        const existingMsgs = new Set(validation.errors.map((e) => e.message));
+        for (const issue of prePrevention.blockingIssues) {
+          if (!existingMsgs.has(issue)) {
+            validation.errors.push({
+              code: 'PRE_BUILD_PREVENTION',
+              message: issue,
+              severity: 'error',
+            });
+          }
+        }
+        if (validation.errors.length > 0) {
+          validation.ok = false;
+        }
+      }
 
       // Bounded automatic error repair loop: AUDIT -> DETECT -> DIAGNOSE -> REPAIR -> RE-EXECUTE -> REGRESSION
       let autoRepaired = false;
@@ -2092,10 +2307,22 @@ async function startServer() {
         return;
       }
 
+      prePrevention = runPreBuildErrorPreventionCheck({
+        files: mergedFiles,
+        targetStack: effectiveStack,
+        truncatedFiles,
+      });
+
       const gatePassed =
         evidenceReport.gatePassed &&
         validation.ok &&
+        prePrevention.ok &&
         (effectiveStack !== 'react-ts' || validation.bundleVerified);
+
+      const completedStagesFinal = optState.taskSplit.stages.filter((s) => s.status === 'done').map((s) => s.id);
+      const pendingStagesFinal = gatePassed
+        ? []
+        : optState.taskSplit.stages.filter((s) => s.status !== 'done').map((s) => s.id);
 
       checkpointBuildStage({
         buildId: orchestrated.buildId,
@@ -2103,12 +2330,13 @@ async function startServer() {
         projectId,
         stage: gatePassed ? 'BUILD_COMPLETION' : 'FINAL_VERIFICATION',
         status: gatePassed ? 'completed' : 'failed',
-        prompt,
+        prompt: optState.promptCompression.optimizedPrompt || prompt,
         targetStack: effectiveStack,
         requirements: orchestrated.requirements,
         files: mergedFiles,
         completedTasks: [
           'REQUIREMENT_ANALYSIS',
+          ...completedStagesFinal,
           'BUILDER_ENGINE',
           'RUNTIME_ENGINE',
           'ENGINEERING_ENGINE',
@@ -2116,14 +2344,25 @@ async function startServer() {
           'REGRESSION_TEST',
           ...(gatePassed ? ['FINAL_VERIFICATION', 'BUILD_COMPLETION'] : []),
         ],
-        pendingTasks: gatePassed ? [] : ['AUTO_REPAIR', 'FINAL_VERIFICATION'],
-        currentTask: gatePassed ? 'Build completed & verified' : 'Build blocked by completion gate',
+        pendingTasks: gatePassed ? [] : [...pendingStagesFinal, 'AUTO_REPAIR', 'FINAL_VERIFICATION'],
+        currentTask: gatePassed ? 'Build completed & verified' : 'Build paused/blocked at completion gate',
         errorState: gatePassed ? [] : validation.errors.map((e) => `[${e.code}] ${e.message}`),
         repairAttempts: repairPasses,
         nextExecutionInstructions: gatePassed
           ? 'Build selesai.'
-          : `Perbaiki ${validation.errors.length} error tersisa sebelum lolos gate.`,
+          : `Lanjutkan dari checkpoint "${orchestrated.buildId}" (${completedStagesFinal.length}/${optState.taskSplit.totalStages} tahap selesai) dan perbaiki ${validation.errors.length} error tersisa.`,
         lastEvidenceReport: evidenceReport,
+        optimizerState: {
+          modelId: activeModelId,
+          contextWindowTokens: optState.budget.contextWindowTokens,
+          compressedPromptTokens: optState.promptCompression.optimizedTokens,
+          architecturalDecisions: optState.persistentContext.architecturalDecisions,
+          splitStageIds: optState.taskSplit.stages.map((s) => s.id),
+          completedStageIds: completedStagesFinal,
+          pendingStageIds: pendingStagesFinal,
+          persistentSummary: optState.persistentContext.summaryText,
+          hitTokenLimit,
+        },
       });
 
       const title = extractTag(fullText, 'title') || undefined;
@@ -2136,10 +2375,10 @@ async function startServer() {
         ? autoRepaired || entryAutoRepaired
           ? `${summaryBase} (Lolos Build Gate & Judge ${evidenceReport.overallScore}/100 setelah ${Math.max(1, repairPasses)} tahap perbaikan otomatis.)`
           : summaryBase
-        : `${summaryBase}\n\nBuild Completion Gate belum lolos (${validation.errors.length} error tersisa): ${validation.errors
+        : `${summaryBase}\n\nStatus Build: tertahan di gate validasi (${validation.errors.length} error tersisa: ${validation.errors
             .slice(0, 2)
             .map((e) => `[${e.code}] ${e.message}`)
-            .join(' | ')}. Gunakan tombol "Perbaiki Error Gate" atau coba bangun ulang.`;
+            .join(' | ')}). Checkpoint progres (${completedStagesFinal.length}/${optState.taskSplit.totalStages} tahap) telah disimpan — langkah lanjutan: klik "Perbaiki Error Gate" atau ketik "Lanjutkan build" untuk meneruskan tanpa mengulang bagian yang sudah selesai.`;
 
       let qaReport: Awaited<ReturnType<typeof runGameQaSuite>> | undefined = undefined;
       if (plan.gamePlan) {
@@ -2230,6 +2469,19 @@ async function startServer() {
           acceptanceTotal: evidenceReport.acceptanceSummary.total,
           regressionOk: evidenceReport.regression.ok,
           runtimeTarget: evidenceReport.runtime.runtimeTarget,
+        },
+        optimizer: {
+          modelId: optState.budget.modelId,
+          contextWindowTokens: optState.budget.contextWindowTokens,
+          promptTokensSaved: optState.promptCompression.savedTokens,
+          wasCompressed: optState.promptCompression.wasCompressed,
+          stagesTotal: optState.taskSplit.totalStages,
+          stagesCompleted: optState.taskSplit.stages.filter((s) => s.status === 'done').length,
+          resumedFromCheckpoint: Boolean(orchestrated.resumedCheckpoint),
+          canContinueFromCheckpoint: !gatePassed,
+          nextStep: gatePassed
+            ? 'Semua tahap build dan validasi selesai.'
+            : 'Ketik "Lanjutkan build" untuk meneruskan dari checkpoint terakhir tanpa mengulang pekerjaan selesai.',
         },
         providerId: activeProviderId,
         modelId: activeModelId,

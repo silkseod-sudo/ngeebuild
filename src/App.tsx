@@ -515,9 +515,11 @@ function BuilderApp() {
           },
           signal: controller.signal,
           body: JSON.stringify({
+            projectId: targetProject.id,
             prompt,
             providerId,
             modelId,
+            maxTokensHint: activeModel?.maxTokens,
             currentFiles: targetProject.files,
             selectedElement: elementContext,
             errorContext,

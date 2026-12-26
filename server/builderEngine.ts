@@ -21,6 +21,10 @@ import {
   buildWorldTastePromptAddendum,
   planWorldTasteBuild,
 } from './worldTasteEngine.ts';
+import {
+  buildGameEngineeringBlueprint,
+  buildGameEngineeringPromptSection,
+} from './gameEngineeringEngine.ts';
 import { isGameDevelopmentPrompt } from './gameDirector.ts';
 
 export const ALL_RUNTIME_TARGETS: RuntimeTarget[] = [
@@ -74,6 +78,12 @@ export function getAvailableMcpCapabilities(): McpToolCapability[] {
       id: 'world_taste_engine',
       name: 'World-Taste 3D Visual Quality Engine',
       purpose: 'Art direction, terrain/water/foliage/lighting 3D, WebGPU->WebGL fallback & Visual Critic loop.',
+      available: true,
+    },
+    {
+      id: 'game_engineering_engine',
+      name: 'Game Engineering Engine (Astra 60fps + Anti-Broken)',
+      purpose: '3-Pass gameplay-first architecture, 60fps game-feel invariants, Open-World streaming, Anti-Roblox PBR & hardware-adaptive profiling.',
       available: true,
     },
   ];
@@ -288,6 +298,14 @@ export function analyzeRequirements(params: {
     runtimeTarget,
     engine: params.gameEngine,
   });
+  const gameEngBlueprint = isGameTrack
+    ? buildGameEngineeringBlueprint({
+        prompt: params.prompt,
+        genre: projectCategory,
+        dimension: runtimeTarget === 'threejs-3d' ? '3d' : '2d',
+        runtimeMode: runtimeTarget,
+      })
+    : null;
 
   return {
     projectCategory,
@@ -319,6 +337,9 @@ export function analyzeRequirements(params: {
     worldTasteEnabled: worldTastePlan.enabled,
     worldTasteDirection: worldTastePlan.enabled ? worldTastePlan.artDirection.id : undefined,
     worldTasteTechMode: worldTastePlan.enabled ? worldTastePlan.techMode : undefined,
+    gameEngineeringEnabled: Boolean(gameEngBlueprint?.enabled),
+    openWorldEnabled: Boolean(gameEngBlueprint?.openWorld.enabled),
+    antiRobloxVisualQuality: Boolean(gameEngBlueprint?.antiRoblox.enabled),
   };
 }
 
@@ -372,6 +393,18 @@ CRITICAL: Preserve working files already present in CURRENT PROJECT FILES and co
     : '';
 
   if (isGameTrack) {
+    const gameEngCompact = params.requirements.gameEngineeringEnabled
+      ? `\n\n${buildGameEngineeringPromptSection(
+          buildGameEngineeringBlueprint({
+            prompt: `${params.requirements.openWorldEnabled ? 'open-world ' : ''}${params.requirements.antiRobloxVisualQuality ? 'realistic 3d ' : ''}`,
+            genre: params.requirements.openWorldEnabled ? 'open-world' : params.requirements.projectCategory,
+            dimension: params.requirements.runtimeTarget === 'threejs-3d' ? '3d' : '2d',
+            runtimeMode: params.requirements.runtimeTarget,
+          }),
+          true
+        )}`
+      : '';
+
     return `${params.baseSystemInstruction}
 
 ---
@@ -381,7 +414,7 @@ NGEEVIBE GAME DEV BUILDER CONTRACT (SKILL TRACK: gamedev):
       params.requirements.worldTasteEnabled
         ? ` | World-Taste Engine: ACTIVE (${params.requirements.worldTasteDirection}, ${params.requirements.worldTasteTechMode})`
         : ''
-    }
+    }${params.requirements.gameEngineeringEnabled ? ' | Game Engineering Engine: ACTIVE (Astra 60fps Invariants)' : ''}
 - Available Game Engines: threejs-3d, phaser-2d, pixijs-2d, canvas-2d
 - Native Engine Toolchains: ${nativeToolchainLine}
 - Architecture Layers: ${params.requirements.architecturePlan.layers.join(' -> ')}
@@ -396,7 +429,7 @@ STRICT GAME DEV DELIVERY REQUIREMENTS:
 - Use Three.js r184 (WebGL2/WebGL1 + RoomEnvironment + ACESFilmic + procedural PBR + Web Audio), Phaser 3.90, PixiJS v8 (preference: 'webgl'), or Canvas 2D cleanly with zero external 404 assets.
 - Enable WebGL context safely (detect software WebGL via renderer string only, handle webglcontextlost gracefully, support pointer lock for FPS/3D cameras).
 - Always generate zero-404 procedural assets (models/sprites, PBR CanvasTextures, Web Audio SFX) and expose window.__nvGame telemetry hook (getState, pause, resume, restart, toggleDebug).
-- Keep all imports, exports, casing, and entry files 100% consistent so pre-build audit and runtime bundle pass on first run.${worldTasteAddendum}${continuationBlock}`;
+- Keep all imports, exports, casing, and entry files 100% consistent so pre-build audit and runtime bundle pass on first run.${gameEngCompact}${worldTasteAddendum}${continuationBlock}`;
   }
 
   const primaryEngExcerpt = getEngineeringSkillPromptExcerpt(activeEngMode, 750);
