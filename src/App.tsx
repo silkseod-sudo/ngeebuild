@@ -118,8 +118,13 @@ const LegalPage = lazy(() =>
 
 function ViewLoadingFallback({ label = 'Memuat tampilan...' }: { label?: string }) {
   return (
-    <div className="min-h-screen w-screen flex items-center justify-center bg-[#fafafb] dark:bg-[#0b0d11] text-xs font-medium text-slate-500 dark:text-slate-400">
-      {label}
+    <div className="min-h-screen w-screen flex items-center justify-center bg-slate-100/80 dark:bg-[#090c12] px-4">
+      <div className="w-full max-w-xs rounded-2xl bg-white dark:bg-[#11151e] border border-slate-200/80 dark:border-slate-800/80 shadow-sm px-6 py-5 text-center">
+        <div className="mx-auto mb-3 h-1 w-12 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+          <div className="h-full w-2/3 rounded-full bg-blue-600 dark:bg-blue-500" />
+        </div>
+        <p className="text-xs font-medium text-slate-600 dark:text-slate-300">{label}</p>
+      </div>
     </div>
   );
 }
@@ -1571,11 +1576,7 @@ function BuilderApp() {
       .find((entry) => entry.level === 'error' && entry.id !== dismissedErrorId) ?? null;
 
   if (!authReady) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-[#fafafb] dark:bg-[#0b0d11] text-sm text-slate-500">
-        Memuat ruang kerja...
-      </div>
-    );
+    return <ViewLoadingFallback label="Memuat ruang kerja..." />;
   }
 
   // SUPER ADMIN DASHBOARD
@@ -1628,7 +1629,7 @@ function BuilderApp() {
           </Suspense>
         </ErrorBoundary>
         {toast && (
-          <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg bg-[#111110] dark:bg-slate-800 text-white text-xs font-medium shadow-lg">
+          <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-800 border border-slate-700/60 text-white text-xs font-medium shadow-xl max-w-[92vw] text-center">
             {toast}
           </div>
         )}
@@ -1757,7 +1758,7 @@ function BuilderApp() {
           onOpenAdmin={() => setAppView('admin_dashboard')}
         />
         {toast && (
-          <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg bg-[#111110] dark:bg-slate-800 text-white text-xs font-medium shadow-lg">
+          <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-800 border border-slate-700/60 text-white text-xs font-medium shadow-xl max-w-[92vw] text-center">
             {toast}
           </div>
         )}
@@ -1766,13 +1767,14 @@ function BuilderApp() {
   }
 
   const hasProjectFiles = Object.keys(activeProject.files).length > 0;
+  const projectFileCount = Object.keys(activeProject.files).length;
   const isAdmin = userProfile?.role === 'super_admin' || userProfile?.role === 'admin';
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#fafafb] dark:bg-[#0b0d11] text-slate-900 dark:text-slate-100">
-      {/* Workspace Header */}
-      <header className="h-14 px-3 sm:px-4 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] flex items-center justify-between gap-3 shrink-0 z-30">
-        <div className="flex items-center gap-2 min-w-0">
+    <div className="h-screen w-screen overflow-hidden flex flex-col bg-slate-100/80 dark:bg-[#090c12] text-slate-900 dark:text-slate-100">
+      {/* Workspace Header Card */}
+      <header className="h-14 px-3 sm:px-4 border-b border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#11151e] shadow-[0_1px_2px_rgba(15,23,42,0.03)] flex items-center justify-between gap-2 sm:gap-3 shrink-0 z-30">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
           <button
             type="button"
             onClick={() => {
@@ -1780,36 +1782,43 @@ function BuilderApp() {
               setAppView('home');
               setActiveProjectId(null);
             }}
-            className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+            className="inline-flex items-center justify-center w-9 h-9 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-colors cursor-pointer shrink-0"
             title="Kembali ke beranda"
             aria-label="Kembali ke beranda"
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
-          <input
-            type="text"
-            value={activeProject.name}
-            onChange={(e) =>
-              updateProjectById(activeProject.id, (proj) => ({
-                ...proj,
-                name: e.target.value,
-                updatedAt: Date.now(),
-              }))
-            }
-            aria-label="Nama proyek"
-            className="text-sm font-semibold text-slate-900 dark:text-white bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 rounded-md px-2 py-1 focus:outline-none min-w-0 w-36 sm:w-52 truncate"
-          />
+          <div className="flex items-center gap-2 min-w-0">
+            <input
+              type="text"
+              value={activeProject.name}
+              onChange={(e) =>
+                updateProjectById(activeProject.id, (proj) => ({
+                  ...proj,
+                  name: e.target.value,
+                  updatedAt: Date.now(),
+                }))
+              }
+              aria-label="Nama proyek"
+              className="text-sm font-semibold tracking-tight text-slate-900 dark:text-white bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 focus:bg-slate-50 dark:focus:bg-slate-900/60 rounded-lg px-2 py-1 focus:outline-none min-w-0 w-32 sm:w-48 lg:w-56 truncate transition-colors"
+            />
+            {projectFileCount > 0 && (
+              <span className="hidden xl:inline text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                · {projectFileCount} file
+              </span>
+            )}
+          </div>
         </div>
 
         <div className="hidden md:flex items-center gap-2">
-          <div className="flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/90 border border-slate-200/70 dark:border-slate-700/80">
+          <div className="flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/70">
             <button
               type="button"
               onClick={() => setWorkspaceTab('preview')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 ${
                 workspaceTab === 'preview'
                   ? 'bg-white dark:bg-slate-900 text-slate-950 dark:text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
               <Eye className="w-3.5 h-3.5" />
@@ -1821,10 +1830,10 @@ function BuilderApp() {
                 setWorkspaceTab('code');
                 setInspectEnabled(false);
               }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 ${
                 workspaceTab === 'code'
                   ? 'bg-white dark:bg-slate-900 text-slate-950 dark:text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
               <Code2 className="w-3.5 h-3.5" />
@@ -1836,10 +1845,10 @@ function BuilderApp() {
                 setWorkspaceTab('game_studio');
                 setInspectEnabled(false);
               }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 ${
                 workspaceTab === 'game_studio'
-                  ? 'bg-white dark:bg-slate-900 text-cyan-600 dark:text-cyan-300 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400'
+                  ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-cyan-300 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
               <Gamepad2 className="w-3.5 h-3.5" />
@@ -1848,7 +1857,7 @@ function BuilderApp() {
           </div>
 
           {workspaceTab === 'preview' && (
-            <div className="flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/90 border border-slate-200/70 dark:border-slate-700/80">
+            <div className="flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/70">
               {(
                 [
                   { mode: 'desktop', icon: Monitor, label: 'Pratinjau desktop' },
@@ -1860,10 +1869,10 @@ function BuilderApp() {
                   key={mode}
                   type="button"
                   onClick={() => setViewport(mode)}
-                  className={`p-1.5 rounded-md cursor-pointer ${
+                  className={`p-1.5 rounded-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 ${
                     viewport === mode
                       ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
-                      : 'text-slate-500 dark:text-slate-400'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                   }`}
                   title={label}
                   aria-label={label}
@@ -1880,8 +1889,9 @@ function BuilderApp() {
             <button
               type="button"
               onClick={() => setAppView('user_dashboard')}
-              className="hidden sm:inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              className="hidden sm:inline-flex items-center justify-center w-9 h-9 rounded-xl text-xs font-medium border border-slate-200/80 dark:border-slate-700/80 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
               title="Dasbor pengguna"
+              aria-label="Dasbor pengguna"
             >
               <LayoutDashboard className="w-3.5 h-3.5" />
             </button>
@@ -1890,8 +1900,9 @@ function BuilderApp() {
             <button
               type="button"
               onClick={() => setAppView('admin_dashboard')}
-              className="hidden sm:inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              className="hidden sm:inline-flex items-center justify-center w-9 h-9 rounded-xl text-xs font-medium border border-slate-200/80 dark:border-slate-700/80 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
               title="Panel Super Admin"
+              aria-label="Panel Super Admin"
             >
               <Shield className="w-3.5 h-3.5" />
             </button>
@@ -1902,10 +1913,10 @@ function BuilderApp() {
               type="button"
               onClick={() => setInspectEnabled((v) => !v)}
               disabled={!hasProjectFiles}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border cursor-pointer disabled:opacity-40 ${
+              className={`inline-flex items-center gap-1.5 h-9 px-2.5 sm:px-3 rounded-xl text-xs font-medium border transition-colors cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 ${
                 inspectEnabled
-                  ? 'bg-blue-600 border-blue-600 text-white'
-                  : 'bg-white dark:bg-[#11141b] border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                  ? 'bg-blue-600 border-blue-600 text-white shadow-xs'
+                  : 'bg-white dark:bg-[#11151e] border-slate-200/80 dark:border-slate-700/80 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
               }`}
               title="Inspeksi elemen"
             >
@@ -1917,8 +1928,9 @@ function BuilderApp() {
           <button
             type="button"
             onClick={() => setHistoryOpen(true)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#11141b] text-slate-700 dark:text-slate-200 cursor-pointer"
+            className="inline-flex items-center justify-center w-9 h-9 rounded-xl text-xs font-medium border border-slate-200/80 dark:border-slate-700/80 bg-white dark:bg-[#11151e] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
             title="Riwayat versi"
+            aria-label="Riwayat versi"
           >
             <History className="w-3.5 h-3.5" />
           </button>
@@ -1926,8 +1938,9 @@ function BuilderApp() {
           <button
             type="button"
             onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+            className="inline-flex items-center justify-center w-9 h-9 rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-white dark:bg-[#11151e] text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
             title="Ganti tema"
+            aria-label="Ganti tema"
           >
             {theme === 'light' ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
           </button>
@@ -1936,7 +1949,7 @@ function BuilderApp() {
             type="button"
             disabled={!hasProjectFiles || isGenerating}
             onClick={() => setPublishOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white cursor-pointer disabled:opacity-40 whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 h-9 px-3 sm:px-3.5 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50"
             title={activeProject.publishedSlug ? `Tayang di /sites/${activeProject.publishedSlug}` : 'Publikasikan hasil build'}
           >
             <Globe className="w-3.5 h-3.5" />
@@ -1950,7 +1963,7 @@ function BuilderApp() {
               type="button"
               disabled={!hasProjectFiles}
               onClick={() => setExportOpen((o) => !o)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 dark:bg-slate-800 border border-transparent dark:border-slate-700 text-white cursor-pointer disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 h-9 px-3 sm:px-3.5 rounded-xl text-xs font-semibold bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 border border-transparent dark:border-slate-700 text-white shadow-xs transition-colors cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
             >
               <Download className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Ekspor</span>
@@ -1958,27 +1971,31 @@ function BuilderApp() {
             </button>
 
             {exportOpen && (
-              <div className="absolute right-0 mt-1.5 w-52 bg-white dark:bg-[#171b24] border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg py-1 z-40">
+              <div className="absolute right-0 mt-2 w-60 bg-white dark:bg-[#171c26] border border-slate-200/80 dark:border-slate-700/80 rounded-2xl shadow-xl p-1.5 z-40">
                 <button
                   type="button"
                   onClick={handleExportZip}
-                  className="w-full px-3.5 py-2 text-left text-xs hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
+                  className="w-full px-3 py-2.5 text-left text-xs rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800/80 flex items-center gap-3 transition-colors cursor-pointer"
                 >
-                  <Download className="w-3.5 h-3.5 text-slate-500" />
-                  <div>
-                    <div className="font-semibold">Unduh ZIP</div>
-                    <div className="text-[11px] text-slate-500">Sumber, dependensi &amp; aset 3D</div>
+                  <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0">
+                    <Download className="w-3.5 h-3.5" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="font-semibold text-slate-900 dark:text-white">Unduh ZIP</div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">Sumber, dependensi &amp; aset 3D</div>
                   </div>
                 </button>
                 <button
                   type="button"
                   onClick={handleExportHtml}
-                  className="w-full px-3.5 py-2 text-left text-xs hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
+                  className="w-full px-3 py-2.5 text-left text-xs rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800/80 flex items-center gap-3 transition-colors cursor-pointer"
                 >
-                  <FileCode2 className="w-3.5 h-3.5 text-slate-500" />
-                  <div>
-                    <div className="font-semibold">HTML Tunggal</div>
-                    <div className="text-[11px] text-slate-500">Satu file siap pakai</div>
+                  <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0">
+                    <FileCode2 className="w-3.5 h-3.5" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="font-semibold text-slate-900 dark:text-white">HTML Tunggal</div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">Satu file siap pakai</div>
                   </div>
                 </button>
               </div>
@@ -1987,48 +2004,51 @@ function BuilderApp() {
         </div>
       </header>
 
-      {/* Mobile Pane Switcher */}
-      <div className="md:hidden grid grid-cols-4 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] shrink-0">
-        {(
-          [
-            { id: 'chat', label: 'Chat' },
-            { id: 'preview', label: 'Pratinjau' },
-            { id: 'code', label: 'Kode' },
-            { id: 'game_studio', label: 'Studio' },
-          ] as const
-        ).map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            onClick={() => {
-              setMobilePane(tab.id);
-              if (tab.id === 'preview') setWorkspaceTab('preview');
-              if (tab.id === 'code') {
-                setWorkspaceTab('code');
-                setInspectEnabled(false);
-              }
-              if (tab.id === 'game_studio') {
-                setWorkspaceTab('game_studio');
-                setInspectEnabled(false);
-              }
-            }}
-            className={`py-2.5 text-xs font-semibold border-b-2 cursor-pointer ${
-              mobilePane === tab.id
-                ? 'border-blue-600 text-blue-600 dark:text-blue-400'
-                : 'border-transparent text-slate-600 dark:text-slate-400'
-            }`}
-          >
-            {tab.label}
-          </button>
-        ))}
+      {/* Mobile Segmented Pane Card */}
+      <div className="md:hidden px-2 pt-2 shrink-0">
+        <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-white dark:bg-[#11151e] border border-slate-200/80 dark:border-slate-800/80 shadow-xs">
+          {(
+            [
+              { id: 'chat', label: 'Chat' },
+              { id: 'preview', label: 'Pratinjau' },
+              { id: 'code', label: 'Kode' },
+              { id: 'game_studio', label: 'Studio' },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                setMobilePane(tab.id);
+                if (tab.id === 'preview') setWorkspaceTab('preview');
+                if (tab.id === 'code') {
+                  setWorkspaceTab('code');
+                  setInspectEnabled(false);
+                }
+                if (tab.id === 'game_studio') {
+                  setWorkspaceTab('game_studio');
+                  setInspectEnabled(false);
+                }
+              }}
+              className={`min-h-[40px] px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 ${
+                mobilePane === tab.id
+                  ? 'bg-slate-900 dark:bg-blue-600 text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
       </div>
 
-      {/* Main Split Workspace */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
-        <div
+      {/* Main Responsive Card Workspace */}
+      <div className="flex-1 flex min-h-0 overflow-hidden p-2 sm:p-3 gap-2.5 lg:gap-3">
+        <section
+          aria-label="Panel asisten chat"
           className={`${
-            mobilePane === 'chat' ? 'block' : 'hidden'
-          } md:block w-full md:w-[370px] lg:w-[400px] shrink-0 h-full`}
+            mobilePane === 'chat' ? 'flex' : 'hidden'
+          } md:flex flex-col w-full md:w-[352px] lg:w-[388px] xl:w-[408px] shrink-0 h-full min-h-0 rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#11151e] shadow-xs overflow-hidden`}
         >
           <ErrorBoundary scope="chat" compact>
             <ChatPanel
@@ -2084,29 +2104,35 @@ function BuilderApp() {
               onToggleGameMode={() => setGameMode((v) => !v)}
             />
           </ErrorBoundary>
-        </div>
+        </section>
 
         <main
           className={`${
             mobilePane !== 'chat' ? 'flex' : 'hidden'
-          } md:flex flex-1 flex-col min-w-0 h-full`}
+          } md:flex flex-1 flex-col min-w-0 min-h-0 h-full`}
         >
           {workspaceTab === 'code' ? (
-            <ErrorBoundary scope="editor" compact>
-              <CodeEditorPane
-                files={activeProject.files}
-                onUpdateFile={handleUpdateFile}
-                onCreateFile={handleCreateFile}
-                onDeleteFile={handleDeleteFile}
-              />
-            </ErrorBoundary>
+            <section
+              aria-label="Editor kode"
+              className="flex-1 flex flex-col min-w-0 min-h-0 rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#11151e] shadow-xs overflow-hidden"
+            >
+              <ErrorBoundary scope="editor" compact>
+                <CodeEditorPane
+                  files={activeProject.files}
+                  onUpdateFile={handleUpdateFile}
+                  onCreateFile={handleCreateFile}
+                  onDeleteFile={handleDeleteFile}
+                />
+              </ErrorBoundary>
+            </section>
           ) : (
-            <div className="flex-1 flex flex-col xl:flex-row min-h-0 min-w-0">
-              <div
+            <div className="flex-1 flex flex-col xl:flex-row min-h-0 min-w-0 gap-2.5 lg:gap-3">
+              <section
+                aria-label="Pratinjau langsung"
                 className={
                   workspaceTab === 'game_studio'
-                    ? 'h-[38%] sm:h-[44%] xl:h-full xl:w-1/2 min-h-0 min-w-0 border-b xl:border-b-0 xl:border-r border-slate-200 dark:border-slate-800 transition-all duration-200'
-                    : 'flex-1 min-h-0 min-w-0'
+                    ? 'h-[40%] sm:h-[45%] xl:h-full xl:w-1/2 min-h-0 min-w-0 rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#11151e] shadow-xs overflow-hidden transition-all duration-200'
+                    : 'flex-1 min-h-0 min-w-0 rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#11151e] shadow-xs overflow-hidden'
                 }
               >
                 <ErrorBoundary scope="preview" compact>
@@ -2131,9 +2157,12 @@ function BuilderApp() {
                     gameCommand={gameCommand}
                   />
                 </ErrorBoundary>
-              </div>
+              </section>
               {workspaceTab === 'game_studio' && (
-                <div className="flex-1 xl:w-1/2 min-h-0 min-w-0">
+                <section
+                  aria-label="Panel Game Studio"
+                  className="flex-1 xl:w-1/2 min-h-0 min-w-0 rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#11151e] shadow-xs overflow-hidden"
+                >
                   <ErrorBoundary scope="game-studio" compact>
                     <GameStudioPanel
                       project={activeProject}
@@ -2170,7 +2199,7 @@ function BuilderApp() {
                       onToast={showToast}
                     />
                   </ErrorBoundary>
-                </div>
+                </section>
               )}
             </div>
           )}
@@ -2225,7 +2254,7 @@ function BuilderApp() {
       )}
 
       {toast && (
-        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg bg-slate-900 dark:bg-slate-800 text-white text-xs font-medium shadow-lg border border-slate-700/50">
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-800 text-white text-xs font-medium shadow-xl border border-slate-700/60 max-w-[92vw] text-center">
           {toast}
         </div>
       )}
