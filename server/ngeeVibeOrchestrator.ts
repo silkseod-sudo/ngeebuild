@@ -25,6 +25,8 @@ import {
   judgeFindingsToValidationIssues,
   runDeepSecurityAudit,
   runIndependentJudge,
+  runProductAndUnslopAudit,
+  runPropertyAndMutationCheck,
   runRegressionCheck,
   verifyAcceptanceCriteria,
   type JudgeModelCaller,
@@ -220,6 +222,17 @@ export async function executeVerificationPipeline(params: {
   });
 
   const securityFindings = runDeepSecurityAudit(params.mergedFiles);
+  const productReadiness = runProductAndUnslopAudit(params.mergedFiles);
+  const verifyEnabled = params.requirements.verifyEnabled !== false;
+  const propertyChecks = verifyEnabled
+    ? runPropertyAndMutationCheck(params.mergedFiles)
+    : {
+        executed: false,
+        propertiesChecked: [],
+        mutationProofPassed: false,
+        mutationSummary: 'Verifikasi properti dilewati sesuai mode/modifier.',
+      };
+
   const regression = runRegressionCheck({
     previousFiles: params.previousFiles,
     mergedFiles: params.mergedFiles,
@@ -234,7 +247,17 @@ export async function executeVerificationPipeline(params: {
     securityFindings,
   });
 
-  params.onStatus?.('Independent AI Judge: mengevaluasi kualitas, keamanan & fungsi aplikasi...');
+  const skillMode = params.requirements.engineeringSkillMode || '100x';
+  const effectiveJudgeCaller =
+    skillMode === '100x-mockup' || params.requirements.soloMode
+      ? undefined
+      : params.callJudgeModel;
+
+  params.onStatus?.(
+    params.requirements.soloMode
+      ? '100x-solo: self-challenge deterministik & audit produk...'
+      : 'Independent AI Judge: mengevaluasi kualitas, keamanan & fungsi aplikasi...'
+  );
   const judge = await runIndependentJudge({
     prompt: params.prompt,
     requirements: params.requirements,
@@ -244,7 +267,8 @@ export async function executeVerificationPipeline(params: {
     runtime,
     regression,
     securityFindings,
-    callJudgeModel: params.callJudgeModel,
+    productReadiness,
+    callJudgeModel: effectiveJudgeCaller,
   });
 
   const ledger = buildVerificationLedger({
@@ -302,6 +326,10 @@ export async function executeVerificationPipeline(params: {
     ledger,
     changedFiles: params.changedFiles,
     repairAttempts: params.repairAttempts,
+    engineeringSkillMode: skillMode,
+    judgeRoundsExecuted: skillMode === '100x-mockup' ? 0 : 1,
+    propertyChecks,
+    productReadiness,
   });
 
   return {

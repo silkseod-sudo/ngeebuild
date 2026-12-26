@@ -61,6 +61,11 @@ export interface RequirementAnalysisResult {
     securityBaseline: string[];
   };
   stackReason: string;
+  engineeringSkillMode?: string;
+  verifyEnabled?: boolean;
+  judgeRounds?: number;
+  soloMode?: boolean;
+  activeEngineeringSkills?: string[];
 }
 
 export interface VerificationLedgerEntry {
@@ -105,6 +110,27 @@ export interface RegressionTestReport {
   notes: string[];
 }
 
+export interface RuntimeProcessInfo {
+  status: 'idle' | 'spawning' | 'running' | 'stopped' | 'failed' | 'terminated';
+  processId: number;
+  assignedPort: number;
+  uptimeSeconds: number;
+  restartsCount: number;
+  previewUrl: string;
+}
+
+export interface RuntimeEnvironmentInfo {
+  port: number;
+  httpsSupported: boolean;
+  customDomainReady: boolean;
+  database?: {
+    type: 'sqlite' | 'postgres' | 'mysql' | 'firestore' | 'none';
+    status: 'connected' | 'configured' | 'mocked' | 'none';
+    connectionStringPreview?: string;
+  };
+  injectedEnvKeys: string[];
+}
+
 export interface RuntimeExecutionReport {
   ok: boolean;
   runtimeTarget: RuntimeTarget;
@@ -124,6 +150,16 @@ export interface RuntimeExecutionReport {
   deploymentReadiness: {
     ready: boolean;
     notes: string[];
+  };
+  sandboxPath?: string;
+  previewUrl?: string;
+  processControl?: RuntimeProcessInfo;
+  environmentConfig?: RuntimeEnvironmentInfo;
+  autoDependencyInstallation?: {
+    supported: boolean;
+    command: string;
+    simulatedSuccess: boolean;
+    packagesCount: number;
   };
 }
 
@@ -148,6 +184,22 @@ export interface EvidenceBuildReport {
   repairAttempts: number;
   errorLogs: string[];
   generatedAt: number;
+  engineeringSkillMode?: string;
+  judgeRoundsExecuted?: number;
+  propertyChecks?: {
+    executed: boolean;
+    propertiesChecked: Array<'state' | 'transitions' | 'preconditions' | 'postconditions' | 'invariants' | 'liveness'>;
+    mutationProofPassed: boolean;
+    mutationSummary: string;
+  };
+  productReadiness?: {
+    passed: boolean;
+    unslopScore: number;
+    deadButtonsCount: number;
+    emptyHandlersCount: number;
+    missingErrorStatesCount: number;
+    findings: string[];
+  };
 }
 
 export interface BuildCheckpoint {

@@ -71,7 +71,19 @@ import {
 import {
   getBuildCheckpoint,
   listUserCheckpoints,
+  type RuntimeTarget,
 } from './server/engineeringContracts.ts';
+import {
+  cleanIsolatedSandbox,
+  getSandboxProcess,
+  getSandboxProcessLogs,
+  listUserSandboxProcesses,
+  readIsolatedSandboxFile,
+  restartSandboxProcess,
+  spawnSandboxProcess,
+  stopSandboxProcess,
+  syncFilesToIsolatedSandbox,
+} from './server/runtimeEngine.ts';
 import { analyzeRequirements } from './server/builderEngine.ts';
 import {
   buildOrchestratedRepairGuidance,
@@ -79,6 +91,16 @@ import {
   executeVerificationPipeline,
   prepareAutonomousBuild,
 } from './server/ngeeVibeOrchestrator.ts';
+import {
+  getEngineeringSkill,
+  getEngineeringSkillPackSummary,
+  readEngineeringReference,
+  readEngineeringSkillFile,
+  routeEngineeringSkillRequest,
+  setEngineeringSkillEnabled,
+  validateAllEngineeringSkills,
+  validateSingleEngineeringSkill,
+} from './server/engineeringSkillsRegistry.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -566,6 +588,222 @@ async function startServer() {
       ok: verification.validation.ok,
       report: verification.evidenceReport,
     });
+  });
+
+  // --- 100x-engineer-skill Registry, Router & Validation Routes ---
+  app.get('/api/engineering/skills', (_req, res) => {
+    res.json(getEngineeringSkillPackSummary());
+  });
+
+  app.get('/api/engineering/skills/validate-all', (_req, res) => {
+    res.json({ ok: true, ...validateAllEngineeringSkills() });
+  });
+
+  app.get('/api/engineering/skills/:id/validate', (req, res) => {
+    const skillId = String(req.params.id || '').trim();
+    const report = validateSingleEngineeringSkill(skillId);
+    if (!report) {
+      res.status(404).json({ error: `Skill "${skillId}" tidak ditemukan.` });
+      return;
+    }
+    res.json({ ok: true, report });
+  });
+
+  app.get('/api/engineering/skills/:id/detail', (req, res) => {
+    const skillId = String(req.params.id || '').trim();
+    const skill = getEngineeringSkill(skillId);
+    if (!skill) {
+      res.status(404).json({ error: `Skill "${skillId}" tidak ditemukan.` });
+      return;
+    }
+    const skillMd = readEngineeringSkillFile(skillId, 'SKILL.md') || '';
+    res.json({ skill, skillMd });
+  });
+
+  app.get('/api/engineering/skills/reference/:name', (req, res) => {
+    const refName = String(req.params.name || '').trim().replace(/[^a-zA-Z0-9._-]/g, '');
+    if (!refName) {
+      res.status(400).json({ error: 'Nama referensi tidak valid.' });
+      return;
+    }
+    const content = readEngineeringReference(refName);
+    if (!content) {
+      res.status(404).json({ error: `Referensi "${refName}" tidak ditemukan.` });
+      return;
+    }
+    res.json({ ok: true, name: refName, content });
+  });
+
+  app.post('/api/engineering/skills/:id/toggle', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    if (!isBootstrapAdmin(decoded)) {
+      res.status(403).json({ error: 'Hanya Super Admin yang dapat mengubah status aktif skill 100x.' });
+      return;
+    }
+    const skillId = String(req.params.id || '').trim();
+    const enabled = Boolean(req.body?.enabled);
+    const result = setEngineeringSkillEnabled(skillId, enabled);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, skill: result.skill });
+  });
+
+  app.post('/api/engineering/router', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const prompt = String(req.body?.prompt || '').trim();
+    const files =
+      req.body?.files && typeof req.body.files === 'object' && !Array.isArray(req.body.files)
+        ? (req.body.files as Record<string, string>)
+        : {};
+    const route = routeEngineeringSkillRequest({ prompt, currentFiles: files });
+    res.json({ ok: true, route });
+  });
+
+  // --- Runtime Engine: Multi-Runtime Sandbox Isolation & Process Management Endpoints ---
+  app.get('/api/runtime/sandboxes', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const processes = listUserSandboxProcesses(decoded.uid);
+    res.json({ ok: true, sandboxes: processes });
+  });
+
+  app.get('/api/runtime/sandboxes/:projectId', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const projectId = String(req.params.projectId || '').trim();
+    const proc = getSandboxProcess(decoded.uid, projectId);
+    if (!proc) {
+      res.status(404).json({ error: `Sandbox untuk proyek "${projectId}" tidak ditemukan.` });
+      return;
+    }
+    res.json({ ok: true, sandbox: proc });
+  });
+
+  app.post('/api/runtime/sandboxes/:projectId/start', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const projectId = String(req.params.projectId || '').trim();
+    const files =
+      req.body?.files && typeof req.body.files === 'object' && !Array.isArray(req.body.files)
+        ? (req.body.files as Record<string, string>)
+        : {};
+    const runtimeTarget: RuntimeTarget = req.body?.runtimeTarget || 'react-vite';
+    const proc = spawnSandboxProcess({
+      ownerId: decoded.uid,
+      projectId,
+      files,
+      runtimeTarget,
+    });
+    res.json({ ok: true, sandbox: proc });
+  });
+
+  app.post('/api/runtime/sandboxes/:projectId/stop', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const projectId = String(req.params.projectId || '').trim();
+    const success = stopSandboxProcess(
+      decoded.uid,
+      projectId,
+      String(req.body?.reason || 'Pengguna menghentikan proses.')
+    );
+    res.json({ ok: success });
+  });
+
+  app.post('/api/runtime/sandboxes/:projectId/restart', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const projectId = String(req.params.projectId || '').trim();
+    const files =
+      req.body?.files && typeof req.body.files === 'object' && !Array.isArray(req.body.files)
+        ? (req.body.files as Record<string, string>)
+        : undefined;
+    const proc = restartSandboxProcess(decoded.uid, projectId, files);
+    if (!proc) {
+      res.status(404).json({ error: `Sandbox "${projectId}" belum berjalan untuk di-restart.` });
+      return;
+    }
+    res.json({ ok: true, sandbox: proc });
+  });
+
+  app.get('/api/runtime/sandboxes/:projectId/logs', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const projectId = String(req.params.projectId || '').trim();
+    const limit = Math.max(1, Math.min(200, Number(req.query.limit) || 50));
+    const logs = getSandboxProcessLogs(decoded.uid, projectId, limit);
+    res.json({ ok: true, logs });
+  });
+
+  app.post('/api/runtime/sandboxes/:projectId/sync', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const projectId = String(req.params.projectId || '').trim();
+    const files =
+      req.body?.files && typeof req.body.files === 'object' && !Array.isArray(req.body.files)
+        ? (req.body.files as Record<string, string>)
+        : {};
+    const result = syncFilesToIsolatedSandbox(decoded.uid, projectId, files);
+    res.json({ ok: true, ...result });
+  });
+
+  // Isolated sandbox preview file server
+  app.get('/api/sandbox/preview/:ownerHash/:projectKey/*', (req, res) => {
+    const ownerHash = String(req.params.ownerHash || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    const projectKey = String(req.params.projectKey || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    const subPath =
+      String((req.params as Record<string, string>)[0] || 'index.html').trim() || 'index.html';
+
+    const sandboxDir = path.resolve(process.cwd(), '.ngeevibe-sandboxes', ownerHash, projectKey);
+    const targetFile = path.resolve(sandboxDir, subPath);
+
+    if (!targetFile.startsWith(sandboxDir + path.sep)) {
+      res.status(403).send('Forbidden: path traversal blocked.');
+      return;
+    }
+    if (!fs.existsSync(targetFile) || !fs.statSync(targetFile).isFile()) {
+      res.status(404).send('File not found in sandbox.');
+      return;
+    }
+
+    if (targetFile.endsWith('.html')) res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    else if (targetFile.endsWith('.js') || targetFile.endsWith('.mjs'))
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    else if (targetFile.endsWith('.css')) res.setHeader('Content-Type', 'text/css; charset=utf-8');
+    else if (targetFile.endsWith('.json'))
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+
+    res.sendFile(targetFile);
   });
 
   // --- Three.js & Multi-Engine Game Skills Registry Routes ---

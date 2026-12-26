@@ -184,4 +184,204 @@ test('100x Engineering Engine + Runtime Engine + Independent Judge run full veri
   assert.equal(rt.ok, true);
   assert.equal(rt.startupVerified, true);
   assert.ok(rt.assignedPort >= 4100 && rt.assignedPort <= 5000);
+  assert.equal(verification.evidenceReport.propertyChecks?.executed, true);
+  assert.equal(verification.evidenceReport.propertyChecks?.mutationProofPassed, true);
+  assert.equal(verification.evidenceReport.productReadiness?.passed, true);
 });
+
+test('100x-engineer-skill registry imports all 14 skills + unslop-text, validates cleanly, and routes modes accurately', async () => {
+  const {
+    EXPECTED_100X_SKILL_IDS,
+    getEngineeringSkillPackSummary,
+    readEngineeringReference,
+    routeEngineeringSkillRequest,
+    validateAllEngineeringSkills,
+  } = await import('../server/engineeringSkillsRegistry.ts');
+  const {
+    runProductAndUnslopAudit,
+    runPropertyAndMutationCheck,
+  } = await import('../server/engineeringEngine.ts');
+
+  const pack = getEngineeringSkillPackSummary();
+  assert.equal(pack.coreSkillCount, 14);
+  assert.equal(pack.totalSkills, 15);
+  assert.equal(pack.blockedSkills, 0);
+  assert.equal(pack.allExpectedPresent, true);
+  assert.equal(pack.licensePresent, true);
+  assert.equal(pack.noticePresent, true);
+  assert.equal(pack.propertyCheckerPresent, true);
+  for (const id of EXPECTED_100X_SKILL_IDS) {
+    assert.ok(pack.skills.some((s) => s.id === id && s.status === 'active'), `Expected active skill ${id}`);
+  }
+
+  const val = validateAllEngineeringSkills();
+  assert.equal(val.totalValidated, 15);
+  assert.equal(val.allValid, 15);
+  assert.equal(val.failedCount, 0);
+
+  const refProd = readEngineeringReference('product');
+  assert.ok(refProd && refProd.includes('finished product'));
+
+  const cookRoute = routeEngineeringSkillRequest({ prompt: '/100x-cook a booking app for my barbershop' });
+  assert.equal(cookRoute.primarySkillId, '100x-cook');
+  assert.equal(cookRoute.workType, 'full_product');
+  assert.ok(cookRoute.referenceDocs.includes('product'));
+
+  const grindRoute = routeEngineeringSkillRequest({ prompt: '/100x-grind 3 rounds of judging keep going until ship' });
+  assert.equal(grindRoute.primarySkillId, '100x-grind');
+  assert.equal(grindRoute.grindEnabled, true);
+  assert.equal(grindRoute.judgeRounds, 3);
+
+  const mockupRoute = routeEngineeringSkillRequest({ prompt: '/100x-mockup just show me quickly' });
+  assert.equal(mockupRoute.primarySkillId, '100x-mockup');
+  assert.equal(mockupRoute.verifyEnabled, false);
+  assert.equal(mockupRoute.judgeRounds, 0);
+
+  const slopAudit = runProductAndUnslopAudit({
+    'src/App.tsx': '<button onClick={() => {}}>Click</button><p>Coming Soon - Unlock the power</p>',
+  });
+  assert.equal(slopAudit.passed, false);
+  assert.ok(slopAudit.emptyHandlersCount >= 1);
+  assert.ok(slopAudit.deadButtonsCount >= 1);
+
+  const propCheck = runPropertyAndMutationCheck({
+    'src/App.tsx': 'export default function App() { const [x, setX] = useState(0); if (x >= 0) return <button onClick={() => setX(x + 1)}>{x}</button>; }',
+  });
+  assert.equal(propCheck.executed, true);
+  assert.equal(propCheck.mutationProofPassed, true);
+  assert.ok(propCheck.propertiesChecked.length >= 4);
+});
+
+test('Runtime Engine sandbox isolation, process management, database, and auto-dependency controls', async () => {
+  const {
+    appendSandboxProcessLog,
+    buildSandboxEnvironment,
+    cleanIsolatedSandbox,
+    getIsolatedSandboxDir,
+    getSandboxProcess,
+    getSandboxProcessLogs,
+    listUserSandboxProcesses,
+    planAutoDependencyInstallation,
+    readIsolatedSandboxFile,
+    resolveSandboxDatabaseConfig,
+    restartSandboxProcess,
+    spawnSandboxProcess,
+    stopSandboxProcess,
+    syncFilesToIsolatedSandbox,
+  } = await import('../server/runtimeEngine.ts');
+
+  const testUserA = `user_iso_alpha_${Date.now()}`;
+  const testUserB = `user_iso_beta_${Date.now()}`;
+  const projA = 'project_alpha';
+
+  const testFiles = {
+    'index.html': '<html><body><h1>Hello Sandbox</h1></body></html>',
+    'src/app.ts': 'export const app = () => "ok";',
+    'config/db.json': '{"sqlite": true}',
+  };
+
+  // 1. Test filesystem sandbox isolation and path jail
+  const syncRes = syncFilesToIsolatedSandbox(testUserA, projA, testFiles);
+  assert.equal(syncRes.syncedCount, 3);
+  assert.ok(fs.existsSync(syncRes.sandboxPath));
+
+  const readContent = readIsolatedSandboxFile(testUserA, projA, 'index.html');
+  assert.ok(readContent && readContent.includes('Hello Sandbox'));
+
+  // Path traversal attempt should return null
+  const trapped = readIsolatedSandboxFile(testUserA, projA, '../../../../etc/passwd');
+  assert.equal(trapped, null);
+
+  // 2. Test Process Management & Lifecycle (start, get, logs, stop, restart)
+  const proc = spawnSandboxProcess({
+    ownerId: testUserA,
+    projectId: projA,
+    files: testFiles,
+    runtimeTarget: 'node-api',
+  });
+  assert.equal(proc.status, 'running');
+  assert.equal(proc.runtimeTarget, 'node-api');
+  assert.ok(proc.processId >= 10000);
+  assert.ok(proc.assignedPort >= 4100 && proc.assignedPort <= 5000);
+  assert.ok(proc.previewUrl.includes(projA));
+
+  // Isolation check: User B must NEVER see or access User A's sandbox process
+  assert.equal(getSandboxProcess(testUserB, projA), null);
+  assert.equal(listUserSandboxProcesses(testUserB).length, 0);
+
+  // User A can access their process
+  const fetched = getSandboxProcess(testUserA, projA);
+  assert.ok(fetched);
+  assert.equal(fetched.processId, proc.processId);
+
+  // Log appending & error monitoring
+  appendSandboxProcessLog(testUserA, projA, 'stdout', 'Server listening on port');
+  appendSandboxProcessLog(testUserA, projA, 'error', 'Uncaught mock test exception');
+  const logs = getSandboxProcessLogs(testUserA, projA, 10);
+  assert.ok(logs.some((l) => l.level === 'stdout'));
+  assert.ok(logs.some((l) => l.level === 'error'));
+
+  const procAfterError = getSandboxProcess(testUserA, projA);
+  assert.equal(procAfterError?.errorCount, 1);
+  assert.equal(procAfterError?.lastError, 'Uncaught mock test exception');
+
+  // Stop process
+  const stopped = stopSandboxProcess(testUserA, projA, 'Finished test run');
+  assert.equal(stopped, true);
+  assert.equal(getSandboxProcess(testUserA, projA)?.status, 'stopped');
+
+  // Restart process
+  const restarted = restartSandboxProcess(testUserA, projA, testFiles);
+  assert.ok(restarted);
+  assert.equal(restarted.status, 'running');
+  assert.equal(restarted.restartsCount, 1);
+
+  // 3. Test Multi-runtime database configuration
+  const sqliteDb = resolveSandboxDatabaseConfig(testUserA, projA, { 'db.ts': 'import sqlite from "better-sqlite3";' }, 'node-api');
+  assert.ok(sqliteDb);
+  assert.equal(sqliteDb.type, 'sqlite');
+  assert.equal(sqliteDb.status, 'configured');
+
+  const pgDb = resolveSandboxDatabaseConfig(testUserA, projA, { 'db.ts': 'import { Pool } from "pg";' }, 'node-api');
+  assert.ok(pgDb);
+  assert.equal(pgDb.type, 'postgres');
+
+  const myDb = resolveSandboxDatabaseConfig(testUserA, projA, { 'db.ts': 'import mysql from "mysql2";' }, 'node-api');
+  assert.ok(myDb);
+  assert.equal(myDb.type, 'mysql');
+
+  const fsDb = resolveSandboxDatabaseConfig(testUserA, projA, { 'firebase.ts': 'import { getFirestore } from "firebase/firestore";' }, 'react-vite');
+  assert.ok(fsDb);
+  assert.equal(fsDb.type, 'firestore');
+
+  // 4. Test Environment Building
+  const envBuilt = buildSandboxEnvironment({
+    ownerId: testUserA,
+    projectId: projA,
+    assignedPort: 4500,
+    runtimeTarget: 'python',
+    database: sqliteDb,
+  });
+  assert.equal(envBuilt.env.PORT, '4500');
+  assert.equal(envBuilt.env.PYTHONUNBUFFERED, '1');
+  assert.ok(envBuilt.env.DATABASE_URL);
+  assert.equal(envBuilt.info.httpsSupported, true);
+
+  // 5. Test Auto-Dependency Installation Planning
+  const npmPlan = planAutoDependencyInstallation({ 'package.json': '{"dependencies":{"three":"^0.184.0"}}' }, 'react-vite');
+  assert.equal(npmPlan.supported, true);
+  assert.ok(npmPlan.command.includes('npm install'));
+  assert.equal(npmPlan.packagesCount, 1);
+
+  const pipPlan = planAutoDependencyInstallation({ 'requirements.txt': 'fastapi==0.115.0\nuvicorn==0.30.0' }, 'python');
+  assert.equal(pipPlan.supported, true);
+  assert.ok(pipPlan.command.includes('pip install'));
+  assert.equal(pipPlan.packagesCount, 2);
+
+  // Clean up test sandbox directory
+  cleanIsolatedSandbox(testUserA, projA);
+  const sandDir = getIsolatedSandboxDir(testUserA, projA);
+  assert.equal(fs.existsSync(sandDir), false);
+});
+
+

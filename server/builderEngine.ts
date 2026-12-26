@@ -4,6 +4,12 @@ import {
 } from './aiOrchestrator.ts';
 import { getGameSkillPackSummary } from './gameSkillsRegistry.ts';
 import {
+  getEngineeringReferenceExcerpt,
+  getEngineeringSkillPackSummary,
+  getEngineeringSkillPromptExcerpt,
+  routeEngineeringSkillRequest,
+} from './engineeringSkillsRegistry.ts';
+import {
   type AcceptanceCriterion,
   type BuildCheckpoint,
   type ProjectCategory,
@@ -220,6 +226,12 @@ export function analyzeRequirements(params: {
     'Validate all form/API inputs before state mutation',
   ];
 
+  const skillRoute = routeEngineeringSkillRequest({
+    prompt: params.prompt,
+    currentFiles: params.currentFiles,
+    errorContext: params.errorContext,
+  });
+
   return {
     projectCategory,
     runtimeTarget,
@@ -237,6 +249,11 @@ export function analyzeRequirements(params: {
       securityBaseline,
     },
     stackReason: params.stackReason,
+    engineeringSkillMode: skillRoute.primarySkillId,
+    verifyEnabled: skillRoute.verifyEnabled,
+    judgeRounds: skillRoute.judgeRounds,
+    soloMode: skillRoute.soloMode,
+    activeEngineeringSkills: [skillRoute.primarySkillId, ...skillRoute.companionSkillIds],
   };
 }
 
@@ -248,6 +265,15 @@ export function buildLayer1SystemInstruction(params: {
   checkpoint?: BuildCheckpoint | null;
 }): string {
   const skillPack = getGameSkillPackSummary();
+  const engSkillPack = getEngineeringSkillPackSummary();
+  const activeEngMode = params.requirements.engineeringSkillMode || '100x';
+  const primaryEngExcerpt = getEngineeringSkillPromptExcerpt(activeEngMode, 750);
+  const productExcerpt =
+    activeEngMode === '100x-cook' || activeEngMode === '100x-grind'
+      ? getEngineeringReferenceExcerpt('product', 700)
+      : '';
+  const mustNotBreakExcerpt = getEngineeringReferenceExcerpt('must-not-break', 450);
+
   const mcpCaps = getAvailableMcpCapabilities()
     .filter((c) => c.available)
     .map((c) => c.id)
@@ -268,15 +294,21 @@ export function buildLayer1SystemInstruction(params: {
 CRITICAL: Preserve working files already present in CURRENT PROJECT FILES and complete only the remaining/failing modules.`
       : '';
 
+  const skill100xGuidanceBlock = primaryEngExcerpt
+    ? `\nACTIVE 100x-ENGINEER-SKILL MODE (${activeEngMode}):\n${primaryEngExcerpt}${
+        productExcerpt ? `\n\nPRODUCT READINESS (100x references/product.md):\n${productExcerpt}` : ''
+      }${mustNotBreakExcerpt ? `\n\nMUST-NOT-BREAK RULE:\n${mustNotBreakExcerpt}` : ''}`
+    : '';
+
   return `${params.baseSystemInstruction}
 
 ---
 NGEEVIBE LAYER-1 BUILDER ENGINE CONTRACT:
-- Category: ${params.requirements.projectCategory} | Target Runtime: ${params.requirements.runtimeTarget}
+- Category: ${params.requirements.projectCategory} | Target Runtime: ${params.requirements.runtimeTarget} | 100x Mode: ${activeEngMode}
 - Architecture Layers: ${params.requirements.architecturePlan.layers.join(' -> ')}
 - Data Strategy: ${params.requirements.architecturePlan.dataStrategy}
 - Active Specialists: ${params.specialists.map((s) => s.name).join(', ')}
-- Skill Registry: ${skillPack.combinedActiveSkills}/${skillPack.combinedTotalSkills} verified active skills (${skillPack.activeSkills} core Three.js + ${skillPack.awesomePack.activeSkills} awesome-gamedev) | MCP Tools: ${mcpCaps}
+- Skill Registry: ${skillPack.combinedActiveSkills}/${skillPack.combinedTotalSkills} game skills + ${engSkillPack.activeSkills}/${engSkillPack.totalSkills} 100x-engineer skills (${engSkillPack.packName}) | MCP Tools: ${mcpCaps}
 - Existing files count: ${params.projectContext.fileCount}
 
 ACCEPTANCE CRITERIA THAT WILL BE VERIFIED BY THE 100x ENGINEERING ENGINE & INDEPENDENT JUDGE:
@@ -284,5 +316,6 @@ ${criteriaLines}
 
 STRICT DELIVERY REQUIREMENTS:
 - Build REAL, interactive, end-to-end working logic — NEVER emit dead buttons, empty handlers, or mockup-only placeholders.
-- Keep all imports, exports, casing, and entry files 100% consistent so pre-build audit and runtime bundle pass on first run.${continuationBlock}`;
+- Keep UI copy crisp, plain, and specific (unslop-text discipline: no generic AI hype or filler text).
+- Keep all imports, exports, casing, and entry files 100% consistent so pre-build audit and runtime bundle pass on first run.${skill100xGuidanceBlock}${continuationBlock}`;
 }
