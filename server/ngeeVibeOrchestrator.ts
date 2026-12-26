@@ -565,9 +565,10 @@ export function buildOrchestratedRepairGuidance(params: {
   issues: ValidationIssue[];
   truncatedFiles: string[];
   targetStack: 'react-ts' | 'static-web';
+  currentFiles?: Record<string, string>;
 }): { systemInstruction: string; errorContext: string } {
   return {
     systemInstruction: buildCompactRepairSystemInstruction(params.targetStack),
-    errorContext: buildAutoRepairPrompt(params.issues, params.truncatedFiles),
+    errorContext: buildAutoRepairPrompt(params.issues, params.truncatedFiles, params.currentFiles),
   };
 }

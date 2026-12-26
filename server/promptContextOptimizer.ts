@@ -700,12 +700,19 @@ export function selectRelevantContextFiles(params: {
   const selectorLower = (params.selectedElement?.selector || '').toLowerCase();
   const stagePatterns = params.targetStage?.targetPatterns || [];
 
-  const scoreFile = (filePath: string): number => {
+  const isEofError =
+    /unexpected end of file|unterminated|truncat/i.test(errorLower) ||
+    /unexpected end of file|unterminated|truncat/i.test(promptLower);
+
+  const scoreFile = (filePath: string): { score: number; isErrorTarget: boolean } => {
     const lower = filePath.toLowerCase();
     const baseName = lower.split('/').pop() || lower;
     let score = 0;
+    const isErrorTarget = Boolean(
+      errorLower && (errorLower.includes(lower) || errorLower.includes(baseName))
+    );
 
-    if (errorLower && (errorLower.includes(lower) || errorLower.includes(baseName))) score += 120;
+    if (isErrorTarget) score += 220;
     if (selectorLower && baseName.replace(/\.[^.]+$/, '') && selectorLower.includes(baseName.replace(/\.[^.]+$/, ''))) {
       score += 70;
     }
@@ -726,15 +733,19 @@ export function selectRelevantContextFiles(params: {
     if (lower.startsWith('src/components/') || lower.startsWith('src/services/')) score += 18;
     if (lower.endsWith('.css')) score += 12;
 
-    return score;
+    return { score, isErrorTarget };
   };
 
   const sorted = allEntries
-    .map(([filePath, content]) => ({
-      filePath,
-      content: typeof content === 'string' ? content : '',
-      score: scoreFile(filePath),
-    }))
+    .map(([filePath, content]) => {
+      const scored = scoreFile(filePath);
+      return {
+        filePath,
+        content: typeof content === 'string' ? content : '',
+        score: scored.score,
+        isErrorTarget: scored.isErrorTarget,
+      };
+    })
     .sort((a, b) => b.score - a.score || a.filePath.localeCompare(b.filePath));
 
   const maxChars = tokensToChars(params.maxFilesTokens);
@@ -751,6 +762,7 @@ export function selectRelevantContextFiles(params: {
     const sig = `${item.filePath} (${item.content.length} chars${exports.length ? `; exports: ${exports.join(', ')}` : ''})`;
 
     const wouldTruncateHeavily =
+      !item.isErrorTarget &&
       item.content.length > remaining &&
       (item.score < 35 || remaining < Math.min(item.content.length * 0.45, 900));
 
@@ -760,10 +772,18 @@ export function selectRelevantContextFiles(params: {
       continue;
     }
 
-    const slice =
-      item.content.length > remaining
-        ? `${item.content.slice(0, remaining)}\n/* ...omitted tail (${item.content.length - remaining} chars) to stay inside context budget... */`
-        : item.content;
+    let slice = item.content;
+    if (item.content.length > remaining) {
+      if (item.isErrorTarget || isEofError) {
+        const usable = Math.max(200, remaining - 96);
+        const headBudget = Math.floor(usable * 0.35);
+        const tailBudget = usable - headBudget;
+        const omittedChars = Math.max(0, item.content.length - headBudget - tailBudget);
+        slice = `${item.content.slice(0, headBudget)}\n\n/* ...[${omittedChars} middle chars omitted so the full tail near EOF/error stays visible]... */\n\n${item.content.slice(-tailBudget)}`;
+      } else {
+        slice = `${item.content.slice(0, remaining)}\n/* ...omitted tail (${item.content.length - remaining} chars) to stay inside context budget... */`;
+      }
+    }
 
     selectedFiles[item.filePath] = slice;
     includedPaths.push(item.filePath);

@@ -31,14 +31,19 @@ import {
 } from './server/neetpay.ts';
 import {
   buildAutoRepairPrompt,
+  buildCompactRepairSystemInstruction,
   buildMissingEntryContinuationInstruction,
   hasReactEntryFile,
   SPECIALIST_PROFILES,
 } from './server/aiOrchestrator.ts';
 import {
   bundleVirtualReactProject,
+  checkFilesSyntax,
+  detectSyntaxTruncatedFiles,
+  inspectFileEofTruncation,
   isReactProjectFiles,
   repairReactEntryInFiles,
+  stitchAppendedFileTail,
 } from './server/reactBundler.ts';
 import {
   getGameSkill,
@@ -218,9 +223,11 @@ function extractTag(raw: string, tag: string): string {
 function parseGeneratedFilesDetailed(raw: string): {
   files: Record<string, string>;
   truncatedFiles: string[];
+  appendTails: Record<string, string>;
 } {
   const files: Record<string, string> = {};
   const truncatedFiles: string[] = [];
+  const appendTails: Record<string, string> = {};
   const normalizeBody = (body: string) => {
     let content = body;
     if (content.startsWith('\r\n')) content = content.slice(2);
@@ -241,22 +248,97 @@ function parseGeneratedFilesDetailed(raw: string): {
     files[filePath] = normalizeBody(match[3]);
   }
 
-  // Recover a trailing unclosed <file path="..."> block if output truncated near EOF
-  const tail = raw.slice(lastIndex);
-  const unclosedMatch = tail.match(/<file\b[^>]*\bpath=(?:["']([^"']+)["']|([^\s>"']+))[^>]*>([\s\S]+)$/i);
+  // Parse surgical <append_tail path="...">...</append_tail> continuation blocks
+  const tailRegex =
+    /<append_tail\b[^>]*\bpath=(?:["']([^"']+)["']|([^\s>"']+))[^>]*>([\s\S]*?)<\/append_tail>/gi;
+  let tailMatch: RegExpExecArray | null;
+  let lastTailIndex = 0;
+  while ((tailMatch = tailRegex.exec(raw)) !== null) {
+    const filePath = (tailMatch[1] || tailMatch[2] || '').trim().replace(/^\/+/, '');
+    lastTailIndex = tailRegex.lastIndex;
+    if (!filePath || filePath.includes('..')) continue;
+    const cleanedTail = normalizeBody(tailMatch[3]);
+    if (cleanedTail.length > 0) {
+      appendTails[filePath] = cleanedTail;
+    }
+  }
+
+  // Recover a trailing unclosed <file path="..."> or <append_tail path="..."> block if output truncated near EOF
+  const tail = raw.slice(Math.max(lastIndex, lastTailIndex));
+  const unclosedMatch = tail.match(
+    /<(file|append_tail)\b[^>]*\bpath=(?:["']([^"']+)["']|([^\s>"']+))[^>]*>([\s\S]+)$/i
+  );
   if (unclosedMatch) {
-    const filePath = (unclosedMatch[1] || unclosedMatch[2] || '').trim().replace(/^\/+/, '');
-    if (filePath && !filePath.includes('..') && !(filePath in files)) {
+    const tagType = (unclosedMatch[1] || 'file').toLowerCase();
+    const filePath = (unclosedMatch[2] || unclosedMatch[3] || '').trim().replace(/^\/+/, '');
+    if (filePath && !filePath.includes('..')) {
       const cleaned = normalizeBody(
-        unclosedMatch[3].replace(/<\/(?:suggestions|summary|title)>[\s\S]*$/i, '')
+        unclosedMatch[4].replace(/<\/(?:suggestions|summary|title)>[\s\S]*$/i, '')
       );
       if (cleaned.length > 0) {
-        files[filePath] = cleaned;
-        truncatedFiles.push(filePath);
+        if (tagType === 'append_tail' && !(filePath in appendTails)) {
+          appendTails[filePath] = cleaned;
+        } else if (tagType === 'file' && !(filePath in files)) {
+          files[filePath] = cleaned;
+        }
+        if (!truncatedFiles.includes(filePath)) {
+          truncatedFiles.push(filePath);
+        }
       }
     }
   }
-  return { files, truncatedFiles };
+  return { files, truncatedFiles, appendTails };
+}
+
+function applyParsedFileUpdates(
+  baseFiles: Record<string, string>,
+  parsed: { files: Record<string, string>; appendTails: Record<string, string> }
+): { files: Record<string, string>; appliedPaths: string[] } {
+  const next: Record<string, string> = { ...baseFiles, ...parsed.files };
+  const appliedSet = new Set<string>(Object.keys(parsed.files));
+
+  for (const [filePath, tailChunk] of Object.entries(parsed.appendTails)) {
+    const prev = baseFiles[filePath] ?? '';
+    const stitched = prev ? stitchAppendedFileTail(prev, tailChunk, filePath) : tailChunk;
+    if (!(filePath in parsed.files)) {
+      next[filePath] = stitched;
+      appliedSet.add(filePath);
+      continue;
+    }
+    const fullSyntaxOk = checkFilesSyntax({ [filePath]: parsed.files[filePath] }, [filePath]).errors.length === 0;
+    const stitchedSyntaxOk = checkFilesSyntax({ [filePath]: stitched }, [filePath]).errors.length === 0;
+    if (!fullSyntaxOk && stitchedSyntaxOk) {
+      next[filePath] = stitched;
+    }
+    appliedSet.add(filePath);
+  }
+
+  return { files: next, appliedPaths: Array.from(appliedSet) };
+}
+
+function collectTruncatedFiles(
+  files: Record<string, string>,
+  explicitTruncated: string[] = []
+): string[] {
+  return Array.from(new Set([...explicitTruncated, ...detectSyntaxTruncatedFiles(files)]));
+}
+
+function buildEofAnchorsBlock(
+  files: Record<string, string>,
+  eofPaths: string[]
+): string {
+  const anchors: string[] = [];
+  for (const filePath of eofPaths.slice(0, 3)) {
+    const content = files[filePath];
+    if (typeof content !== 'string' || !content.trim()) continue;
+    const info = inspectFileEofTruncation(filePath, content);
+    anchors.push(
+      `EOF TAIL ANCHOR FOR "${filePath}" (${info.lineCount} lines | unclosed: ${info.unclosedBraces} '{', ${info.unclosedParens} '(', ${info.unclosedBrackets} '['${info.openBlocks.length ? ` | open stack: ${info.openBlocks.join(' > ')}` : ''}):\n` +
+        `${info.tailSnippet}\n` +
+        `-> Emit <append_tail path="${filePath}">...missing continuation & closing lines...</append_tail> (or complete <file path="${filePath}">) so line ${info.lineCount} finishes cleanly with valid syntax.`
+    );
+  }
+  return anchors.join('\n\n');
 }
 
 function parseGeneratedFiles(raw: string): Record<string, string> {
@@ -458,9 +540,12 @@ function buildTextPrompt(
   }
 
   if (errorContext) {
+    const eofTargets = hasExistingFiles ? detectSyntaxTruncatedFiles(currentFiles) : [];
+    const eofAnchorSection =
+      eofTargets.length > 0 ? `\n\n${buildEofAnchorsBlock(currentFiles, eofTargets)}` : '';
     sections.push(
-      `RUNTIME ERROR TO FIX:\n${errorContext}\n` +
-        `Fix the root cause completely and return the updated file(s).`
+      `RUNTIME ERROR TO FIX:\n${errorContext}${eofAnchorSection}\n\n` +
+        `Fix the root cause completely and return the updated file(s) (or <append_tail path="..."> for truncated files).`
     );
   }
 
@@ -2160,6 +2245,14 @@ async function startServer() {
         optState,
         optState.taskSplit.shouldSplit ? firstPendingStage : null
       );
+      const baselineEofTruncated = detectSyntaxTruncatedFiles(effectiveBaselineFiles);
+      const isDirectSyntaxRepair =
+        Boolean(errorContext) &&
+        Object.keys(effectiveBaselineFiles).length > 0 &&
+        (baselineEofTruncated.length > 0 ||
+          /\[(?:SYNTAX_ERROR|BUNDLE_ERROR|GAME_QA_SYNTAX|GAME_SYNTAX_ERROR)\]|unexpected end of file/i.test(
+            errorContext
+          ));
       const isRepairingIncompleteProject =
         Object.keys(effectiveBaselineFiles).length > 0 &&
         plan.targetStack === 'react-ts' &&
@@ -2170,11 +2263,13 @@ async function startServer() {
             effectiveBaselineFiles,
             Object.keys(effectiveBaselineFiles).some((k) => /engine\.[tj]sx?$/i.test(k))
           )
-        : orchestrated.layer1SystemInstruction;
+        : isDirectSyntaxRepair
+          ? buildCompactRepairSystemInstruction(plan.targetStack)
+          : orchestrated.layer1SystemInstruction;
       const initialResult = await runModelGeneration(
         textPrompt,
         initialSystemInstruction,
-        !isRepairingIncompleteProject,
+        !isRepairingIncompleteProject && !isDirectSyntaxRepair,
         true
       );
       let fullText = initialResult.fullText;
@@ -2218,15 +2313,13 @@ async function startServer() {
       }
 
       const parsedInitial = parseGeneratedFilesDetailed(fullText);
-      const generatedFiles = parsedInitial.files;
-      let truncatedFiles = parsedInitial.truncatedFiles;
-      if (truncatedFiles.length > 0) hitTokenLimit = true;
-      let changedFiles = Object.keys(generatedFiles);
+      const initialApplied = applyParsedFileUpdates(effectiveBaselineFiles, parsedInitial);
+      let changedFiles = initialApplied.appliedPaths;
 
       if (changedFiles.length === 0) {
         const htmlMatch = fullText.match(/<!doctype html>[\s\S]*<\/html>/i);
         if (htmlMatch) {
-          generatedFiles['index.html'] = htmlMatch[0].trim();
+          initialApplied.files['index.html'] = htmlMatch[0].trim();
           changedFiles = ['index.html'];
         } else {
           writeSse(res, {
@@ -2239,7 +2332,9 @@ async function startServer() {
       }
 
       const prelimTitle = extractTag(fullText, 'title') || undefined;
-      let mergedFiles = { ...effectiveBaselineFiles, ...generatedFiles };
+      let mergedFiles = initialApplied.files;
+      let truncatedFiles = collectTruncatedFiles(mergedFiles, parsedInitial.truncatedFiles);
+      if (truncatedFiles.length > 0) hitTokenLimit = true;
       latestMergedFiles = mergedFiles;
       let entryAutoRepaired = false;
 
@@ -2326,14 +2421,16 @@ async function startServer() {
         });
 
         try {
+          const eofAnchors =
+            truncatedFiles.length > 0 ? buildEofAnchorsBlock(mergedFiles, truncatedFiles) : '';
           const contPromptText = buildTextPrompt(
             {
               ...body,
               currentFiles: mergedFiles,
-              errorContext: undefined,
+              errorContext: eofAnchors || undefined,
               prompt:
                 (truncatedFiles.length > 0
-                  ? `Complete the truncated file(s): ${truncatedFiles.join(', ')}. `
+                  ? `Complete ONLY the truncated file(s) (${truncatedFiles.join(', ')}) — prefer <append_tail path="...">...</append_tail> starting immediately after the last line shown so nothing truncates again! `
                   : '') +
                 (nextStage
                   ? `Execute ONLY remaining stage "${nextStage.title}" (${nextStage.instruction}) using existing files cleanly without rewriting completed files. `
@@ -2343,11 +2440,15 @@ async function startServer() {
             optState,
             nextStage
           );
+          const contSystemInstruction =
+            truncatedFiles.length > 0 && !needsMissingEntry
+              ? buildCompactRepairSystemInstruction(effectiveStack)
+              : needsMissingEntry && plan.gamePlan
+                ? buildMissingEntryContinuationInstruction(mergedFiles, hasEngineFile)
+                : orchestrated.layer1SystemInstruction;
           const contResult = await runModelGeneration(
             contPromptText,
-            needsMissingEntry && plan.gamePlan
-              ? buildMissingEntryContinuationInstruction(mergedFiles, hasEngineFile)
-              : orchestrated.layer1SystemInstruction,
+            contSystemInstruction,
             false,
             true
           );
@@ -2358,11 +2459,12 @@ async function startServer() {
           hitTokenLimit = Boolean(contResult.hitTokenLimit);
 
           const parsedCont = parseGeneratedFilesDetailed(contResult.fullText);
-          truncatedFiles = parsedCont.truncatedFiles;
-          const contKeys = Object.keys(parsedCont.files);
+          const contApplied = applyParsedFileUpdates(mergedFiles, parsedCont);
+          const contKeys = contApplied.appliedPaths;
           if (contKeys.length === 0) break;
 
-          mergedFiles = { ...mergedFiles, ...parsedCont.files };
+          mergedFiles = contApplied.files;
+          truncatedFiles = collectTruncatedFiles(mergedFiles, parsedCont.truncatedFiles);
           latestMergedFiles = mergedFiles;
           changedFiles = Array.from(new Set([...changedFiles, ...contKeys]));
 
@@ -2598,17 +2700,21 @@ async function startServer() {
         });
 
         try {
+          const activeTruncatedFiles = collectTruncatedFiles(mergedFiles, truncatedFiles);
           const repairGuidance = buildOrchestratedRepairGuidance({
             issues: validation.errors,
-            truncatedFiles: pass === 1 ? truncatedFiles : [],
+            truncatedFiles: activeTruncatedFiles,
             targetStack: effectiveStack,
+            currentFiles: mergedFiles,
           });
           const repairPrompt = buildTextPrompt({
             ...body,
             currentFiles: mergedFiles,
             errorContext: repairGuidance.errorContext,
             prompt:
-              'Fix EVERY validation, missing-module, missing-export, case-mismatch, regression, and judge error reported above completely while protecting existing features. Emit ONLY fixed/recovered files.',
+              activeTruncatedFiles.length > 0
+                ? `Complete the truncated / Unexpected-EOF file(s) (${activeTruncatedFiles.join(', ')}) using <append_tail path="...">...</append_tail> or clean complete module code, and fix every remaining error reported above without dropping existing features.`
+                : 'Fix EVERY validation, missing-module, missing-export, case-mismatch, regression, and judge error reported above completely while protecting existing features. Emit ONLY fixed/recovered files.',
           });
           const repairResult = await runModelGeneration(
             repairPrompt,
@@ -2622,12 +2728,13 @@ async function startServer() {
           estimatedUsage = estimatedUsage || repairResult.estimatedUsage;
 
           const parsedRepair = parseGeneratedFilesDetailed(repairResult.fullText);
-          truncatedFiles = parsedRepair.truncatedFiles;
-          const repairedKeys = Object.keys(parsedRepair.files);
+          const appliedRepair = applyParsedFileUpdates(mergedFiles, parsedRepair);
+          const repairedKeys = appliedRepair.appliedPaths;
           if (repairedKeys.length === 0) break;
 
           repairPasses = pass;
-          mergedFiles = { ...mergedFiles, ...parsedRepair.files };
+          mergedFiles = appliedRepair.files;
+          truncatedFiles = collectTruncatedFiles(mergedFiles, parsedRepair.truncatedFiles);
           latestMergedFiles = mergedFiles;
           const postScaffold = ensureMinimalProjectScaffold(mergedFiles, effectiveStack, prelimTitle);
           if (postScaffold.addedPaths.length > 0) {

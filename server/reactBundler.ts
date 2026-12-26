@@ -921,6 +921,304 @@ export function checkFilesSyntax(
   return { errors, warnings };
 }
 
+export interface FileEofTruncationInfo {
+  filePath: string;
+  lineCount: number;
+  isTruncated: boolean;
+  errorMessage: string;
+  errorLine: number;
+  errorColumn: number;
+  unclosedBraces: number;
+  unclosedParens: number;
+  unclosedBrackets: number;
+  unterminatedTemplate: boolean;
+  unterminatedComment: boolean;
+  openBlocks: string[];
+  tailSnippet: string;
+}
+
+const EOF_ERROR_REGEX =
+  /unexpected end of file|unterminated (?:string|template|comment|regular expression)/i;
+
+/**
+ * Inspects a JS/TS/TSX/JSX file for EOF truncation (e.g. `Unexpected end of file` at line 943),
+ * tracking unclosed delimiters and lexical blocks safely outside comments/strings, plus the last lines anchor.
+ */
+export function inspectFileEofTruncation(
+  filePath: string,
+  content: string
+): FileEofTruncationInfo {
+  const lines = (content || '').split(/\r?\n/);
+  const syntax = checkFilesSyntax({ [filePath]: content }, [filePath]);
+  const firstErr = syntax.errors[0] || '';
+  const locMatch = firstErr.match(/^[^:]+:(\d+):(\d+):\s*(.+)$/);
+  const errorLine = locMatch ? Number(locMatch[1]) : lines.length;
+  const errorColumn = locMatch ? Number(locMatch[2]) : 1;
+  const errorMessage = locMatch ? locMatch[3] : firstErr;
+
+  let braceDepth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  const braceStack: string[] = [];
+
+  let inSingle = false;
+  let inDouble = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  let templateDepth = 0;
+  const templateExprBraces: number[] = [];
+
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+    const line = lines[lineIdx];
+    const trimmedHeader = line.trim().replace(/\s+/g, ' ').slice(0, 72);
+    inLineComment = false;
+
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      const next = line[i + 1] || '';
+
+      if (inLineComment) break;
+      if (inBlockComment) {
+        if (ch === '*' && next === '/') {
+          inBlockComment = false;
+          i++;
+        }
+        continue;
+      }
+      if (inSingle) {
+        if (ch === '\\') {
+          i++;
+          continue;
+        }
+        if (ch === "'") inSingle = false;
+        continue;
+      }
+      if (inDouble) {
+        if (ch === '\\') {
+          i++;
+          continue;
+        }
+        if (ch === '"') inDouble = false;
+        continue;
+      }
+      if (templateDepth > 0 && templateExprBraces.length < templateDepth) {
+        if (ch === '\\') {
+          i++;
+          continue;
+        }
+        if (ch === '$' && next === '{') {
+          templateExprBraces.push(braceDepth);
+          braceDepth++;
+          braceStack.push(`L${lineIdx + 1}: \${...}`);
+          i++;
+          continue;
+        }
+        if (ch === '`') {
+          templateDepth = Math.max(0, templateDepth - 1);
+        }
+        continue;
+      }
+
+      if (ch === '/' && next === '/') {
+        inLineComment = true;
+        break;
+      }
+      if (ch === '/' && next === '*') {
+        inBlockComment = true;
+        i++;
+        continue;
+      }
+      if (ch === "'") {
+        inSingle = true;
+        continue;
+      }
+      if (ch === '"') {
+        inDouble = true;
+        continue;
+      }
+      if (ch === '`') {
+        templateDepth++;
+        continue;
+      }
+
+      if (ch === '{') {
+        braceDepth++;
+        braceStack.push(`L${lineIdx + 1}: ${trimmedHeader || '{'}`);
+      } else if (ch === '}') {
+        braceDepth = Math.max(0, braceDepth - 1);
+        braceStack.pop();
+        if (
+          templateExprBraces.length > 0 &&
+          braceDepth === templateExprBraces[templateExprBraces.length - 1]
+        ) {
+          templateExprBraces.pop();
+        }
+      } else if (ch === '(') {
+        parenDepth++;
+      } else if (ch === ')') {
+        parenDepth = Math.max(0, parenDepth - 1);
+      } else if (ch === '[') {
+        bracketDepth++;
+      } else if (ch === ']') {
+        bracketDepth = Math.max(0, bracketDepth - 1);
+      }
+    }
+    // Single/double quotes don't span unescaped newlines in valid JS/TS
+    inSingle = false;
+    inDouble = false;
+  }
+
+  const startLine = Math.max(0, lines.length - 35);
+  const tailSnippet = lines
+    .slice(startLine)
+    .map((ln, idx) => `${startLine + idx + 1}: ${ln}`)
+    .join('\n');
+
+  const hasOpenDelimiters =
+    braceDepth > 0 || parenDepth > 0 || bracketDepth > 0 || templateDepth > 0 || inBlockComment;
+  const isTruncated =
+    Boolean(firstErr) &&
+    (EOF_ERROR_REGEX.test(errorMessage) ||
+      (hasOpenDelimiters && errorLine >= Math.max(1, lines.length - 4)));
+
+  return {
+    filePath,
+    lineCount: lines.length,
+    isTruncated,
+    errorMessage,
+    errorLine,
+    errorColumn,
+    unclosedBraces: braceDepth,
+    unclosedParens: parenDepth,
+    unclosedBrackets: bracketDepth,
+    unterminatedTemplate: templateDepth > 0,
+    unterminatedComment: inBlockComment,
+    openBlocks: braceStack.slice(-6),
+    tailSnippet,
+  };
+}
+
+/**
+ * Finds all project JS/TS/TSX/JSX files currently failing with EOF truncation / unexpected end of file.
+ */
+export function detectSyntaxTruncatedFiles(
+  files: Record<string, string>,
+  onlyPaths?: string[]
+): string[] {
+  const targets = onlyPaths ?? Object.keys(files);
+  const result: string[] = [];
+  for (const rawPath of targets) {
+    const filePath = normalizeVirtualPath(rawPath);
+    if (!filePath || !(rawPath in files)) continue;
+    if (!/\.(js|mjs|cjs|jsx|ts|tsx)$/i.test(filePath)) continue;
+    const info = inspectFileEofTruncation(filePath, files[rawPath] ?? '');
+    if (info.isTruncated) {
+      result.push(filePath);
+    }
+  }
+  return result;
+}
+
+/**
+ * Stitches an `<append_tail>` continuation chunk onto a truncated existing file,
+ * deduplicating any overlapping anchor lines the model repeated at the boundary.
+ */
+export function stitchAppendedFileTail(
+  existingContent: string,
+  appendedTail: string,
+  filePath = '__stitch__.ts'
+): string {
+  const base = (existingContent || '').replace(/\r\n/g, '\n').replace(/\s+$/, '');
+  const tail = (appendedTail || '').replace(/\r\n/g, '\n').replace(/^\n+/, '').replace(/\s+$/, '');
+  if (!base) return tail;
+  if (!tail) return base;
+
+  const baseLines = base.split('\n');
+  const tailLines = tail.split('\n');
+  const maxOverlap = Math.min(12, baseLines.length, tailLines.length);
+
+  let overlapCount = 0;
+  for (let k = maxOverlap; k >= 1; k--) {
+    let allMatch = true;
+    for (let j = 0; j < k; j++) {
+      if (baseLines[baseLines.length - k + j].trim() !== tailLines[j].trim()) {
+        allMatch = false;
+        break;
+      }
+    }
+    if (allMatch) {
+      overlapCount = k;
+      break;
+    }
+  }
+
+  let candidate: string;
+  if (overlapCount > 0) {
+    const remainingTail = tailLines.slice(overlapCount).join('\n');
+    candidate = remainingTail ? `${base}\n${remainingTail}\n` : `${base}\n`;
+  } else {
+    // Handle single trailing line prefix overlap (model re-typed the cut line completely)
+    const lastBaseLine = baseLines[baseLines.length - 1] ?? '';
+    const firstTailLine = tailLines[0] ?? '';
+    if (
+      lastBaseLine.trim().length >= 4 &&
+      firstTailLine.trim().startsWith(lastBaseLine.trim()) &&
+      firstTailLine.trim().length > lastBaseLine.trim().length
+    ) {
+      const headWithoutCutLine = baseLines.slice(0, -1).join('\n');
+      candidate = `${headWithoutCutLine ? `${headWithoutCutLine}\n` : ''}${tail}\n`;
+    } else {
+      // If last char looks mid-identifier or mid-token without newline separation, preserve exact flow
+      const lastChar = base.slice(-1);
+      const firstChar = tail.slice(0, 1);
+      const needsNewline =
+        firstChar !== '}' &&
+        firstChar !== ')' &&
+        firstChar !== ']' &&
+        firstChar !== ';' &&
+        firstChar !== ',' &&
+        lastChar !== '.' &&
+        lastChar !== '(' &&
+        lastChar !== '[' &&
+        lastChar !== '{';
+      candidate = `${base}${needsNewline ? '\n' : ''}${tail}\n`;
+    }
+  }
+
+  // If candidate already parses cleanly, return immediately
+  const safePath = normalizeVirtualPath(filePath) || '__stitch__.ts';
+  if (checkFilesSyntax({ [safePath]: candidate }, [safePath]).errors.length === 0) {
+    return candidate;
+  }
+
+  // Safe anchor re-sync: handle cases where model repeated an earlier block header
+  // while condensing duplicate/blank lines near the cut point. Only drops lines already
+  // present in the emitted tail head so no unique code is lost.
+  const firstTailTrimmed = (tailLines[0] ?? '').trim();
+  if (firstTailTrimmed.length >= 6) {
+    const tailHeadSet = new Set(
+      tailLines.slice(0, Math.min(8, tailLines.length)).map((l) => l.trim()).filter(Boolean)
+    );
+    const searchStart = Math.max(0, baseLines.length - 12);
+    for (let idx = baseLines.length - 2; idx >= searchStart; idx--) {
+      if (baseLines[idx].trim() !== firstTailTrimmed) continue;
+      const droppedSlice = baseLines.slice(idx);
+      const allPreservedInTail = droppedSlice.every((ln) => {
+        const t = ln.trim();
+        return !t || tailHeadSet.has(t);
+      });
+      if (!allPreservedInTail) continue;
+      const splicedHead = baseLines.slice(0, idx).join('\n');
+      const spliced = `${splicedHead ? `${splicedHead}\n` : ''}${tail}\n`;
+      if (checkFilesSyntax({ [safePath]: spliced }, [safePath]).errors.length === 0) {
+        return spliced;
+      }
+    }
+  }
+
+  return candidate;
+}
+
 /**
  * Bundles a virtual React + TypeScript project entirely in memory into a standalone HTML document.
  * Strictly blocks filesystem access, Node built-ins, and arbitrary unallowlisted packages.

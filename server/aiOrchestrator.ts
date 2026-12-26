@@ -2,6 +2,7 @@ import {
   bundleVirtualReactProject,
   checkFilesSyntax,
   detectBrokenReactEntry,
+  inspectFileEofTruncation,
   isReactProjectFiles,
   normalizeVirtualPath,
 } from './reactBundler.ts';
@@ -784,12 +785,27 @@ export async function validateGeneratedOutput(params: {
   }
 
   // 3. Syntax check on changed JS/TS/TSX/JSX files via esbuild (pure parse, never executes code)
+  const extractDiagFile = (diag: string): string | undefined => {
+    const m = diag.match(/^(?:nv:)?([^\s:()]+\.[a-z0-9]+):\d+:\d+:/i);
+    return m ? normalizeVirtualPath(m[1]) || m[1] : undefined;
+  };
+  const isEofDiag = (diag: string): boolean =>
+    /unexpected end of file|unterminated (?:string|template|comment|regular expression)/i.test(diag);
+
   const syntaxCheck = checkFilesSyntax(params.mergedFiles, params.changedFiles);
   for (const msg of syntaxCheck.errors) {
+    const diagFile = extractDiagFile(msg);
+    const eof = isEofDiag(msg);
     errors.push({
       severity: 'error',
       code: 'SYNTAX_ERROR',
+      ...(diagFile ? { file: diagFile } : {}),
       message: msg,
+      ...(eof && diagFile
+        ? {
+            suggestion: `File "${diagFile}" terpotong sebelum akhir blok (${msg}). Sambung dan tutup sisa kode dengan <append_tail path="${diagFile}">...</append_tail> atau lengkapi seluruh isi file tanpa terpotong.`,
+          }
+        : {}),
     });
   }
   for (const msg of syntaxCheck.warnings) {
@@ -837,10 +853,18 @@ export async function validateGeneratedOutput(params: {
     const bundleResult = await bundleVirtualReactProject(params.mergedFiles);
     if (!bundleResult.ok) {
       for (const diag of bundleResult.diagnostics) {
+        const diagFile = extractDiagFile(diag);
+        const eof = isEofDiag(diag);
         errors.push({
           severity: 'error',
           code: 'BUNDLE_ERROR',
+          ...(diagFile ? { file: diagFile } : {}),
           message: diag,
+          ...(eof && diagFile
+            ? {
+                suggestion: `Gunakan <append_tail path="${diagFile}">...</append_tail> untuk menyelesaikan blok akhir file yang terpotong cleanly.`,
+              }
+            : {}),
         });
       }
     } else {
@@ -872,12 +896,16 @@ MANDATORY REPAIR RULES:
 1. Fix ALL reported compile, missing-module, missing-export, case-mismatch, dependency, entry, and security errors in one pass. Do NOT stop after fixing only one error.
 2. AUTOMATIC MISSING FILE & BARREL RECOVERY: If an imported module or directory barrel (like "./pages" -> src/pages/index.ts) is missing, check if the child/symbol files already exist and CREATE the missing index.ts barrel (or missing module with full implementation & matching exports), OR fix the import path & exact casing.
 3. FORBIDDEN SHORTCUTS: NEVER create empty stub files, NEVER use "any" as a universal bypass, NEVER remove working features/UI to hide errors, NEVER leave "// ... rest of code".
-4. Emit ONLY the fixed/created files using raw <file path="...">...</file> tags with complete valid contents and NO markdown code fences.
+4. Emit ONLY the fixed/created files using raw <file path="...">...</file> tags with complete valid contents and NO markdown code fences. SURGICAL EOF / TRUNCATION CONTINUATION: If a large file (>250 lines) failed with "Unexpected end of file" or TRUNCATED_FILE, prefer emitting <append_tail path="exact/path.ts">...</append_tail> containing ONLY the continuation and closing blocks immediately following the shown last lines (repeat at most 1-2 anchor lines if helpful) so you NEVER hit the output token limit again!
 5. Allowed packages: ${allowed}. NEVER import Node.js built-ins (fs, path, crypto, process, etc.).
 6. For Three.js r184: use BoxGeometry/SphereGeometry/PlaneGeometry (never *BufferGeometry), outputColorSpace = THREE.SRGBColorSpace, and append .js to three/addons/*.js imports.`;
 }
 
-export function buildAutoRepairPrompt(errors: ValidationIssue[], truncatedFiles: string[] = []): string {
+export function buildAutoRepairPrompt(
+  errors: ValidationIssue[],
+  truncatedFiles: string[] = [],
+  currentFiles?: Record<string, string>
+): string {
   const details = errors
     .slice(0, 14)
     .map((e, i) => {
@@ -886,16 +914,46 @@ export function buildAutoRepairPrompt(errors: ValidationIssue[], truncatedFiles:
       return `${i + 1}. [${e.code}]${filePart} ${e.message}${hintPart}`;
     })
     .join('\n');
+
+  const eofFileSet = new Set<string>(truncatedFiles);
+  for (const e of errors) {
+    if (e.file && /unexpected end of file|unterminated/i.test(e.message)) {
+      eofFileSet.add(e.file);
+    } else {
+      const m = e.message.match(/(?:^|nv:)([^\s:()]+\.[a-z0-9]+):\d+:\d+:\s*(?:unexpected end of file|unterminated)/i);
+      if (m?.[1]) {
+        eofFileSet.add(normalizeVirtualPath(m[1]) || m[1]);
+      }
+    }
+  }
+  const allTruncated = Array.from(eofFileSet);
+
   const truncNote =
-    truncatedFiles.length > 0
-      ? `\n\nTRUNCATED FILES (must be emitted completely without cutting off):\n${truncatedFiles.map((f) => `- ${f}`).join('\n')}`
+    allTruncated.length > 0
+      ? `\n\nTRUNCATED / UNEXPECTED-EOF FILES (must be completed cleanly without cutting off):\n${allTruncated.map((f) => `- ${f}`).join('\n')}`
       : '';
+
+  const eofAnchors: string[] = [];
+  if (currentFiles && allTruncated.length > 0) {
+    for (const filePath of allTruncated.slice(0, 3)) {
+      const content = currentFiles[filePath];
+      if (typeof content !== 'string' || !content.trim()) continue;
+      const info = inspectFileEofTruncation(filePath, content);
+      eofAnchors.push(
+        `--- EOF TAIL ANCHOR FOR "${filePath}" (${info.lineCount} lines | unclosed: ${info.unclosedBraces} '{', ${info.unclosedParens} '(', ${info.unclosedBrackets} '['${info.openBlocks.length ? ` | open stack: ${info.openBlocks.join(' > ')}` : ''}) ---\n` +
+          `${info.tailSnippet}\n` +
+          `-> To finish "${filePath}" safely without re-truncating, emit <append_tail path="${filePath}">...remaining continuation lines & closing braces...</append_tail> (or complete <file path="${filePath}"> if short).`
+      );
+    }
+  }
+  const anchorBlock = eofAnchors.length > 0 ? `\n\n${eofAnchors.join('\n\n')}` : '';
+
   return (
-    `PRE-BUILD AUDIT & COMPILE ERRORS DETECTED (${errors.length} total):\n${details}${truncNote}\n\n` +
+    `PRE-BUILD AUDIT & COMPILE ERRORS DETECTED (${errors.length} total):\n${details}${truncNote}${anchorBlock}\n\n` +
     `As the Debugging Specialist, execute AUDIT -> DIAGNOSE -> REPAIR cleanly:\n` +
     `- Fix EVERY error listed above, not just the first one.\n` +
     `- Preserve all existing features, UI, auth, routing, and design.\n` +
-    `- Emit ONLY the corrected or recovered missing file(s) with complete valid contents.`
+    `- Emit ONLY the corrected/completed tail (<append_tail path="...">) or recovered full file(s) with valid syntax.`
   );
 }
 
