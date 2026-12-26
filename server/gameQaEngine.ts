@@ -71,7 +71,12 @@ export async function runGameQaSuite(params: {
   const keys = Object.keys(files);
   const combined = Object.values(files).join('\n');
   const isThree = /from\s+['"]three['"]|three\/addons|THREE\./.test(combined);
-  const isCanvas2d = !isThree && /getContext\s*\(\s*['"]2d['"]\s*\)|requestAnimationFrame/.test(combined);
+  const isPhaser = !isThree && /from\s+['"]phaser['"]|Phaser\.Game/.test(combined);
+  const isPixi = !isThree && !isPhaser && /from\s+['"]pixi\.js['"]|new\s+(?:PIXI\.)?Application/.test(combined);
+  const isCanvas2d =
+    isPhaser ||
+    isPixi ||
+    (!isThree && /getContext\s*\(\s*['"]2d['"]\s*\)|requestAnimationFrame/.test(combined));
   const runtime: GameQaReport['runtime'] = isThree ? 'threejs-3d' : isCanvas2d ? 'canvas-2d' : 'web';
 
   const checks: QaCheckItem[] = [];
@@ -218,9 +223,13 @@ export async function runGameQaSuite(params: {
     fixHint: liveErrors[0],
   });
 
-  // 8. WebGL Canvas Validation
+  // 8. WebGL / 2D Canvas Validation
   const lm = params.liveMetrics;
-  const hasCanvas = lm?.canvasFound ?? /<canvas|WebGLRenderer|createElement\s*\(\s*['"]canvas['"]\s*\)/.test(combined);
+  const hasCanvas =
+    lm?.canvasFound ??
+    /<canvas|WebGLRenderer|createElement\s*\(\s*['"]canvas['"]\s*\)|new\s+Phaser\.Game|app\.canvas|PIXI\.Application/.test(
+      combined
+    );
   const canvasOk = lm?.canvasFound
     ? !lm.isBlank && (lm.width || 0) >= 120 && (lm.height || 0) >= 120
     : hasCanvas;

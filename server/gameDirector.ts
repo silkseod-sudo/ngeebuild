@@ -9,6 +9,11 @@ import {
   selectDesignDisciplines,
   type GameWorkflowStage,
 } from './gameDesignStudio.ts';
+import {
+  buildAwesomeSkillsPromptSection,
+  routeGameDevelopmentRequest,
+  type SmartGameRouteResult,
+} from './gameDevRouter.ts';
 
 export type GameGenre =
   | 'horror-3d'
@@ -61,6 +66,7 @@ export interface GameDirectorPlan {
   complexity: GameComplexity;
   selectedSkills: GameSkillId[];
   skillReasons: Record<string, string>;
+  smartRoute?: SmartGameRouteResult;
   designDisciplines?: string[];
   designDisciplineNotes?: Record<string, string>;
   workflowStages?: GameWorkflowStage[];
@@ -79,7 +85,7 @@ export interface GameDirectorPlan {
 }
 
 const GAME_INTENT_REGEX =
-  /\b(game|permainan|gim|three\.?js|webgl|3d\s+(?:game|horror|racing|adventure|shooter|fps|tps|rpg|world|puzzle|survival|platformer)|2d\s+(?:game|platformer|arcade|shooter|puzzle)|horror\s+3d|balapan|racing|drift|fps|tps|shooter|tembak|survival|bertahan\s+hidup|rpg|quest|dungeon|monster\s+ai|enemy\s+ai|endless\s+runner|platformer|open[- ]world|multiplayer|arcade|puzzle|simulasi\s+3d|flappy|snake|tetris|roguelike|inventory|boss\s+fight|npc|checkpoint|level\s+\d)\b/i;
+  /\b(game|permainan|gim|three\.?js|phaser|pixi\.?js|godot|unity|unreal|bevy|ebitengine|defold|love2d|pygame|roblox|webgl|3d\s+(?:game|horror|racing|adventure|shooter|fps|tps|rpg|world|puzzle|survival|platformer)|2d\s+(?:game|platformer|arcade|shooter|puzzle)|horror\s+3d|balapan|racing|drift|fps|tps|shooter|tembak|survival|bertahan\s+hidup|rpg|quest|dungeon|monster\s+ai|enemy\s+ai|endless\s+runner|platformer|open[- ]world|multiplayer|arcade|puzzle|simulasi\s+3d|flappy|snake|tetris|roguelike|tower\s+defense|inventory|boss\s+fight|npc|checkpoint|level\s+\d)\b/i;
 
 const GENRE_RULES: Array<{
   genre: GameGenre;
@@ -542,6 +548,12 @@ export function buildGameDirectorPlan(params: {
   const workflowStages = createInitialWorkflowStages({
     isErrorRepair: Boolean(params.errorContext),
   });
+  const smartRoute = routeGameDevelopmentRequest({
+    prompt: params.prompt,
+    currentFiles: existing,
+    defaultRuntimeMode: info.runtimeMode,
+    errorContext: params.errorContext,
+  });
   const now = Date.now();
 
   return {
@@ -552,11 +564,12 @@ export function buildGameDirectorPlan(params: {
     complexity: info.complexity,
     selectedSkills: skills,
     skillReasons: reasons,
+    smartRoute,
     designDisciplines: disciplines.ids,
     designDisciplineNotes: disciplines.notes,
     workflowStages,
     designBrief: {
-      playerPromise: `Bangun ${info.label} browser berkualitas tinggi yang langsung bisa dimainkan dengan kontrol responsif, atmosfer kuat, dan progres nyata.`,
+      playerPromise: `Bangun ${info.label} berkualitas tinggi (${smartRoute.engineLabel}) dengan kontrol responsif, atmosfer kuat, dan progres nyata.`,
       coreLoop: `Pemain menjalankan aksi utama untuk mencapai objektif sambil menghadapi tekanan/risiko; keberhasilan memberi skor/progres/item, kegagalan memberi umpan balik jelas dan restart instan.`,
       controls: info.controls,
       cameraStyle: info.camera,
@@ -567,13 +580,13 @@ export function buildGameDirectorPlan(params: {
       {
         id: `cp_plan_${now}`,
         taskId: 'task_brief',
-        label: 'Rencana Game Director & Workflow 5 Tahap dibuat',
+        label: 'Rencana Game Director, Smart GameDev Router & 11-Tahap Game Loop dibuat',
         timestamp: now,
         fileCount: Object.keys(existing).length,
-        summary: `${info.label} (${info.runtimeMode}, ${info.complexity}) · ${skills.length} skill · ${disciplines.ids.length} disiplin desain`,
+        summary: `${info.label} (${smartRoute.engineLabel}, ${info.complexity}) · ${skills.length} skill inti + ${smartRoute.selectedAwesomeSkills.length} specialist · ${disciplines.ids.length} disiplin desain`,
       },
     ],
-    contextSummary: `Genre: ${info.label} | Runtime: ${info.runtimeMode} | Kompleksitas: ${info.complexity} | Sistem: ${info.systems.join(', ')}`,
+    contextSummary: `Genre: ${info.label} | Engine: ${smartRoute.engineLabel} | Runtime: ${info.runtimeMode} | SandboxExecutable: ${smartRoute.sandboxExecutable} | Kompleksitas: ${info.complexity} | Sistem: ${info.systems.join(', ')}`,
     createdAt: now,
     updatedAt: now,
   };
@@ -618,13 +631,16 @@ export function buildGameDirectorSystemInstruction(
 - Expose deterministic hook on window.__nvGame = { getState: () => ({ mode, level, score, health, maxHealth, fps, objects, seed }), pause: () => ..., resume: () => ..., restart: () => ... }; with seeded RNG.`;
 
   const designSection = buildDesignDisciplinePromptSection(plan.designDisciplines, hasExistingFiles);
+  const routerSection = plan.smartRoute
+    ? buildAwesomeSkillsPromptSection(plan.smartRoute, hasExistingFiles ? 4 : 6)
+    : '';
 
-  return `You are **NgeeVibe Three.js Game Director** (powered by threejs-game-director + 9 specialist skills + 5-stage browser game design pipeline).
-You engineer COMPLETE, PLAYABLE, AAA-quality browser games using modular TypeScript and Vite/React.
+  return `You are **NgeeVibe Three.js Game Director** (powered by threejs-game-director + awesome-gamedev-agent-skills smart router + 11-stage browser game loop).
+You engineer COMPLETE, PLAYABLE, AAA-quality games using modular TypeScript and Vite/React (or clean Canvas 2D / Phaser / PixiJS / target engine files when requested).
 
 PROJECT BRIEF:
 - Genre: ${plan.genreLabel} (${plan.genre})
-- Runtime: ${plan.runtimeMode}
+- Runtime: ${plan.runtimeMode}${plan.smartRoute ? ` · Engine: ${plan.smartRoute.engineLabel} (SandboxExecutable=${plan.smartRoute.sandboxExecutable})` : ''}
 - Complexity: ${plan.complexity}
 - Core Loop: ${plan.designBrief.coreLoop}
 - Camera: ${plan.designBrief.cameraStyle}
@@ -636,7 +652,7 @@ ${taskList}
 
 ${designSection}
 
-ACTIVE SKILLS CONTEXT:
+${routerSection ? `${routerSection}\n` : ''}ACTIVE SKILLS CONTEXT:
 ${skillExcerpts}
 
 MODE:
@@ -684,6 +700,7 @@ if (container) {
 ALLOWED EXTERNAL PACKAGES (ONLY these may be imported):
 - react, react-dom/client
 - three, three/addons/*.js (e.g., three/addons/environments/RoomEnvironment.js, three/addons/controls/OrbitControls.js, three/addons/loaders/GLTFLoader.js)
+- phaser, pixi.js
 - lil-gui, cannon-es, simplex-noise, gsap, howler, stats.js, canvas-confetti, zustand, matter-js, lucide-react, clsx, tailwind-merge
 
 CRITICAL RULES:
@@ -700,13 +717,16 @@ CRITICAL RULES:
 export function buildStaticGameDirectorAddendum(plan: GameDirectorPlan): string {
   const skillsLine = plan.selectedSkills.join(', ');
   const designSection = buildDesignDisciplinePromptSection(plan.designDisciplines, true);
+  const routerSection = plan.smartRoute
+    ? buildAwesomeSkillsPromptSection(plan.smartRoute, 4)
+    : '';
   return `\n\nGAME DIRECTOR BRIEF (STATIC HTML/CSS/JS):
 - Genre: ${plan.genreLabel} (${plan.genre}) | Complexity: ${plan.complexity}
 - Active Skills: ${skillsLine}
 - Core Loop: ${plan.designBrief.coreLoop}
 - Controls: ${plan.designBrief.controls}
 - Required Systems: ${plan.designBrief.targetSystems.join(', ')}
-${designSection ? `\n${designSection}\n` : ''}- Mandatory Runtime Standards:
+${designSection ? `\n${designSection}\n` : ''}${routerSection ? `\n${routerSection}\n` : ''}- Mandatory Runtime Standards:
   1. High-DPI responsive HTML5 Canvas with clamped dt (Math.min(dt, 0.05)).
   2. Full state machine: title -> playing -> paused / gameover / victory with instant Restart.
   3. Procedural Web Audio API SFX unlocked on first user gesture with mute toggle, plus try/catch localStorage high score.

@@ -13,6 +13,17 @@ export const GAME_SKILLS_ROOT = path.resolve(
 export const GAME_SKILLS_PACK_VERSION = '1.0.0-def2d5b';
 export const GAME_SKILLS_SOURCE_COMMIT = 'def2d5b2525bde4cfc1a4f4be33049f7a09c60c9';
 
+export const AWESOME_GAMEDEV_ROOT = path.resolve(
+  __dirname,
+  '../game-skills/awesome-gamedev-agent-skills'
+);
+export const AWESOME_GAMEDEV_SKILLS_ROOT = path.join(AWESOME_GAMEDEV_ROOT, 'skills');
+export const AWESOME_GAMEDEV_ROUTER_ROOT = path.join(AWESOME_GAMEDEV_ROOT, 'router');
+export const AWESOME_GAMEDEV_PACK_NAME = 'gamedev-skills/awesome-gamedev-agent-skills';
+export const AWESOME_GAMEDEV_PACK_VERSION = '1.0.0-2edd54a';
+export const AWESOME_GAMEDEV_SOURCE_COMMIT = '2edd54a2af7234030770e862b155057df79988be';
+export const AWESOME_GAMEDEV_LICENSE = 'Apache-2.0';
+
 export const EXPECTED_GAME_SKILL_IDS = [
   'threejs-game-director',
   'threejs-gameplay-systems',
@@ -27,6 +38,8 @@ export const EXPECTED_GAME_SKILL_IDS = [
 ] as const;
 
 export type GameSkillId = (typeof EXPECTED_GAME_SKILL_IDS)[number];
+
+export type GameSkillPackId = 'threejs-game-skills' | 'awesome-gamedev-agent-skills';
 
 export interface SkillSecurityFinding {
   severity: 'info' | 'warning' | 'critical';
@@ -51,6 +64,13 @@ export interface GameSkillRecord {
   version: string;
   contentHash: string;
   phase: string;
+  packId: GameSkillPackId;
+  category: string;
+  license: string;
+  priority: number;
+  engines: string[];
+  dimensions: Array<'2d' | '3d' | 'cross'>;
+  relativeDir: string;
   status: 'discovered' | 'active' | 'disabled' | 'blocked';
   security: SkillSecurityScanResult;
   references: string[];
@@ -73,6 +93,18 @@ const SKILL_PHASE_MAP: Record<string, string> = {
   'threejs-3d-generator': 'Asset · 3D Models',
   'threejs-image-generator': 'Asset · 2D Textures',
   'threejs-audio-generator': 'Asset · Audio & SFX',
+};
+
+const CATEGORY_PHASE_LABELS: Record<string, string> = {
+  disciplines: 'Discipline',
+  genres: 'Genre Blueprint',
+  'web-engines': 'Web Engine',
+  godot: 'Godot Engine',
+  unity: 'Unity Engine',
+  unreal: 'Unreal Engine',
+  ebitengine: 'Ebitengine (Go)',
+  'other-engines': 'Engine Specialist',
+  workflows: 'Production Workflow',
 };
 
 const SECURITY_RULES: Array<{
@@ -117,25 +149,70 @@ const SECURITY_RULES: Array<{
   },
 ];
 
-// Runtime registry state (explicit activation after scan)
-const skillRegistry = new Map<string, GameSkillRecord>();
-let registryInitialized = false;
+// Runtime registry state (explicit activation after security scan)
+const threejsSkillRegistry = new Map<string, GameSkillRecord>();
+const awesomeSkillRegistry = new Map<string, GameSkillRecord>();
+const skillDirIndex = new Map<string, string>();
+let threejsInitialized = false;
+let awesomeInitialized = false;
 
-function parseFrontmatter(markdown: string): { name: string; description: string; body: string } {
+export function parseSkillFrontmatter(markdown: string): {
+  name: string;
+  description: string;
+  body: string;
+} {
   const match = markdown.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/);
   if (!match) {
     return { name: '', description: '', body: markdown };
   }
-  const yaml = match[1];
+  const yamlLines = match[1].split(/\r?\n/);
   const body = match[2];
   let name = '';
   let description = '';
-  for (const line of yaml.split(/\r?\n/)) {
+
+  for (let i = 0; i < yamlLines.length; i += 1) {
+    const line = yamlLines[i];
     const mName = line.match(/^name:\s*(.+)$/);
-    if (mName) name = mName[1].trim().replace(/^["']|["']$/g, '');
+    if (mName) {
+      name = mName[1].trim().replace(/^["']|["']$/g, '');
+      continue;
+    }
+
+    const mDescBlock = line.match(/^description:\s*([>|][-+]?)\s*$/);
+    if (mDescBlock) {
+      const style = mDescBlock[1];
+      const collected: string[] = [];
+      let j = i + 1;
+      while (j < yamlLines.length) {
+        const sub = yamlLines[j];
+        if (/^\s+\S/.test(sub) || (/^\s*$/.test(sub) && j + 1 < yamlLines.length && /^\s+\S/.test(yamlLines[j + 1]))) {
+          collected.push(sub.trim());
+          j += 1;
+        } else {
+          break;
+        }
+      }
+      i = j - 1;
+      description = style.startsWith('|')
+        ? collected.join('\n').trim()
+        : collected.filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+      continue;
+    }
+
     const mDesc = line.match(/^description:\s*(.+)$/);
-    if (mDesc) description = mDesc[1].trim().replace(/^["']|["']$/g, '');
+    if (mDesc) {
+      const firstVal = mDesc[1].trim().replace(/^["']|["']$/g, '');
+      const collected = [firstVal];
+      let j = i + 1;
+      while (j < yamlLines.length && /^\s{2,}\S/.test(yamlLines[j])) {
+        collected.push(yamlLines[j].trim());
+        j += 1;
+      }
+      i = j - 1;
+      description = collected.join(' ').replace(/\s+/g, ' ').trim();
+    }
   }
+
   return { name, description, body };
 }
 
@@ -177,7 +254,6 @@ export function scanSkillSecurity(skillDir: string, files: string[]): SkillSecur
 
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
-      // Skip pure comment lines for reduced false positives on docs/comments
       const trimmed = line.trim();
       if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('#')) {
         continue;
@@ -207,19 +283,179 @@ export function scanSkillSecurity(skillDir: string, files: string[]): SkillSecur
   };
 }
 
+function inferSkillEnginesAndDimensions(
+  skillId: string,
+  category: string,
+  description: string
+): { engines: string[]; dimensions: Array<'2d' | '3d' | 'cross'> } {
+  const lower = `${skillId} ${category} ${description}`.toLowerCase();
+  const engines = new Set<string>();
+
+  if (skillId.startsWith('threejs-') || /\bthree\.?js\b/.test(lower)) engines.add('threejs');
+  if (skillId.startsWith('phaser-') || /\bphaser\b/.test(lower)) engines.add('phaser');
+  if (skillId.startsWith('pixijs-') || /\bpixi\.?js\b/.test(lower)) engines.add('pixijs');
+  if (skillId.startsWith('godot-') || category === 'godot') engines.add('godot');
+  if (skillId.startsWith('unity-') || category === 'unity') engines.add('unity');
+  if (skillId.startsWith('unreal-') || category === 'unreal') engines.add('unreal');
+  if (skillId.startsWith('roblox-')) engines.add('roblox');
+  if (skillId.startsWith('bevy-')) engines.add('bevy');
+  if (skillId.startsWith('ebitengine-') || category === 'ebitengine') engines.add('ebitengine');
+  if (skillId.startsWith('defold-')) engines.add('defold');
+  if (skillId.startsWith('love2d-')) engines.add('love2d');
+  if (skillId.startsWith('pygame-')) engines.add('pygame');
+  if (skillId === 'web-game-playtest') {
+    engines.add('threejs');
+    engines.add('phaser');
+    engines.add('pixijs');
+    engines.add('canvas-2d');
+  }
+  if (engines.size === 0) {
+    engines.add('cross-engine');
+  }
+
+  const dims = new Set<'2d' | '3d' | 'cross'>();
+  if (
+    /\b2d\b|phaser|pixijs|tilemap|ebitengine|defold|love2d|pygame|platformer|visual-novel|card-game|tower-defense/.test(
+      lower
+    )
+  ) {
+    dims.add('2d');
+  }
+  if (/\b3d\b|threejs|unreal|godot-3d|fps-shooter|roblox/.test(lower)) {
+    dims.add('3d');
+  }
+  if (dims.size === 0 || category === 'disciplines' || category === 'workflows') {
+    dims.add('cross');
+  }
+
+  return {
+    engines: Array.from(engines),
+    dimensions: Array.from(dims),
+  };
+}
+
+function buildSkillRecord(params: {
+  skillId: string;
+  skillDir: string;
+  relativeDir: string;
+  packId: GameSkillPackId;
+  packVersion: string;
+  category: string;
+  license: string;
+  priority: number;
+  previousStatus?: GameSkillRecord['status'];
+}): GameSkillRecord | null {
+  const skillMdPath = path.join(params.skillDir, 'SKILL.md');
+  if (!fs.existsSync(skillMdPath)) return null;
+
+  const rawMd = fs.readFileSync(skillMdPath, 'utf-8');
+  const { name, description } = parseSkillFrontmatter(rawMd);
+  const allFiles = listFilesRecursive(params.skillDir, params.skillDir);
+  const references = allFiles.filter((f) => f.startsWith('references/'));
+  const scripts = allFiles.filter((f) => f.startsWith('scripts/'));
+  const assets = allFiles.filter((f) => f.startsWith('assets/'));
+
+  const hash = crypto.createHash('sha256');
+  hash.update(rawMd);
+  for (const rel of allFiles) {
+    hash.update(rel);
+  }
+  const contentHash = hash.digest('hex').slice(0, 12);
+
+  const security = scanSkillSecurity(params.skillDir, allFiles);
+  let status: GameSkillRecord['status'] = security.safe ? 'active' : 'blocked';
+  if (params.previousStatus === 'disabled' && security.safe) {
+    status = 'disabled';
+  }
+
+  const inferred = inferSkillEnginesAndDimensions(params.skillId, params.category, description);
+
+  return {
+    id: params.skillId,
+    name: name || params.skillId,
+    description: description || 'Game development skill.',
+    version: `${params.packVersion}+${contentHash.slice(0, 6)}`,
+    contentHash,
+    phase:
+      SKILL_PHASE_MAP[params.skillId] ||
+      CATEGORY_PHASE_LABELS[params.category] ||
+      'Specialist',
+    packId: params.packId,
+    category: params.category,
+    license: params.license,
+    priority: params.priority,
+    engines: inferred.engines,
+    dimensions: inferred.dimensions,
+    relativeDir: params.relativeDir,
+    status,
+    security,
+    references,
+    scripts,
+    assets,
+    hasStarterKit: allFiles.some((f) => f.startsWith('assets/threejs-vite-game/')),
+    hasVfxKit: allFiles.some((f) => f.startsWith('assets/vfx-kit/')),
+    skillMdBytes: Buffer.byteLength(rawMd, 'utf-8'),
+    discoveredAt: Date.now(),
+  };
+}
+
+function collectAwesomeSkillDirs(rootDir: string): Array<{
+  skillId: string;
+  skillDir: string;
+  category: string;
+  relativeDir: string;
+}> {
+  const collected: Array<{
+    skillId: string;
+    skillDir: string;
+    category: string;
+    relativeDir: string;
+  }> = [];
+  if (!fs.existsSync(rootDir)) return collected;
+
+  const walk = (dir: string) => {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    const hasSkillMd = entries.some((e) => e.isFile() && e.name === 'SKILL.md');
+    if (hasSkillMd && dir !== rootDir) {
+      const rel = path.relative(rootDir, dir).replace(/\\/g, '/');
+      const parts = rel.split('/');
+      const category = parts[0] || 'general';
+      const skillId = parts[parts.length - 1] || '';
+      if (skillId) {
+        collected.push({
+          skillId,
+          skillDir: dir,
+          category,
+          relativeDir: rel,
+        });
+      }
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith('.git') || entry.name === 'node_modules') {
+        continue;
+      }
+      walk(path.join(dir, entry.name));
+    }
+  };
+
+  walk(rootDir);
+  return collected.sort((a, b) => a.relativeDir.localeCompare(b.relativeDir));
+}
+
 export function discoverGameSkills(forceRescan = false): GameSkillRecord[] {
-  if (registryInitialized && !forceRescan) {
-    return Array.from(skillRegistry.values());
+  if (threejsInitialized && !forceRescan) {
+    return Array.from(threejsSkillRegistry.values());
   }
 
   const previousStatus = new Map<string, GameSkillRecord['status']>();
-  for (const [id, rec] of skillRegistry.entries()) {
+  for (const [id, rec] of threejsSkillRegistry.entries()) {
     previousStatus.set(id, rec.status);
   }
-  skillRegistry.clear();
+  threejsSkillRegistry.clear();
 
   if (!fs.existsSync(GAME_SKILLS_ROOT)) {
-    registryInitialized = true;
+    threejsInitialized = true;
     return [];
   }
 
@@ -229,52 +465,23 @@ export function discoverGameSkills(forceRescan = false): GameSkillRecord[] {
     const skillId = entry.name;
     const skillDir = ensureSafeChildPath(GAME_SKILLS_ROOT, skillId);
     if (!skillDir) continue;
-    const skillMdPath = path.join(skillDir, 'SKILL.md');
-    if (!fs.existsSync(skillMdPath)) continue;
-
-    const rawMd = fs.readFileSync(skillMdPath, 'utf-8');
-    const { name, description } = parseFrontmatter(rawMd);
-    const allFiles = listFilesRecursive(skillDir, skillDir);
-    const references = allFiles.filter((f) => f.startsWith('references/'));
-    const scripts = allFiles.filter((f) => f.startsWith('scripts/'));
-    const assets = allFiles.filter((f) => f.startsWith('assets/'));
-
-    const hash = crypto.createHash('sha256');
-    hash.update(rawMd);
-    for (const rel of allFiles) {
-      hash.update(rel);
-    }
-    const contentHash = hash.digest('hex').slice(0, 12);
-
-    const security = scanSkillSecurity(skillDir, allFiles);
-    const prev = previousStatus.get(skillId);
-    // Explicitly activate only after passing security scan; never activate blocked skills
-    let status: GameSkillRecord['status'] = security.safe ? 'active' : 'blocked';
-    if (prev === 'disabled' && security.safe) {
-      status = 'disabled';
-    }
-
-    skillRegistry.set(skillId, {
-      id: skillId,
-      name: name || skillId,
-      description: description || 'Three.js game development skill.',
-      version: `${GAME_SKILLS_PACK_VERSION}+${contentHash.slice(0, 6)}`,
-      contentHash,
-      phase: SKILL_PHASE_MAP[skillId] || 'Specialist',
-      status,
-      security,
-      references,
-      scripts,
-      assets,
-      hasStarterKit: allFiles.some((f) => f.startsWith('assets/threejs-vite-game/')),
-      hasVfxKit: allFiles.some((f) => f.startsWith('assets/vfx-kit/')),
-      skillMdBytes: Buffer.byteLength(rawMd, 'utf-8'),
-      discoveredAt: Date.now(),
+    const rec = buildSkillRecord({
+      skillId,
+      skillDir,
+      relativeDir: skillId,
+      packId: 'threejs-game-skills',
+      packVersion: GAME_SKILLS_PACK_VERSION,
+      category: 'threejs-sandbox',
+      license: 'MIT',
+      priority: 100,
+      previousStatus: previousStatus.get(skillId),
     });
+    if (!rec) continue;
+    threejsSkillRegistry.set(skillId, rec);
+    skillDirIndex.set(skillId, skillDir);
   }
 
-  // Sort in canonical director order
-  const ordered = Array.from(skillRegistry.values()).sort((a, b) => {
+  const ordered = Array.from(threejsSkillRegistry.values()).sort((a, b) => {
     const ia = EXPECTED_GAME_SKILL_IDS.indexOf(a.id as GameSkillId);
     const ib = EXPECTED_GAME_SKILL_IDS.indexOf(b.id as GameSkillId);
     if (ia !== -1 && ib !== -1) return ia - ib;
@@ -283,25 +490,81 @@ export function discoverGameSkills(forceRescan = false): GameSkillRecord[] {
     return a.id.localeCompare(b.id);
   });
 
-  skillRegistry.clear();
+  threejsSkillRegistry.clear();
   for (const rec of ordered) {
-    skillRegistry.set(rec.id, rec);
+    threejsSkillRegistry.set(rec.id, rec);
   }
-  registryInitialized = true;
+  threejsInitialized = true;
   return ordered;
 }
 
+export function discoverAwesomeGameSkills(forceRescan = false): GameSkillRecord[] {
+  if (awesomeInitialized && !forceRescan) {
+    return Array.from(awesomeSkillRegistry.values());
+  }
+  if (!threejsInitialized || forceRescan) {
+    discoverGameSkills(forceRescan);
+  }
+
+  const previousStatus = new Map<string, GameSkillRecord['status']>();
+  for (const [id, rec] of awesomeSkillRegistry.entries()) {
+    previousStatus.set(id, rec.status);
+  }
+  awesomeSkillRegistry.clear();
+
+  const candidates = collectAwesomeSkillDirs(AWESOME_GAMEDEV_SKILLS_ROOT);
+  for (const item of candidates) {
+    // Prevent duplicate collisions with protected primary Three.js sandbox skills
+    if (threejsSkillRegistry.has(item.skillId)) {
+      continue;
+    }
+    const priority =
+      item.category === 'web-engines'
+        ? 90
+        : item.category === 'genres'
+          ? 85
+          : item.category === 'disciplines'
+            ? 80
+            : item.category === 'workflows'
+              ? 75
+              : 70;
+    const rec = buildSkillRecord({
+      skillId: item.skillId,
+      skillDir: item.skillDir,
+      relativeDir: item.relativeDir,
+      packId: 'awesome-gamedev-agent-skills',
+      packVersion: AWESOME_GAMEDEV_PACK_VERSION,
+      category: item.category,
+      license: AWESOME_GAMEDEV_LICENSE,
+      priority,
+      previousStatus: previousStatus.get(item.skillId),
+    });
+    if (!rec) continue;
+    awesomeSkillRegistry.set(item.skillId, rec);
+    skillDirIndex.set(item.skillId, item.skillDir);
+  }
+
+  awesomeInitialized = true;
+  return Array.from(awesomeSkillRegistry.values());
+}
+
+export function discoverUnifiedGameSkills(forceRescan = false): GameSkillRecord[] {
+  const primary = discoverGameSkills(forceRescan);
+  const awesome = discoverAwesomeGameSkills(forceRescan);
+  return [...primary, ...awesome];
+}
+
 export function getGameSkill(skillId: string): GameSkillRecord | null {
-  if (!registryInitialized) discoverGameSkills();
-  return skillRegistry.get(skillId) ?? null;
+  if (!threejsInitialized) discoverGameSkills();
+  if (!awesomeInitialized) discoverAwesomeGameSkills();
+  return threejsSkillRegistry.get(skillId) ?? awesomeSkillRegistry.get(skillId) ?? null;
 }
 
 export function setGameSkillEnabled(
   skillId: string,
   enabled: boolean
 ): { ok: boolean; skill?: GameSkillRecord; error?: string } {
-  if (!registryInitialized) discoverGameSkills();
-  const skill = skillRegistry.get(skillId);
+  const skill = getGameSkill(skillId);
   if (!skill) {
     return { ok: false, error: `Skill "${skillId}" tidak ditemukan di registry.` };
   }
@@ -317,7 +580,11 @@ export function setGameSkillEnabled(
 
 export function readGameSkillFile(skillId: string, relativePath = 'SKILL.md'): string | null {
   if (!/^[a-z0-9-]+$/i.test(skillId)) return null;
-  const skillDir = ensureSafeChildPath(GAME_SKILLS_ROOT, skillId);
+  if (!threejsInitialized) discoverGameSkills();
+  if (!awesomeInitialized) discoverAwesomeGameSkills();
+
+  const skillDir =
+    skillDirIndex.get(skillId) ?? ensureSafeChildPath(GAME_SKILLS_ROOT, skillId);
   if (!skillDir) return null;
   const filePath = ensureSafeChildPath(skillDir, relativePath);
   if (!filePath || !fs.existsSync(filePath)) return null;
@@ -326,12 +593,20 @@ export function readGameSkillFile(skillId: string, relativePath = 'SKILL.md'): s
   return fs.readFileSync(filePath, 'utf-8');
 }
 
+export function readGameDevRouterDoc(relativePath = 'SKILL.md'): string | null {
+  const safePath = ensureSafeChildPath(AWESOME_GAMEDEV_ROUTER_ROOT, relativePath);
+  if (!safePath || !fs.existsSync(safePath)) return null;
+  const stat = fs.statSync(safePath);
+  if (!stat.isFile() || stat.size > 250_000) return null;
+  return fs.readFileSync(safePath, 'utf-8');
+}
+
 export function getSkillPromptExcerpt(skillId: string, maxChars = 1400): string {
   const skill = getGameSkill(skillId);
   if (!skill || skill.status !== 'active') return '';
   const raw = readGameSkillFile(skillId, 'SKILL.md');
   if (!raw) return '';
-  const { body } = parseFrontmatter(raw);
+  const { body } = parseSkillFrontmatter(raw);
   const compact = body
     .replace(/```[\s\S]*?```/g, '')
     .replace(/\r?\n{3,}/g, '\n\n')
@@ -339,8 +614,56 @@ export function getSkillPromptExcerpt(skillId: string, maxChars = 1400): string 
   return compact.length > maxChars ? `${compact.slice(0, maxChars)}...` : compact;
 }
 
+export function getAwesomeGameSkillPackSummary() {
+  const awesomeSkills = discoverAwesomeGameSkills();
+  const categories: Record<string, number> = {};
+  for (const s of awesomeSkills) {
+    categories[s.category] = (categories[s.category] || 0) + 1;
+  }
+  const hasRouter = fs.existsSync(path.join(AWESOME_GAMEDEV_ROUTER_ROOT, 'SKILL.md'));
+  const hasLicense = fs.existsSync(path.join(AWESOME_GAMEDEV_ROOT, 'LICENSE'));
+
+  return {
+    packName: AWESOME_GAMEDEV_PACK_NAME,
+    packVersion: AWESOME_GAMEDEV_PACK_VERSION,
+    sourceCommit: AWESOME_GAMEDEV_SOURCE_COMMIT,
+    license: AWESOME_GAMEDEV_LICENSE,
+    licensePresent: hasLicense,
+    routerReady: hasRouter,
+    totalSkills: awesomeSkills.length,
+    activeSkills: awesomeSkills.filter((s) => s.status === 'active').length,
+    blockedSkills: awesomeSkills.filter((s) => s.status === 'blocked').length,
+    expectedCount: 82,
+    allExpectedPresent: awesomeSkills.length === 82 && hasRouter && hasLicense,
+    categories,
+    skills: awesomeSkills,
+  };
+}
+
+export function getUnifiedGameSkillPackSummary() {
+  const primary = discoverGameSkills();
+  const awesome = discoverAwesomeGameSkills();
+  const combined = [...primary, ...awesome];
+  const categories: Record<string, number> = {};
+  for (const s of combined) {
+    categories[s.category] = (categories[s.category] || 0) + 1;
+  }
+  return {
+    totalSkills: combined.length,
+    activeSkills: combined.filter((s) => s.status === 'active').length,
+    blockedSkills: combined.filter((s) => s.status === 'blocked').length,
+    threejsPackCount: primary.length,
+    awesomePackCount: awesome.length,
+    routerReady: fs.existsSync(path.join(AWESOME_GAMEDEV_ROUTER_ROOT, 'SKILL.md')),
+    licensePresent: fs.existsSync(path.join(AWESOME_GAMEDEV_ROOT, 'LICENSE')),
+    categories,
+    skills: combined,
+  };
+}
+
 export function getGameSkillPackSummary() {
   const skills = discoverGameSkills();
+  const awesome = getAwesomeGameSkillPackSummary();
   return {
     packName: 'majidmanzarpour/threejs-game-skills',
     packVersion: GAME_SKILLS_PACK_VERSION,
@@ -351,5 +674,21 @@ export function getGameSkillPackSummary() {
     expectedCount: EXPECTED_GAME_SKILL_IDS.length,
     allExpectedPresent: EXPECTED_GAME_SKILL_IDS.every((id) => skills.some((s) => s.id === id)),
     skills,
+    combinedTotalSkills: skills.length + awesome.totalSkills,
+    combinedActiveSkills: skills.filter((s) => s.status === 'active').length + awesome.activeSkills,
+    awesomePack: {
+      packName: awesome.packName,
+      packVersion: awesome.packVersion,
+      sourceCommit: awesome.sourceCommit,
+      license: awesome.license,
+      licensePresent: awesome.licensePresent,
+      routerReady: awesome.routerReady,
+      totalSkills: awesome.totalSkills,
+      activeSkills: awesome.activeSkills,
+      blockedSkills: awesome.blockedSkills,
+      expectedCount: awesome.expectedCount,
+      allExpectedPresent: awesome.allExpectedPresent,
+      categories: awesome.categories,
+    },
   };
 }

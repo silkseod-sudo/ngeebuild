@@ -1,0 +1,327 @@
+import {
+  buildAutoRepairPrompt,
+  buildCompactRepairSystemInstruction,
+  orchestrateBuildRequest,
+  validateGeneratedOutput,
+  type OrchestrationPlan,
+  type OutputValidationResult,
+  type ValidationIssue,
+} from './aiOrchestrator.ts';
+import {
+  analyzeRequirements,
+  buildLayer1SystemInstruction,
+} from './builderEngine.ts';
+import {
+  getBuildCheckpoint,
+  saveBuildCheckpoint,
+  type BuildCheckpoint,
+  type EvidenceBuildReport,
+  type RequirementAnalysisResult,
+  type WorkflowStageName,
+} from './engineeringContracts.ts';
+import {
+  buildVerificationLedger,
+  compileEvidenceReport,
+  judgeFindingsToValidationIssues,
+  runDeepSecurityAudit,
+  runIndependentJudge,
+  runRegressionCheck,
+  verifyAcceptanceCriteria,
+  type JudgeModelCaller,
+} from './engineeringEngine.ts';
+import { verifyProjectRuntime } from './runtimeEngine.ts';
+
+export interface OrchestratedBuildInput {
+  ownerId: string;
+  projectId: string;
+  prompt: string;
+  currentFiles: Record<string, string>;
+  errorContext?: string;
+  selectedElement?: { selector: string } | null;
+  forceGameMode?: boolean;
+  resumeFromCheckpoint?: boolean;
+}
+
+export interface OrchestratedBuildContext {
+  buildId: string;
+  orchestrationPlan: OrchestrationPlan;
+  requirements: RequirementAnalysisResult;
+  layer1SystemInstruction: string;
+  resumedCheckpoint: BuildCheckpoint | null;
+  initialFiles: Record<string, string>;
+}
+
+/**
+ * STAGE 1: REQUIREMENT ANALYSIS & CHECKPOINT PREPARATION
+ */
+export function prepareAutonomousBuild(input: OrchestratedBuildInput): OrchestratedBuildContext {
+  const existingCheckpoint = getBuildCheckpoint(input.ownerId, input.projectId);
+  const canResume =
+    Boolean(existingCheckpoint) &&
+    (Boolean(input.resumeFromCheckpoint) ||
+      existingCheckpoint!.status === 'interrupted' ||
+      existingCheckpoint!.status === 'failed') &&
+    Object.keys(input.currentFiles).length === 0 &&
+    Object.keys(existingCheckpoint?.files || {}).length > 0;
+
+  const initialFiles = canResume && existingCheckpoint ? existingCheckpoint.files : input.currentFiles;
+
+  const orchestrationPlan = orchestrateBuildRequest({
+    prompt: input.prompt,
+    currentFiles: initialFiles,
+    errorContext: input.errorContext,
+    selectedElement: input.selectedElement,
+    forceGameMode: input.forceGameMode,
+  });
+
+  const requirements = analyzeRequirements({
+    prompt: input.prompt,
+    currentFiles: initialFiles,
+    recommendedStack: orchestrationPlan.targetStack,
+    stackReason: orchestrationPlan.stackReason,
+    errorContext: input.errorContext,
+    isGame: Boolean(orchestrationPlan.gamePlan),
+    gameRuntimeMode: orchestrationPlan.gamePlan?.runtimeMode,
+  });
+
+  const layer1SystemInstruction = buildLayer1SystemInstruction({
+    baseSystemInstruction: orchestrationPlan.systemInstruction,
+    requirements,
+    specialists: orchestrationPlan.specialists,
+    projectContext: orchestrationPlan.context,
+    checkpoint: canResume ? existingCheckpoint : null,
+  });
+
+  const buildId = `bld_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+  saveBuildCheckpoint({
+    buildId,
+    ownerId: input.ownerId,
+    projectId: input.projectId,
+    stage: 'REQUIREMENT_ANALYSIS',
+    status: 'in_progress',
+    prompt: input.prompt,
+    targetStack: orchestrationPlan.targetStack,
+    runtimeTarget: requirements.runtimeTarget,
+    currentTask: 'Builder Engine generation',
+    completedTasks: ['REQUIREMENT_ANALYSIS'],
+    pendingTasks: [
+      'BUILDER_ENGINE',
+      'RUNTIME_ENGINE',
+      'ENGINEERING_ENGINE',
+      'INDEPENDENT_JUDGE',
+      'REGRESSION_TEST',
+      'FINAL_VERIFICATION',
+    ],
+    files: initialFiles,
+    errorState: input.errorContext ? [input.errorContext] : [],
+    acceptanceCriteria: requirements.acceptanceCriteria,
+    repairAttempts: 0,
+    nextExecutionInstructions: 'Execute Layer-1 Builder Engine to generate or update project files.',
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  });
+
+  return {
+    buildId,
+    orchestrationPlan,
+    requirements,
+    layer1SystemInstruction,
+    resumedCheckpoint: canResume ? existingCheckpoint : null,
+    initialFiles,
+  };
+}
+
+export function checkpointBuildStage(params: {
+  buildId: string;
+  ownerId: string;
+  projectId: string;
+  stage: WorkflowStageName;
+  status: BuildCheckpoint['status'];
+  prompt: string;
+  targetStack: 'react-ts' | 'static-web';
+  requirements: RequirementAnalysisResult;
+  files: Record<string, string>;
+  completedTasks: string[];
+  pendingTasks: string[];
+  currentTask: string;
+  errorState: string[];
+  repairAttempts: number;
+  nextExecutionInstructions: string;
+  lastEvidenceReport?: EvidenceBuildReport;
+}): void {
+  const existing = getBuildCheckpoint(params.ownerId, params.projectId);
+  saveBuildCheckpoint({
+    buildId: params.buildId,
+    ownerId: params.ownerId,
+    projectId: params.projectId,
+    stage: params.stage,
+    status: params.status,
+    prompt: params.prompt,
+    targetStack: params.targetStack,
+    runtimeTarget: params.requirements.runtimeTarget,
+    currentTask: params.currentTask,
+    completedTasks: params.completedTasks,
+    pendingTasks: params.pendingTasks,
+    files: params.files,
+    errorState: params.errorState,
+    acceptanceCriteria:
+      params.lastEvidenceReport
+        ? params.requirements.acceptanceCriteria.map((c) => {
+            const unverified = params.lastEvidenceReport!.acceptanceSummary.unverifiedTitles.includes(c.title);
+            return { ...c, verified: !unverified };
+          })
+        : params.requirements.acceptanceCriteria,
+    repairAttempts: params.repairAttempts,
+    nextExecutionInstructions: params.nextExecutionInstructions,
+    lastEvidenceReport: params.lastEvidenceReport,
+    createdAt: existing?.createdAt || Date.now(),
+    updatedAt: Date.now(),
+  });
+}
+
+/**
+ * STAGES 3 -> 5 -> 6 -> 9 -> 10:
+ * Executes Runtime Engine, 100x Engineering Engine, Regression Guard, Independent Judge, & Evidence Compilation.
+ */
+export async function executeVerificationPipeline(params: {
+  buildId: string;
+  ownerId: string;
+  projectId: string;
+  prompt: string;
+  requirements: RequirementAnalysisResult;
+  previousFiles: Record<string, string>;
+  mergedFiles: Record<string, string>;
+  changedFiles: string[];
+  targetStack: 'react-ts' | 'static-web';
+  isRepairOrEdit: boolean;
+  repairAttempts: number;
+  callJudgeModel?: JudgeModelCaller;
+  onStatus?: (msg: string) => void;
+}): Promise<{
+  validation: OutputValidationResult;
+  evidenceReport: EvidenceBuildReport;
+  repairIssues: ValidationIssue[];
+}> {
+  params.onStatus?.('Runtime Engine: memverifikasi dependensi, isolasi & kesiapan startup...');
+  const runtime = await verifyProjectRuntime({
+    ownerId: params.ownerId,
+    projectId: params.projectId,
+    files: params.mergedFiles,
+    runtimeTarget: params.requirements.runtimeTarget,
+  });
+
+  params.onStatus?.('100x Engineering Engine: audit kode, keamanan & regresi fitur...');
+  const validation = await validateGeneratedOutput({
+    mergedFiles: params.mergedFiles,
+    changedFiles: params.changedFiles,
+    previousFiles: params.previousFiles,
+    targetStack: params.targetStack,
+  });
+
+  const securityFindings = runDeepSecurityAudit(params.mergedFiles);
+  const regression = runRegressionCheck({
+    previousFiles: params.previousFiles,
+    mergedFiles: params.mergedFiles,
+    isRepairOrEdit: params.isRepairOrEdit,
+  });
+
+  const checkedCriteria = verifyAcceptanceCriteria({
+    requirements: params.requirements,
+    files: params.mergedFiles,
+    validation,
+    runtime,
+    securityFindings,
+  });
+
+  params.onStatus?.('Independent AI Judge: mengevaluasi kualitas, keamanan & fungsi aplikasi...');
+  const judge = await runIndependentJudge({
+    prompt: params.prompt,
+    requirements: params.requirements,
+    criteria: checkedCriteria,
+    files: params.mergedFiles,
+    validation,
+    runtime,
+    regression,
+    securityFindings,
+    callJudgeModel: params.callJudgeModel,
+  });
+
+  const ledger = buildVerificationLedger({
+    files: params.mergedFiles,
+    validation,
+    runtime,
+    regression,
+    securityFindings,
+    judge,
+  });
+
+  // Collect blocking repair issues from validation, regression, runtime deps, or critical/major judge findings
+  const repairIssues: ValidationIssue[] = [...validation.errors];
+  if (!regression.ok) {
+    repairIssues.push({
+      severity: 'error',
+      code: 'REGRESSION_FAILURE',
+      message: regression.notes.join(' | '),
+      suggestion: 'Pertahankan seluruh file & simbol ekspor yang sebelumnya sudah berfungsi.',
+    });
+  }
+  for (const depIssue of runtime.dependencyAudit.issues) {
+    repairIssues.push({
+      severity: 'error',
+      code: 'RUNTIME_DEP_ERROR',
+      message: depIssue,
+      suggestion: 'Perbaiki manifest dependensi agar valid.',
+    });
+  }
+  if (judge.verdict === 'blocked') {
+    for (const jf of judgeFindingsToValidationIssues(judge.findings)) {
+      if (!repairIssues.some((existing) => existing.message === jf.message)) {
+        repairIssues.push(jf);
+      }
+    }
+  }
+
+  const gatePassed =
+    repairIssues.length === 0 &&
+    validation.ok &&
+    runtime.ok &&
+    regression.ok &&
+    judge.verdict !== 'blocked';
+
+  const evidenceReport = compileEvidenceReport({
+    buildId: params.buildId,
+    stage: gatePassed ? 'BUILD_COMPLETION' : 'FINAL_VERIFICATION',
+    gatePassed,
+    criteria: checkedCriteria,
+    validation,
+    securityFindings,
+    regression,
+    runtime,
+    judge,
+    ledger,
+    changedFiles: params.changedFiles,
+    repairAttempts: params.repairAttempts,
+  });
+
+  return {
+    validation: {
+      ...validation,
+      ok: gatePassed,
+      errors: repairIssues,
+    },
+    evidenceReport,
+    repairIssues,
+  };
+}
+
+export function buildOrchestratedRepairGuidance(params: {
+  issues: ValidationIssue[];
+  truncatedFiles: string[];
+  targetStack: 'react-ts' | 'static-web';
+}): { systemInstruction: string; errorContext: string } {
+  return {
+    systemInstruction: buildCompactRepairSystemInstruction(params.targetStack),
+    errorContext: buildAutoRepairPrompt(params.issues, params.truncatedFiles),
+  };
+}

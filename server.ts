@@ -31,12 +31,9 @@ import {
 } from './server/neetpay.ts';
 import {
   buildAutoRepairPrompt,
-  buildCompactRepairSystemInstruction,
   buildMissingEntryContinuationInstruction,
   hasReactEntryFile,
-  orchestrateBuildRequest,
   SPECIALIST_PROFILES,
-  validateGeneratedOutput,
 } from './server/aiOrchestrator.ts';
 import {
   bundleVirtualReactProject,
@@ -46,6 +43,7 @@ import {
 import {
   getGameSkill,
   getGameSkillPackSummary,
+  getUnifiedGameSkillPackSummary,
   readGameSkillFile,
   setGameSkillEnabled,
 } from './server/gameSkillsRegistry.ts';
@@ -56,10 +54,25 @@ import {
 } from './server/gameAssetGenerator.ts';
 import { buildGameDirectorPlan } from './server/gameDirector.ts';
 import {
+  getAllNativeToolchainsStatus,
+  routeGameDevelopmentRequest,
+} from './server/gameDevRouter.ts';
+import {
   evaluateWorkflowStages,
   getGameDesignCatalogSummary,
 } from './server/gameDesignStudio.ts';
 import { runGameQaSuite, type LiveCanvasMetrics } from './server/gameQaEngine.ts';
+import {
+  getBuildCheckpoint,
+  listUserCheckpoints,
+} from './server/engineeringContracts.ts';
+import { analyzeRequirements } from './server/builderEngine.ts';
+import {
+  buildOrchestratedRepairGuidance,
+  checkpointBuildStage,
+  executeVerificationPipeline,
+  prepareAutonomousBuild,
+} from './server/ngeeVibeOrchestrator.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -83,6 +96,8 @@ interface IncomingAttachment {
 }
 
 interface BuildRequestBody {
+  projectId?: string;
+  resumeFromCheckpoint?: boolean;
   prompt?: string;
   providerId?: 'bankai' | 'gemini';
   modelId?: string;
@@ -472,9 +487,107 @@ async function startServer() {
     res.json({ specialists, total: specialists.length });
   });
 
-  // --- Three.js Game Engine & Skills Registry Routes ---
+  // Isolated per-user Build Checkpoints & 100x Verification endpoints
+  app.get('/api/orchestrator/checkpoints', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    res.json({ checkpoints: listUserCheckpoints(decoded.uid) });
+  });
+
+  app.get('/api/orchestrator/checkpoints/:projectId', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const projectId = String(req.params.projectId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(projectId)) {
+      res.status(400).json({ error: 'Project ID tidak valid.' });
+      return;
+    }
+    const checkpoint = getBuildCheckpoint(decoded.uid, projectId);
+    if (!checkpoint) {
+      res.status(404).json({ error: 'Checkpoint tidak ditemukan.' });
+      return;
+    }
+    res.json({ checkpoint });
+  });
+
+  app.post('/api/orchestrator/verify', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const rl = checkRateLimit(`verify:${decoded.uid}`, 20);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Terlalu banyak verifikasi. Tunggu ${rl.retryAfterSec} detik.` });
+      return;
+    }
+    const files = req.body?.files;
+    if (!files || typeof files !== 'object' || Array.isArray(files)) {
+      res.status(400).json({ error: 'Daftar file proyek tidak valid.' });
+      return;
+    }
+    const projectId = String(req.body?.projectId || 'verify').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'verify';
+    const prompt = String(req.body?.prompt || 'Verifikasi aplikasi');
+    const stack: 'react-ts' | 'static-web' = isReactProjectFiles(files as Record<string, string>)
+      ? 'react-ts'
+      : 'static-web';
+    const requirements = analyzeRequirements({
+      prompt,
+      currentFiles: files as Record<string, string>,
+      recommendedStack: stack,
+      stackReason: 'Standalone 100x Verification',
+    });
+    const verification = await executeVerificationPipeline({
+      buildId: `ver_${Date.now()}`,
+      ownerId: decoded.uid,
+      projectId,
+      prompt,
+      requirements,
+      previousFiles: {},
+      mergedFiles: files as Record<string, string>,
+      changedFiles: Object.keys(files as Record<string, string>),
+      targetStack: stack,
+      isRepairOrEdit: false,
+      repairAttempts: 0,
+    });
+    res.json({
+      ok: verification.validation.ok,
+      report: verification.evidenceReport,
+    });
+  });
+
+  // --- Three.js & Multi-Engine Game Skills Registry Routes ---
   app.get('/api/game/skills', (_req, res) => {
     res.json(getGameSkillPackSummary());
+  });
+
+  app.get('/api/game/skills/unified', (_req, res) => {
+    res.json(getUnifiedGameSkillPackSummary());
+  });
+
+  app.post('/api/game/router', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const prompt = String(req.body?.prompt || '').trim();
+    const files =
+      req.body?.files && typeof req.body.files === 'object' && !Array.isArray(req.body.files)
+        ? (req.body.files as Record<string, string>)
+        : {};
+    const route = routeGameDevelopmentRequest({ prompt, currentFiles: files });
+    res.json({ ok: true, route });
+  });
+
+  app.get('/api/game/toolchains', (_req, res) => {
+    res.json({ ok: true, toolchains: getAllNativeToolchainsStatus() });
   });
 
   app.get('/api/game/design-catalog', (_req, res) => {
@@ -997,14 +1110,27 @@ async function startServer() {
     });
 
     const startedAt = Date.now();
+    const projectId =
+      String(body.projectId || 'active_project').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) ||
+      'active_project';
+    let latestMergedFiles: Record<string, string> = { ...currentFiles };
+    let orchestratedRef: ReturnType<typeof prepareAutonomousBuild> | null = null;
+
     try {
-      const plan = orchestrateBuildRequest({
+      const orchestrated = prepareAutonomousBuild({
+        ownerId: decoded.uid,
+        projectId,
         prompt,
         currentFiles,
         errorContext: errorContext || undefined,
         selectedElement: body.selectedElement ?? null,
         forceGameMode: body.gameMode === true,
+        resumeFromCheckpoint: body.resumeFromCheckpoint === true,
       });
+      orchestratedRef = orchestrated;
+      const plan = orchestrated.orchestrationPlan;
+      const effectiveBaselineFiles = orchestrated.initialFiles;
+      latestMergedFiles = { ...effectiveBaselineFiles };
 
       const specialistBadges = plan.specialists.map((s) => ({
         id: s.id,
@@ -1027,11 +1153,13 @@ async function startServer() {
 
       writeSse(res, {
         type: 'status',
-        message: errorContext
-          ? `Debugging Specialist mendiagnosis error via ${providerId === 'bankai' ? 'BankAI' : 'Gemini'} (${modelId})...`
-          : hasExistingFiles
-            ? `Merencanakan pembaruan ${plan.targetStack === 'react-ts' ? 'React + TS' : 'HTML/JS'} (${specialistBadges.length} spesialis)...`
-            : `AI memilih ${plan.targetStack === 'react-ts' ? 'React + TS' : 'HTML/JS'} · Merancang aplikasi...`,
+        message: orchestrated.resumedCheckpoint
+          ? `Melanjutkan dari checkpoint ${orchestrated.resumedCheckpoint.buildId} via ${providerId === 'bankai' ? 'BankAI' : 'Gemini'}...`
+          : errorContext
+            ? `Debugging Specialist mendiagnosis error via ${providerId === 'bankai' ? 'BankAI' : 'Gemini'} (${modelId})...`
+            : hasExistingFiles
+              ? `Merencanakan pembaruan ${plan.targetStack === 'react-ts' ? 'React + TS' : 'HTML/JS'} (${specialistBadges.length} spesialis)...`
+              : `AI memilih ${plan.targetStack === 'react-ts' ? 'React + TS' : 'HTML/JS'} · Merancang arsitektur...`,
       });
 
       let activeProviderId: 'bankai' | 'gemini' = providerId;
@@ -1225,18 +1353,21 @@ async function startServer() {
         }
       };
 
-      const textPrompt = buildTextPrompt(body);
+      const textPrompt = buildTextPrompt({
+        ...body,
+        currentFiles: effectiveBaselineFiles,
+      });
       const isRepairingIncompleteProject =
-        hasExistingFiles &&
+        Object.keys(effectiveBaselineFiles).length > 0 &&
         plan.targetStack === 'react-ts' &&
-        isReactProjectFiles(currentFiles) &&
-        !hasReactEntryFile(currentFiles);
+        isReactProjectFiles(effectiveBaselineFiles) &&
+        !hasReactEntryFile(effectiveBaselineFiles);
       const initialSystemInstruction = isRepairingIncompleteProject
         ? buildMissingEntryContinuationInstruction(
-            currentFiles,
-            Object.keys(currentFiles).some((k) => /engine\.[tj]sx?$/i.test(k))
+            effectiveBaselineFiles,
+            Object.keys(effectiveBaselineFiles).some((k) => /engine\.[tj]sx?$/i.test(k))
           )
-        : plan.systemInstruction;
+        : orchestrated.layer1SystemInstruction;
       const initialResult = await runModelGeneration(
         textPrompt,
         initialSystemInstruction,
@@ -1250,6 +1381,23 @@ async function startServer() {
       let estimatedUsage = initialResult.estimatedUsage;
 
       if (clientClosed) {
+        checkpointBuildStage({
+          buildId: orchestrated.buildId,
+          ownerId: decoded.uid,
+          projectId,
+          stage: 'BUILDER_ENGINE',
+          status: 'interrupted',
+          prompt,
+          targetStack: plan.targetStack,
+          requirements: orchestrated.requirements,
+          files: latestMergedFiles,
+          completedTasks: ['REQUIREMENT_ANALYSIS'],
+          pendingTasks: ['BUILDER_ENGINE', 'RUNTIME_ENGINE', 'ENGINEERING_ENGINE', 'FINAL_VERIFICATION'],
+          currentTask: 'Interrupted by client close during initial generation',
+          errorState: [],
+          repairAttempts: 0,
+          nextExecutionInstructions: 'Resume initial file generation from last baseline.',
+        });
         res.end();
         return;
       }
@@ -1275,12 +1423,14 @@ async function startServer() {
       }
 
       const prelimTitle = extractTag(fullText, 'title') || undefined;
-      let mergedFiles = { ...currentFiles, ...generatedFiles };
+      let mergedFiles = { ...effectiveBaselineFiles, ...generatedFiles };
+      latestMergedFiles = mergedFiles;
       let entryAutoRepaired = false;
 
       const initialScaffold = ensureMinimalProjectScaffold(mergedFiles, plan.targetStack, prelimTitle);
       if (initialScaffold.addedPaths.length > 0) {
         mergedFiles = initialScaffold.files;
+        latestMergedFiles = mergedFiles;
         changedFiles = Array.from(new Set([...changedFiles, ...initialScaffold.addedPaths]));
         entryAutoRepaired = true;
       }
@@ -1288,6 +1438,7 @@ async function startServer() {
       const initialEntryFix = repairReactEntryInFiles(mergedFiles);
       if (initialEntryFix.repairedPath) {
         mergedFiles = initialEntryFix.files;
+        latestMergedFiles = mergedFiles;
         if (!changedFiles.includes(initialEntryFix.repairedPath)) {
           changedFiles.push(initialEntryFix.repairedPath);
         }
@@ -1335,15 +1486,18 @@ async function startServer() {
           const contKeys = Object.keys(parsedCont.files);
           if (contKeys.length > 0) {
             mergedFiles = { ...mergedFiles, ...parsedCont.files };
+            latestMergedFiles = mergedFiles;
             changedFiles = Array.from(new Set([...changedFiles, ...contKeys]));
             const contScaffold = ensureMinimalProjectScaffold(mergedFiles, effectiveStack, prelimTitle);
             if (contScaffold.addedPaths.length > 0) {
               mergedFiles = contScaffold.files;
+              latestMergedFiles = mergedFiles;
               changedFiles = Array.from(new Set([...changedFiles, ...contScaffold.addedPaths]));
             }
             const contEntryFix = repairReactEntryInFiles(mergedFiles);
             if (contEntryFix.repairedPath) {
               mergedFiles = contEntryFix.files;
+              latestMergedFiles = mergedFiles;
               if (!changedFiles.includes(contEntryFix.repairedPath)) {
                 changedFiles.push(contEntryFix.repairedPath);
               }
@@ -1355,22 +1509,116 @@ async function startServer() {
         }
       }
 
-      writeSse(res, {
-        type: 'status',
-        message:
-          effectiveStack === 'react-ts'
-            ? 'Pre-Build Audit: memeriksa struktur, modul, export, dan bundle React + TS...'
-            : 'Pre-Build Audit: memeriksa struktur, script lokal, sintaks, dan keamanan...',
+      checkpointBuildStage({
+        buildId: orchestrated.buildId,
+        ownerId: decoded.uid,
+        projectId,
+        stage: 'RUNTIME_ENGINE',
+        status: 'in_progress',
+        prompt,
+        targetStack: effectiveStack,
+        requirements: orchestrated.requirements,
+        files: mergedFiles,
+        completedTasks: ['REQUIREMENT_ANALYSIS', 'BUILDER_ENGINE'],
+        pendingTasks: ['RUNTIME_ENGINE', 'ENGINEERING_ENGINE', 'INDEPENDENT_JUDGE', 'FINAL_VERIFICATION'],
+        currentTask: 'Executing Runtime Engine & 100x Engineering verification',
+        errorState: [],
+        repairAttempts: 0,
+        nextExecutionInstructions: 'Run Runtime & 100x verification pipeline.',
       });
 
-      let validation = await validateGeneratedOutput({
+      const callJudgeModel = async (judgeInput: {
+        systemInstruction: string;
+        userPrompt: string;
+      }) => {
+        const hasBankAi = isBankAiConfigured();
+        const hasGemini = isGeminiConfigured();
+        // Prefer an independent provider/model different from Builder Engine when available
+        const judgeProvider: 'bankai' | 'gemini' =
+          activeProviderId === 'bankai' && hasGemini
+            ? 'gemini'
+            : activeProviderId === 'gemini' && hasBankAi
+              ? 'bankai'
+              : activeProviderId;
+        const judgeModel =
+          judgeProvider === 'gemini'
+            ? activeModelId === 'gemini-helium' && hasGemini
+              ? 'gemini-helium'
+              : 'gemini-helium'
+            : 'auto';
+
+        if (judgeProvider === 'bankai') {
+          const jRes = await streamBankAiChat({
+            baseUrl: body.baseUrl,
+            modelId: judgeModel,
+            systemInstruction: judgeInput.systemInstruction,
+            userText: judgeInput.userPrompt,
+            retryAttempts: 0,
+            timeoutMs: 22_000,
+            signal: upstreamAbort.signal,
+            onDelta: () => {},
+          });
+          promptTokens += jRes.promptTokens;
+          completionTokens += jRes.completionTokens;
+          totalTokens += jRes.totalTokens;
+          estimatedUsage = estimatedUsage || jRes.estimatedUsage;
+          return {
+            text: jRes.fullText,
+            tokensUsed: jRes.totalTokens,
+            modelUsed: judgeModel,
+            providerUsed: judgeProvider,
+          };
+        }
+
+        const interaction = await getGeminiClient().interactions.create({
+          model: judgeModel,
+          system_instruction: judgeInput.systemInstruction,
+          input: judgeInput.userPrompt,
+          store: false,
+        });
+        const text = interaction.output_text || '';
+        const pTok = estimateTokens(judgeInput.systemInstruction + judgeInput.userPrompt);
+        const cTok = estimateTokens(text);
+        const tot = pTok + cTok;
+        promptTokens += pTok;
+        completionTokens += cTok;
+        totalTokens += tot;
+        estimatedUsage = true;
+        return {
+          text,
+          tokensUsed: tot,
+          modelUsed: judgeModel,
+          providerUsed: judgeProvider,
+        };
+      };
+
+      const canRunAiJudge = () =>
+        !clientClosed &&
+        Date.now() - startedAt < 130_000 &&
+        (isBankAiConfigured() || isGeminiConfigured());
+
+      let verificationRun = await executeVerificationPipeline({
+        buildId: orchestrated.buildId,
+        ownerId: decoded.uid,
+        projectId,
+        prompt,
+        requirements: orchestrated.requirements,
+        previousFiles: effectiveBaselineFiles,
         mergedFiles,
         changedFiles,
-        previousFiles: currentFiles,
         targetStack: effectiveStack,
+        isRepairOrEdit: Object.keys(effectiveBaselineFiles).length > 0,
+        repairAttempts: 0,
+        callJudgeModel: canRunAiJudge() ? callJudgeModel : undefined,
+        onStatus: (msg) => {
+          if (!clientClosed) writeSse(res, { type: 'status', message: msg });
+        },
       });
 
-      // Bounded automatic error repair loop: AUDIT -> DETECT -> DIAGNOSE -> REPAIR -> RECHECK
+      let validation = verificationRun.validation;
+      let evidenceReport = verificationRun.evidenceReport;
+
+      // Bounded automatic error repair loop: AUDIT -> DETECT -> DIAGNOSE -> REPAIR -> RE-EXECUTE -> REGRESSION
       let autoRepaired = false;
       let repairPasses = 0;
       const maxRepairPasses = 3;
@@ -1386,16 +1634,21 @@ async function startServer() {
         });
 
         try {
+          const repairGuidance = buildOrchestratedRepairGuidance({
+            issues: validation.errors,
+            truncatedFiles: pass === 1 ? truncatedFiles : [],
+            targetStack: effectiveStack,
+          });
           const repairPrompt = buildTextPrompt({
             ...body,
             currentFiles: mergedFiles,
-            errorContext: buildAutoRepairPrompt(validation.errors, pass === 1 ? truncatedFiles : []),
+            errorContext: repairGuidance.errorContext,
             prompt:
-              'Fix EVERY validation, missing-module, missing-export, case-mismatch, and compile error reported above completely while protecting existing features. Emit ONLY fixed/recovered files.',
+              'Fix EVERY validation, missing-module, missing-export, case-mismatch, regression, and judge error reported above completely while protecting existing features. Emit ONLY fixed/recovered files.',
           });
           const repairResult = await runModelGeneration(
             repairPrompt,
-            buildCompactRepairSystemInstruction(effectiveStack),
+            repairGuidance.systemInstruction,
             false,
             false
           );
@@ -1411,9 +1664,11 @@ async function startServer() {
 
           repairPasses = pass;
           mergedFiles = { ...mergedFiles, ...parsedRepair.files };
+          latestMergedFiles = mergedFiles;
           const postScaffold = ensureMinimalProjectScaffold(mergedFiles, effectiveStack, prelimTitle);
           if (postScaffold.addedPaths.length > 0) {
             mergedFiles = postScaffold.files;
+            latestMergedFiles = mergedFiles;
             for (const p of postScaffold.addedPaths) {
               if (!repairedKeys.includes(p)) repairedKeys.push(p);
             }
@@ -1422,6 +1677,7 @@ async function startServer() {
           const postRepairEntryFix = repairReactEntryInFiles(mergedFiles);
           if (postRepairEntryFix.repairedPath) {
             mergedFiles = postRepairEntryFix.files;
+            latestMergedFiles = mergedFiles;
             if (!repairedKeys.includes(postRepairEntryFix.repairedPath)) {
               repairedKeys.push(postRepairEntryFix.repairedPath);
             }
@@ -1433,13 +1689,48 @@ async function startServer() {
             plan.targetStack === 'react-ts' && !postRepairReact && 'index.html' in mergedFiles
               ? 'static-web'
               : plan.targetStack;
-          validation = await validateGeneratedOutput({
+
+          verificationRun = await executeVerificationPipeline({
+            buildId: orchestrated.buildId,
+            ownerId: decoded.uid,
+            projectId,
+            prompt,
+            requirements: orchestrated.requirements,
+            previousFiles: effectiveBaselineFiles,
             mergedFiles,
             changedFiles,
-            previousFiles: currentFiles,
             targetStack: effectiveStack,
+            isRepairOrEdit: Object.keys(effectiveBaselineFiles).length > 0,
+            repairAttempts: pass,
+            callJudgeModel: pass === maxRepairPasses && canRunAiJudge() ? callJudgeModel : undefined,
+            onStatus: (msg) => {
+              if (!clientClosed) writeSse(res, { type: 'status', message: msg });
+            },
           });
+          validation = verificationRun.validation;
+          evidenceReport = verificationRun.evidenceReport;
           autoRepaired = true;
+
+          checkpointBuildStage({
+            buildId: orchestrated.buildId,
+            ownerId: decoded.uid,
+            projectId,
+            stage: validation.ok ? 'REGRESSION_TEST' : 'AUTO_REPAIR',
+            status: 'in_progress',
+            prompt,
+            targetStack: effectiveStack,
+            requirements: orchestrated.requirements,
+            files: mergedFiles,
+            completedTasks: ['REQUIREMENT_ANALYSIS', 'BUILDER_ENGINE', 'RUNTIME_ENGINE', `AUTO_REPAIR_${pass}`],
+            pendingTasks: validation.ok ? ['FINAL_VERIFICATION'] : ['AUTO_REPAIR', 'FINAL_VERIFICATION'],
+            currentTask: validation.ok ? 'Final verification passed' : 'Pending remaining repair issues',
+            errorState: validation.errors.map((e) => `[${e.code}] ${e.message}`),
+            repairAttempts: pass,
+            nextExecutionInstructions: validation.ok
+              ? 'Finalize build completion.'
+              : buildAutoRepairPrompt(validation.errors, []),
+            lastEvidenceReport: evidenceReport,
+          });
 
           const nextSignature = validation.errors.map((e) => `${e.code}:${e.file ?? ''}:${e.message}`).join('|');
           if (validation.errors.length >= prevErrorCount && nextSignature === prevSignature && pass >= 2) {
@@ -1453,11 +1744,62 @@ async function startServer() {
       }
 
       if (clientClosed) {
+        checkpointBuildStage({
+          buildId: orchestrated.buildId,
+          ownerId: decoded.uid,
+          projectId,
+          stage: 'AUTO_REPAIR',
+          status: 'interrupted',
+          prompt,
+          targetStack: effectiveStack,
+          requirements: orchestrated.requirements,
+          files: mergedFiles,
+          completedTasks: ['REQUIREMENT_ANALYSIS', 'BUILDER_ENGINE'],
+          pendingTasks: ['FINAL_VERIFICATION'],
+          currentTask: 'Interrupted before completion',
+          errorState: validation.errors.map((e) => e.message),
+          repairAttempts: repairPasses,
+          nextExecutionInstructions: 'Resume verification and complete remaining repairs.',
+          lastEvidenceReport: evidenceReport,
+        });
         res.end();
         return;
       }
 
-      const gatePassed = validation.ok && (effectiveStack !== 'react-ts' || validation.bundleVerified);
+      const gatePassed =
+        evidenceReport.gatePassed &&
+        validation.ok &&
+        (effectiveStack !== 'react-ts' || validation.bundleVerified);
+
+      checkpointBuildStage({
+        buildId: orchestrated.buildId,
+        ownerId: decoded.uid,
+        projectId,
+        stage: gatePassed ? 'BUILD_COMPLETION' : 'FINAL_VERIFICATION',
+        status: gatePassed ? 'completed' : 'failed',
+        prompt,
+        targetStack: effectiveStack,
+        requirements: orchestrated.requirements,
+        files: mergedFiles,
+        completedTasks: [
+          'REQUIREMENT_ANALYSIS',
+          'BUILDER_ENGINE',
+          'RUNTIME_ENGINE',
+          'ENGINEERING_ENGINE',
+          'INDEPENDENT_JUDGE',
+          'REGRESSION_TEST',
+          ...(gatePassed ? ['FINAL_VERIFICATION', 'BUILD_COMPLETION'] : []),
+        ],
+        pendingTasks: gatePassed ? [] : ['AUTO_REPAIR', 'FINAL_VERIFICATION'],
+        currentTask: gatePassed ? 'Build completed & verified' : 'Build blocked by completion gate',
+        errorState: gatePassed ? [] : validation.errors.map((e) => `[${e.code}] ${e.message}`),
+        repairAttempts: repairPasses,
+        nextExecutionInstructions: gatePassed
+          ? 'Build selesai.'
+          : `Perbaiki ${validation.errors.length} error tersisa sebelum lolos gate.`,
+        lastEvidenceReport: evidenceReport,
+      });
+
       const title = extractTag(fullText, 'title') || undefined;
       const summaryBase =
         extractTag(fullText, 'summary') ||
@@ -1466,7 +1808,7 @@ async function startServer() {
           : `Memperbarui ${changedFiles.join(', ')}.`);
       const summary = gatePassed
         ? autoRepaired || entryAutoRepaired
-          ? `${summaryBase} (Lolos Build Gate setelah ${Math.max(1, repairPasses)} tahap perbaikan otomatis.)`
+          ? `${summaryBase} (Lolos Build Gate & Judge ${evidenceReport.overallScore}/100 setelah ${Math.max(1, repairPasses)} tahap perbaikan otomatis.)`
           : summaryBase
         : `${summaryBase}\n\nBuild Completion Gate belum lolos (${validation.errors.length} error tersisa): ${validation.errors
             .slice(0, 2)
@@ -1548,6 +1890,16 @@ async function startServer() {
               }
             : {}),
         },
+        engineeringReport: {
+          buildId: evidenceReport.buildId,
+          overallScore: evidenceReport.overallScore,
+          judgeMode: evidenceReport.judge.mode,
+          judgeVerdict: evidenceReport.judge.verdict,
+          acceptanceVerified: evidenceReport.acceptanceSummary.verified,
+          acceptanceTotal: evidenceReport.acceptanceSummary.total,
+          regressionOk: evidenceReport.regression.ok,
+          runtimeTarget: evidenceReport.runtime.runtimeTarget,
+        },
         providerId: activeProviderId,
         modelId: activeModelId,
         latencyMs: Date.now() - startedAt,
@@ -1560,10 +1912,30 @@ async function startServer() {
       });
       res.end();
     } catch (err) {
+      const safeErrMsg = sanitizeErrorMessage(err);
+      if (orchestratedRef) {
+        checkpointBuildStage({
+          buildId: orchestratedRef.buildId,
+          ownerId: decoded.uid,
+          projectId,
+          stage: 'BUILDER_ENGINE',
+          status: 'interrupted',
+          prompt,
+          targetStack: orchestratedRef.orchestrationPlan.targetStack,
+          requirements: orchestratedRef.requirements,
+          files: latestMergedFiles,
+          completedTasks: ['REQUIREMENT_ANALYSIS'],
+          pendingTasks: ['BUILDER_ENGINE', 'RUNTIME_ENGINE', 'ENGINEERING_ENGINE', 'FINAL_VERIFICATION'],
+          currentTask: 'Interrupted due to runtime/provider error',
+          errorState: [safeErrMsg],
+          repairAttempts: 0,
+          nextExecutionInstructions: `Recover from provider/runtime error: ${safeErrMsg}`,
+        });
+      }
       if (!clientClosed) {
         writeSse(res, {
           type: 'error',
-          error: sanitizeErrorMessage(err),
+          error: safeErrMsg,
         });
         res.end();
       }

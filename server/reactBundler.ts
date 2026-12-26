@@ -46,6 +46,8 @@ const ALLOWED_EXTERNAL_PACKAGES: Record<string, string> = {
   tinycolor2: 'https://esm.sh/tinycolor2@1.6.0',
   seedrandom: 'https://esm.sh/seedrandom@3.0.5',
   tone: 'https://esm.sh/tone@15.0.4',
+  phaser: 'https://esm.sh/phaser@3.90.0',
+  'pixi.js': 'https://esm.sh/pixi.js@8.9.2',
 };
 
 const ALLOWED_EXTERNAL_META: Record<string, { version: string; external?: string }> = {
@@ -71,6 +73,8 @@ const ALLOWED_EXTERNAL_META: Record<string, { version: string; external?: string
   tinycolor2: { version: '1.6.0' },
   seedrandom: { version: '3.0.5' },
   tone: { version: '15.0.4' },
+  phaser: { version: '3.90.0' },
+  'pixi.js': { version: '8.9.2' },
 };
 
 function normalizeThreeAddonSpecifier(spec: string): string {
