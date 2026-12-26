@@ -137,7 +137,7 @@ export function GameStudioPanel({
   isAdmin,
   telemetry,
   runtimeLogs,
-  preferredGameRuntime = 'auto',
+  preferredGameRuntime = 'threejs-3d',
   onPreferredGameRuntimeChange,
   onSendGameCommand,
   onInsertAssetFile,
@@ -225,7 +225,7 @@ export function GameStudioPanel({
   const [runtimeInstances, setRuntimeInstances] = useState<RuntimeInstanceSummary[]>([]);
   const [runtimeBusy, setRuntimeBusy] = useState(false);
   const [runtimeError, setRuntimeError] = useState('');
-  const [selectedNewRuntime, setSelectedNewRuntime] = useState('phaser-2d');
+  const [selectedNewRuntime, setSelectedNewRuntime] = useState('threejs-3d');
 
   const loadRuntimeInstances = useCallback(async () => {
     if (!firebaseUser) {
@@ -748,12 +748,23 @@ export function GameStudioPanel({
       return;
     }
 
+    if (cmd === 'threejs' || cmd === 'three' || cmd === '3d') {
+      onPreferredGameRuntimeChange?.('threejs-3d');
+      handleProbeAndActivateWebgl();
+      pushCmdLog(
+        cmd,
+        'Runtime Three.js r184 (3D WebGL realistis) diaktifkan sebagai default Game Studio.',
+        'ok'
+      );
+      return;
+    }
+
     if (cmd === 'pixi' || cmd === 'pixijs' || cmd === 'pixijs-webgl') {
       onPreferredGameRuntimeChange?.('pixijs-2d');
       handleProbeAndActivateWebgl();
       pushCmdLog(
         cmd,
-        'Runtime PixiJS v8 WebGL diaktifkan (dengan fallback otomatis WebGL2 -> WebGL1 -> WebGPU -> Canvas 2D).',
+        'Runtime PixiJS v8 WebGL (2D) diaktifkan (dengan fallback otomatis WebGL2 -> WebGL1 -> WebGPU -> Canvas 2D).',
         'ok'
       );
       return;
@@ -1182,11 +1193,11 @@ export function GameStudioPanel({
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
                       {(
                         [
+                          { id: 'threejs-3d', label: 'Three.js 3D (Default)' },
                           { id: 'auto', label: 'Otomatis' },
                           { id: 'multi-runtime', label: 'Semua 4 Runtime' },
-                          { id: 'threejs-3d', label: 'Three.js 3D' },
                           { id: 'phaser-2d', label: 'Phaser 2D' },
-                          { id: 'pixijs-2d', label: 'PixiJS WebGL' },
+                          { id: 'pixijs-2d', label: 'PixiJS 2D' },
                           { id: 'canvas-2d', label: 'Canvas 2D' },
                         ] as const
                       ).map((opt) => (
@@ -1408,7 +1419,7 @@ export function GameStudioPanel({
                   <span>Command Runner Aman</span>
                 </div>
                 <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-                  {(['skills', 'qa', 'bundle', 'inspect', 'webgl', 'pixi', 'auto-assets'] as const).map((preset) => (
+                  {(['skills', 'qa', 'bundle', 'inspect', 'webgl', 'threejs', 'pixi', 'auto-assets'] as const).map((preset) => (
                     <button
                       key={preset}
                       type="button"
@@ -1603,14 +1614,14 @@ export function GameStudioPanel({
                 <button
                   type="button"
                   onClick={() => {
-                    onPreferredGameRuntimeChange?.('pixijs-2d');
+                    onPreferredGameRuntimeChange?.('threejs-3d');
                     handleProbeAndActivateWebgl();
-                    onToast('PixiJS v8 WebGL diaktifkan (fallback WebGL2 → WebGL1 → WebGPU → Canvas 2D siap).');
+                    onToast('Three.js r184 (3D WebGL realistis) diaktifkan sebagai runtime utama Game Studio.');
                   }}
                   className="col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-1.5 min-h-[44px] sm:min-h-[36px] rounded-xl sm:rounded-lg text-xs font-semibold bg-cyan-600 hover:bg-cyan-700 text-white active:scale-[0.98] transition-all duration-150 cursor-pointer"
                 >
                   <Sparkles className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
-                  <span>Aktifkan PixiJS WebGL</span>
+                  <span>Aktifkan Three.js 3D</span>
                 </button>
                 <button
                   type="button"

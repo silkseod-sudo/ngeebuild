@@ -19,6 +19,10 @@ import {
 } from './gameDirector.ts';
 import type { GameRuntimePreference } from './gameDevRouter.ts';
 import { routeEngineeringSkillRequest } from './engineeringSkillsRegistry.ts';
+import {
+  buildAstraCrossDomainGuidance,
+  type AstraCrossDomainGuidance,
+} from './astraGameKnowledge.ts';
 
 export type TargetStack = 'react-ts' | 'static-web';
 
@@ -203,6 +207,7 @@ export interface OrchestrationPlan {
   systemInstruction: string;
   gamePlan?: GameDirectorPlan;
   engineeringPlan?: EngineeringAutoPlan;
+  astraReference?: AstraCrossDomainGuidance | null;
   threeLayerArchitecture: ThreeLayerArchitectureStatus;
 }
 
@@ -689,9 +694,20 @@ export function orchestrateBuildRequest(params: {
     context,
   });
 
+  const astraReference = buildAstraCrossDomainGuidance({
+    prompt: params.prompt,
+    targetStack,
+    limit: 4,
+  });
+
   const planSteps = [
     `[three-layer] Arsitektur 3-Layer aktif (Builder + Runtime + 100x Engineering Engine)`,
     `[100x-engineer] Auto-Skill aktif (${activeEngSkills.length} skill AI 100x · mode ${engRoute.primarySkillId} · terpisah dari Game Dev)`,
+    ...(astraReference
+      ? [
+          `[astra-reference] Referensi & craft GPT 6.3 Astra aktif (${astraReference.references.length} game referensi · prioritas creator prompt & Three.js)`,
+        ]
+      : []),
     recommendation.reason,
     `Mengaktifkan spesialis: ${specialists.map((s) => s.name.replace(' Specialist', '')).join(', ')}`,
     targetStack === 'react-ts'
@@ -700,19 +716,23 @@ export function orchestrateBuildRequest(params: {
     'Memvalidasi keamanan, build runtime, properti, regresi, & Independent AI Judge',
   ];
 
-  const systemInstruction =
+  const baseSystemInstruction =
     targetStack === 'react-ts'
       ? buildReactTsSystemInstruction(specialists, context)
       : buildStaticWebSystemInstruction(specialists, context);
+  const systemInstruction = astraReference
+    ? `${baseSystemInstruction}\n\n${astraReference.guidancePrompt}`
+    : baseSystemInstruction;
 
   return {
     targetStack,
-    stackReason: `Track 100x Engineer (${activeEngSkills.length} skill AI aktif) · ${recommendation.reason}`,
+    stackReason: `Track 100x Engineer (${activeEngSkills.length} skill AI aktif)${astraReference ? ` + Astra Reference (${astraReference.references.length} refs)` : ''} · ${recommendation.reason}`,
     context,
     specialists,
     planSteps,
     systemInstruction,
     engineeringPlan,
+    astraReference,
     threeLayerArchitecture: {
       active: true,
       mode: 'auto',

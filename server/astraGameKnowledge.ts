@@ -109,8 +109,42 @@ const DEFAULT_CASES_PATH = path.resolve(
   'cases.jsonl'
 );
 
+const DEFAULT_SKILL_MD_PATH = path.resolve(
+  process.cwd(),
+  'skills',
+  'gpt-6-3-astra-games',
+  'SKILL.md'
+);
+
 let cachedPath = '';
 let cachedCases: AstraGameCase[] | null = null;
+let cachedSkillMd = '';
+
+export function getAstraSkillExcerpt(maxChars = 750, skillPath = DEFAULT_SKILL_MD_PATH): string {
+  const resolved = path.resolve(skillPath);
+  if (!cachedSkillMd && fs.existsSync(resolved)) {
+    try {
+      cachedSkillMd = fs.readFileSync(resolved, 'utf8');
+    } catch {
+      cachedSkillMd = '';
+    }
+  }
+  if (!cachedSkillMd) return '';
+  return cachedSkillMd
+    .replace(/^---[\s\S]*?---\s*/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxChars);
+}
+
+export interface AstraCrossDomainGuidance {
+  mode: 'web-app-reference';
+  totalCatalogSize: number;
+  totalPromptedCases: number;
+  references: RankedAstraReference[];
+  skillExcerpt: string;
+  guidancePrompt: string;
+}
 
 export function loadAstraCases(casesPath = DEFAULT_CASES_PATH, forceReload = false): AstraGameCase[] {
   const resolved = path.resolve(casesPath);
@@ -719,17 +753,19 @@ export function synthesizeAstraGameKnowledge(params: {
       const promptPart = ref.promptExcerpt
         ? `\n   Creator Prompt Craft: "${ref.promptExcerpt}${e.prompt && e.prompt.length > 320 ? '...' : ''}"`
         : '';
-      return `${idx + 1}. [${e.title}] (type=${e.type}, stack=${stackLabel}, likes=${e.likes}${e.hasPrompt ? ', HAS_CREATOR_PROMPT' : ''})\n   Summary: ${e.summary}${promptPart}`;
+      return `${idx + 1}. [${e.title}] by ${e.author} (type=${e.type}, stack=${stackLabel}, likes=${e.likes}${e.hasPrompt ? ', HAS_CREATOR_PROMPT' : ''})\n   Summary: ${e.summary}${promptPart}`;
     })
     .join('\n');
 
   const planLines = internalBuildPlan.map((step, i) => `  ${i + 1}. ${step}`).join('\n');
+  const skillExcerpt = getAstraSkillExcerpt(500);
+  const skillSection = skillExcerpt ? `\nASTRA SKILL METHODOLOGY:\n${skillExcerpt}\n` : '';
 
   const guidancePrompt = `
 === ASTRA GAME KNOWLEDGE INTELLIGENCE (${stats.totalCases} CURATED GAMES, ${stats.withPromptCount} CREATOR PROMPTS) ===
-Domain Focus: ${domainFocus} | Evaluated Architecture: ${architectureEvaluation}
-
-RELEVANT ASTRA REFERENCES (${references.length} cases — creator prompts prioritized):
+Domain Focus: ${domainFocus} | Default 3D Runtime: Three.js r184 WebGL | Evaluated Architecture: ${architectureEvaluation}
+${skillSection}
+RELEVANT ASTRA REFERENCES (${references.length} cases — creator prompts & Three.js prioritized):
 ${refLines}
 
 PRODUCTION BLUEPRINT FOR THIS GAME:
@@ -748,7 +784,8 @@ MANDATORY AAA VISUAL & HONEST ENGINEERING GATES:
 1. NO BOX HUMANOIDS / PRIMITIVE PLACEHOLDERS: Characters, enemies, NPCs, and vehicles MUST be multi-part proportional articulated assemblies (LatheGeometry silhouettes, hierarchical limb joints, layered armor/garments/cockpits, kinematic walk/idle/action animation), NEVER raw single-cube placeholders.
 2. DENSE LIVING WORLDS: Environments MUST feature layered terrain/roads/rooms, InstancedMesh flora/props, atmospheric fog, procedural PBR CanvasTextures (diffuse/roughness/bump), and RoomEnvironment lighting — never an empty flat plane.
 3. HONEST ASSET VERIFICATION: Only reference GLB/GLTF/texture/audio assets that are genuinely bundled in project files or synthesized procedurally in code. NEVER claim external models, animations, or audio were loaded unless verified in the project.
-4. COMPLETE REAL SYSTEMS: Implement full playable controls (desktop + mobile touch), responsive camera, working collision/physics, active NPC/enemy AI behavior, and zero stubbed placeholder mechanics.
+4. COMPLETE REAL SYSTEMS: Implement full playable controls (desktop + mobile touch dual-thumb), responsive camera, working collision/physics, active NPC/enemy AI behavior, and zero stubbed placeholder mechanics.
+5. CREDIT INTEGRITY: Treat Astra references strictly as inspiration and craft benchmarks — never claim a creator's prompt or game was authored by us.
 === END ASTRA GAME KNOWLEDGE ===`.trim();
 
   return {
@@ -759,6 +796,74 @@ MANDATORY AAA VISUAL & HONEST ENGINEERING GATES:
     architectureEvaluation,
     blueprint,
     internalBuildPlan,
+    guidancePrompt,
+  };
+}
+
+/**
+ * Cross-domain GPT 6.3 Astra intelligence for web, app, and web-app builds.
+ * Reuses curated Astra game references (creator prompts & Three.js craft prioritized)
+ * to elevate interactivity, visual atmosphere, motion polish, and zero-placeholder execution.
+ */
+export function buildAstraCrossDomainGuidance(params: {
+  prompt: string;
+  targetStack?: 'react-ts' | 'static-web';
+  limit?: number;
+  casesPath?: string;
+}): AstraCrossDomainGuidance | null {
+  const cases = loadAstraCases(params.casesPath);
+  if (cases.length === 0) return null;
+
+  const stats = getAstraKnowledgeStats(params.casesPath);
+  const limit = Math.max(3, Math.min(5, params.limit ?? 4));
+  const references = searchAstraGameReferences({
+    query: params.prompt,
+    stack: 'threejs',
+    limit,
+    casesPath: params.casesPath,
+  });
+
+  const finalRefs =
+    references.length >= 3
+      ? references
+      : searchAstraGameReferences({
+          query: params.prompt,
+          limit,
+          casesPath: params.casesPath,
+        });
+
+  const refLines = finalRefs
+    .map((ref, idx) => {
+      const e = ref.entry;
+      const promptPart = ref.promptExcerpt
+        ? ` | Creator Prompt Craft: "${ref.promptExcerpt.slice(0, 220)}${e.prompt && e.prompt.length > 220 ? '...' : ''}"`
+        : '';
+      return `${idx + 1}. [${e.title}] by ${e.author} (stack=${e.stack.join(',')}, likes=${e.likes}${e.hasPrompt ? ', HAS_CREATOR_PROMPT' : ''}) — ${e.summary}${promptPart}`;
+    })
+    .join('\n');
+
+  const skillExcerpt = getAstraSkillExcerpt(450);
+
+  const guidancePrompt = `
+=== ASTRA CROSS-DOMAIN REFERENCE & CRAFT (${stats.totalCases} GAMES, ${stats.withPromptCount} CREATOR PROMPTS) ===
+Target: ${params.targetStack === 'static-web' ? 'Static Web / App' : 'React + TypeScript Web / Web App'} | Inspiration Mode: Game-grade interactivity & visual polish adapted cleanly to web/app UX.
+${skillExcerpt ? `Astra Skill Notes: ${skillExcerpt}\n` : ''}
+REFERENCE GAMES (inspiration only — credit creators, never copy blindly or fabricate authorship):
+${refLines}
+
+HOW TO APPLY ASTRA CRAFT TO THIS WEB / APP BUILD:
+1. RESPONSIVE INTERACTIVITY & GAME-FEEL POLISH: Crisp hover/press states, smooth state transitions, instant visual feedback, keyboard shortcuts where helpful, and zero dead buttons.
+2. ATMOSPHERIC VISUAL QUALITY: Strong contrast, intentional color palette, clean surface depth, crisp typography, and optional interactive 3D hero/product showcase (Three.js r184 WebGL) ONLY when it genuinely elevates the requested product.
+3. COMPLETE REAL FUNCTIONALITY: Full working forms, filters, search, CRUD/localStorage persistence (try/catch), loading/empty/error states — zero stubs or placeholder data disguised as live integrations.
+4. HONEST ASSET & MOBILE VERIFICATION: Use CSS/SVG/procedural assets or bundled project assets only (zero broken external URLs). Ensure clean desktop, tablet, and mobile touch layouts (>= 44px targets).
+=== END ASTRA CROSS-DOMAIN REFERENCE ===`.trim();
+
+  return {
+    mode: 'web-app-reference',
+    totalCatalogSize: stats.totalCases,
+    totalPromptedCases: stats.withPromptCount,
+    references: finalRefs,
+    skillExcerpt,
     guidancePrompt,
   };
 }

@@ -32,7 +32,7 @@ const DEFAULT_APP_STATE: PersistedAppState = {
   selectedModelDocId: '',
   reviewBeforeBuild: true,
   gameMode: false,
-  preferredGameRuntime: 'auto',
+  preferredGameRuntime: 'threejs-3d',
   projectSuggestionsMap: {},
 };
 
@@ -122,7 +122,7 @@ export function loadAppState(): PersistedAppState {
       : 'desktop';
     const preferredGameRuntime = VALID_RUNTIMES.has(parsed.preferredGameRuntime as PersistedGameRuntime)
       ? (parsed.preferredGameRuntime as PersistedGameRuntime)
-      : 'auto';
+      : 'threejs-3d';
 
     const rawSuggestions = parsed.projectSuggestionsMap;
     const projectSuggestionsMap: Record<string, string[]> = {};
@@ -173,7 +173,7 @@ export function saveAppState(state: PersistedAppState): void {
       gameMode: Boolean(state.gameMode),
       preferredGameRuntime: VALID_RUNTIMES.has(state.preferredGameRuntime)
         ? state.preferredGameRuntime
-        : 'auto',
+        : 'threejs-3d',
       projectSuggestionsMap: trimmedSuggestions,
     };
     localStorage.setItem(APP_STATE_STORAGE_KEY, JSON.stringify(safePayload));

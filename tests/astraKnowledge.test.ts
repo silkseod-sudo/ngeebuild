@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildAstraCrossDomainGuidance,
   detectAstraDomainFocus,
   getAstraKnowledgeStats,
+  getAstraSkillExcerpt,
   loadAstraCases,
   searchAstraGameReferences,
   synthesizeAstraGameKnowledge,
@@ -15,14 +17,16 @@ import {
 import { orchestrateBuildRequest } from '../server/aiOrchestrator.ts';
 import { getAvailableMcpCapabilities } from '../server/builderEngine.ts';
 
-test('Astra catalog loads all 475 game cases and 29 creator-prompted entries', () => {
+test('Astra catalog loads all 475 game cases, 29 creator-prompted entries, and SKILL.md excerpt', () => {
   const cases = loadAstraCases();
   const stats = getAstraKnowledgeStats();
+  const skillExcerpt = getAstraSkillExcerpt();
 
   assert.equal(cases.length, 475);
   assert.equal(stats.totalCases, 475);
   assert.equal(stats.withPromptCount, 29);
   assert.ok(stats.threejsCount >= 90);
+  assert.ok(skillExcerpt.length > 80);
 });
 
 test('searchAstraGameReferences returns 3-6 matching entries and prioritizes creator prompts', () => {
@@ -71,7 +75,7 @@ test('detectAstraDomainFocus and synthesizeAstraGameKnowledge cover all 8 requir
   }
 });
 
-test('Game Director, Builder Engine, and Master Orchestrator seamlessly layer Astra knowledge onto game prompts without affecting non-game apps', () => {
+test('Game Director, Builder Engine, and Master Orchestrator apply Astra knowledge across 3D games and web/app builds', () => {
   const gamePlan = buildGameDirectorPlan({
     prompt: 'Buat game simulasi kapal penangkap ikan di badai malam 3D realistis',
     currentFiles: {},
@@ -100,7 +104,19 @@ test('Game Director, Builder Engine, and Master Orchestrator seamlessly layer As
     currentFiles: {},
   });
   assert.equal(nonGameOrch.gamePlan, undefined);
-  assert.equal(nonGameOrch.planSteps.some((s) => s.includes('astra-knowledge')), false);
+  assert.equal(nonGameOrch.threeLayerArchitecture.skillTrack, '100x-engineer');
+  assert.ok(nonGameOrch.astraReference);
+  assert.ok(nonGameOrch.astraReference.references.length >= 3);
+  assert.ok(nonGameOrch.planSteps.some((s) => s.includes('[astra-reference]')));
+  assert.ok(nonGameOrch.systemInstruction.includes('ASTRA CROSS-DOMAIN REFERENCE & CRAFT'));
+
+  const crossDomain = buildAstraCrossDomainGuidance({
+    prompt: 'Buat landing page showcase produk mobil listrik futuristik interaktif',
+    targetStack: 'react-ts',
+  });
+  assert.ok(crossDomain);
+  assert.ok(crossDomain.references.length >= 3);
+  assert.ok(crossDomain.guidancePrompt.includes('CREDIT') || crossDomain.guidancePrompt.includes('credit creators'));
 
   const caps = getAvailableMcpCapabilities();
   assert.ok(caps.some((c) => c.id === 'astra_game_knowledge' && c.available));
