@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   ArrowUp,
@@ -32,13 +32,62 @@ import { BrandLogo } from './BrandLogo';
 
 const NEON_TS_STUDIO_IMG = '/src/assets/images/ngeevibe_modern_studio_1798223438528.jpg';
 
+const GAME_ARTWORK_BY_ID: Record<string, string> = {
+  'horror-3d-mansion': '/src/assets/images/showcase_horror_3d_1798275172140.jpg',
+  'neon-ridge-3d': '/src/assets/images/showcase_racing_3d_1798275173445.jpg',
+  'sky-runner-phaser-2d': '/src/assets/images/showcase_phaser_2d_1798275172542.jpg',
+  'starlight-arena-pixijs-2d': '/src/assets/images/showcase_pixijs_2d_1798275172368.jpg',
+};
+
+const PLATFORM_UPDATES: ReadonlyArray<{
+  index: string;
+  date: string;
+  title: string;
+  summary: string;
+  detail: string;
+}> = [
+  {
+    index: '01',
+    date: 'Terbaru',
+    title: 'Manajemen Multi-Engine Runtime',
+    summary:
+      'Satu proyek kini dapat menjalankan aplikasi web, game 2D (Phaser/PixiJS), dan game 3D (Three.js) bersamaan di port serta sandbox terisolasi.',
+    detail: 'Tab Runtime · Restart & Stop per instance',
+  },
+  {
+    index: '02',
+    date: 'Terbaru',
+    title: '11 Runtime & 107 Skill Aktif',
+    summary:
+      'Orkestrator otomatis mengaktifkan 92 skill game dev dan 15 skill engineering beserta 12 spesialis sesuai kebutuhan web, aplikasi, atau game.',
+    detail: 'React · Next.js · Vue · Python · Laravel · WebGL',
+  },
+  {
+    index: '03',
+    date: 'Pembaruan 3D',
+    title: 'Shader Pencahayaan & Partikel WebGL',
+    summary:
+      'Template Three.js r184 dilengkapi senter volumetrik GLSL, aura fresnel monster, debu & bara api melayang, serta asap drift dan warp speed lines.',
+    detail: 'Rumah Gelap 3D · Neon Ridge Drift 3D',
+  },
+  {
+    index: '04',
+    date: 'Ekspor',
+    title: 'Arsip ZIP Lengkap & Siap Jalan',
+    summary:
+      'Ekspor menyertakan hasil build dist/index.html, seluruh dependensi lintas engine, manifes aset 3D, serta skrip sekali klik install-and-run.',
+    detail: 'Windows (.bat) · macOS/Linux (.sh)',
+  },
+];
+
 const PLAYGROUND_STARTERS: readonly string[] = [
   'Spill 5 ide game arcade seru yang bisa dimainin di HP',
   'Bikinin konsep aplikasi tracking jajan biar nggak boncos',
-  'Jelasin cara kerja API pakai analogi anak tongkrongan',
+  'Jelasin cara kerja multi-engine runtime pakai analogi simpel',
   'Review ide website atau SaaS cuan buat side project 2026',
 ];
 
+type ProjectFilter = 'all' | 'game-3d' | 'game-2d' | 'web';
 type CodeTokenKind = 'plain' | 'kw' | 'type' | 'str' | 'num' | 'fn' | 'punct';
 
 interface CodeToken {
@@ -47,7 +96,7 @@ interface CodeToken {
 }
 
 interface CodeSnippetTab {
-  id: 'app' | 'ui' | 'api';
+  id: 'runtime' | 'game3d' | 'export';
   filename: string;
   summary: string;
   rawText: string;
@@ -56,148 +105,131 @@ interface CodeSnippetTab {
 
 const TS_SNIPPET_TABS: readonly CodeSnippetTab[] = [
   {
-    id: 'app',
-    filename: 'ngee.sh',
-    summary: 'Drop satu ide, auto jadi karya siap main',
-    rawText: `$ ngeevibe init "game neon runner"
-> ngeracik mekanik, skor & kontrol HP...
-> nge-build UI responsif & mode gelap
-> nyambungin pratinjau live tanpa reload
-$ ngeevibe publish --clean
-ok tayang di /sites/neon-runner`,
+    id: 'runtime',
+    filename: 'multi-runtime.sh',
+    summary: 'Web app, game 2D & 3D aktif bersamaan',
+    rawText: `$ ngeevibe runtime launch --multi
+> react-vite   port 4182  web-app   running
+> phaser-2d    port 4407  game-2d   running
+> threejs-3d   port 4719  game-3d   running
+ok 3 sandbox terisolasi siap diuji`,
     lines: [
       [
         { text: '$ ', kind: 'punct' },
-        { text: 'ngeevibe init', kind: 'fn' },
-        { text: ' ', kind: 'plain' },
-        { text: '"game neon runner"', kind: 'str' },
+        { text: 'ngeevibe runtime', kind: 'fn' },
+        { text: ' launch --multi', kind: 'kw' },
       ],
       [
         { text: '> ', kind: 'punct' },
-        { text: 'ngeracik mekanik, skor & kontrol HP...', kind: 'plain' },
+        { text: 'react-vite  ', kind: 'plain' },
+        { text: 'port 4182  ', kind: 'num' },
+        { text: 'web-app  running', kind: 'str' },
       ],
       [
         { text: '> ', kind: 'punct' },
-        { text: 'nge-build UI responsif & mode gelap', kind: 'plain' },
+        { text: 'phaser-2d   ', kind: 'plain' },
+        { text: 'port 4407  ', kind: 'num' },
+        { text: 'game-2d  running', kind: 'str' },
       ],
       [
         { text: '> ', kind: 'punct' },
-        { text: 'nyambungin pratinjau live tanpa reload', kind: 'type' },
+        { text: 'threejs-3d  ', kind: 'plain' },
+        { text: 'port 4719  ', kind: 'num' },
+        { text: 'game-3d  running', kind: 'str' },
       ],
       [{ text: '', kind: 'plain' }],
       [
-        { text: '$ ', kind: 'punct' },
-        { text: 'ngeevibe publish', kind: 'fn' },
-        { text: ' --clean', kind: 'kw' },
-      ],
-      [
         { text: 'ok ', kind: 'str' },
-        { text: 'tayang di ', kind: 'plain' },
-        { text: '/sites/neon-runner', kind: 'type' },
+        { text: '3 sandbox terisolasi siap diuji', kind: 'type' },
       ],
     ],
   },
   {
-    id: 'ui',
-    filename: 'app.js',
-    summary: 'Struktur web & aplikasi yang sat-set',
-    rawText: `export function buildVibe(ide) {
-  return {
-    bikin: ['website', 'aplikasi', 'game'],
-    theme: 'neon-dark',
-    responsive: true,
-    ribet: false,
-  };
+    id: 'game3d',
+    filename: 'shaders.ts',
+    summary: 'GLSL volumetrik & partikel 3D r184',
+    rawText: `export function createVolumetricBeam() {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
 }`,
     lines: [
       [
         { text: 'export function', kind: 'kw' },
         { text: ' ', kind: 'plain' },
-        { text: 'buildVibe', kind: 'fn' },
-        { text: '(ide) {', kind: 'plain' },
+        { text: 'createVolumetricBeam', kind: 'fn' },
+        { text: '() {', kind: 'punct' },
       ],
       [
-        { text: '  ', kind: 'plain' },
-        { text: 'return', kind: 'kw' },
-        { text: ' {', kind: 'punct' },
+        { text: '  return new ', kind: 'kw' },
+        { text: 'THREE.ShaderMaterial', kind: 'type' },
+        { text: '({', kind: 'punct' },
       ],
       [
-        { text: '    bikin: [', kind: 'plain' },
-        { text: "'website'", kind: 'str' },
-        { text: ', ', kind: 'punct' },
-        { text: "'aplikasi'", kind: 'str' },
-        { text: ', ', kind: 'punct' },
-        { text: "'game'", kind: 'str' },
-        { text: '],', kind: 'punct' },
-      ],
-      [
-        { text: '    theme: ', kind: 'plain' },
-        { text: "'neon-dark'", kind: 'str' },
-        { text: ',', kind: 'punct' },
-      ],
-      [
-        { text: '    responsive: ', kind: 'plain' },
+        { text: '    transparent: ', kind: 'plain' },
         { text: 'true', kind: 'num' },
         { text: ',', kind: 'punct' },
       ],
       [
-        { text: '    ribet: ', kind: 'plain' },
+        { text: '    depthWrite: ', kind: 'plain' },
         { text: 'false', kind: 'num' },
         { text: ',', kind: 'punct' },
       ],
       [
-        { text: '  };', kind: 'punct' },
+        { text: '    blending: ', kind: 'plain' },
+        { text: 'THREE.AdditiveBlending', kind: 'str' },
+        { text: ',', kind: 'punct' },
       ],
-      [
-        { text: '}', kind: 'punct' },
-      ],
+      [{ text: '  });', kind: 'punct' }],
+      [{ text: '}', kind: 'punct' }],
     ],
   },
   {
-    id: 'api',
-    filename: 'game.js',
-    summary: 'Loop game ringan, langsung jalan di browser',
-    rawText: `const state = { skor: 0, vibe: 'max' };
-
-export function onTapPlayer() {
-  state.skor += 10;
-  renderCanvas(state);
-  saveBestScore(state.skor);
+    id: 'export',
+    filename: 'export.json',
+    summary: 'ZIP lengkap dengan dist siap buka & manifes',
+    rawText: `{
+  "engine": "threejs",
+  "dependencies": ["three", "react", "vite"],
+  "prebuilt": "dist/index.html",
+  "manifest": "GAME_ASSETS_MANIFEST.json",
+  "scripts": ["install-and-run.bat", "install-and-run.sh"]
 }`,
     lines: [
+      [{ text: '{', kind: 'punct' }],
       [
-        { text: 'const', kind: 'kw' },
-        { text: ' state = { skor: ', kind: 'plain' },
-        { text: '0', kind: 'num' },
-        { text: ', vibe: ', kind: 'plain' },
-        { text: "'max'", kind: 'str' },
-        { text: ' };', kind: 'punct' },
-      ],
-      [{ text: '', kind: 'plain' }],
-      [
-        { text: 'export function', kind: 'kw' },
-        { text: ' ', kind: 'plain' },
-        { text: 'onTapPlayer', kind: 'fn' },
-        { text: '() {', kind: 'punct' },
+        { text: '  "engine"', kind: 'type' },
+        { text: ': ', kind: 'punct' },
+        { text: '"threejs"', kind: 'str' },
+        { text: ',', kind: 'punct' },
       ],
       [
-        { text: '  state.skor += ', kind: 'plain' },
-        { text: '10', kind: 'num' },
-        { text: ';', kind: 'punct' },
+        { text: '  "dependencies"', kind: 'type' },
+        { text: ': [', kind: 'punct' },
+        { text: '"three", "react", "vite"', kind: 'str' },
+        { text: '],', kind: 'punct' },
       ],
       [
-        { text: '  ', kind: 'plain' },
-        { text: 'renderCanvas', kind: 'fn' },
-        { text: '(state);', kind: 'punct' },
+        { text: '  "prebuilt"', kind: 'type' },
+        { text: ': ', kind: 'punct' },
+        { text: '"dist/index.html"', kind: 'str' },
+        { text: ',', kind: 'punct' },
       ],
       [
-        { text: '  ', kind: 'plain' },
-        { text: 'saveBestScore', kind: 'fn' },
-        { text: '(state.skor);', kind: 'punct' },
+        { text: '  "manifest"', kind: 'type' },
+        { text: ': ', kind: 'punct' },
+        { text: '"GAME_ASSETS_MANIFEST.json"', kind: 'str' },
+        { text: ',', kind: 'punct' },
       ],
       [
-        { text: '}', kind: 'punct' },
+        { text: '  "scripts"', kind: 'type' },
+        { text: ': [', kind: 'punct' },
+        { text: '"install-and-run.bat"', kind: 'str' },
+        { text: ']', kind: 'punct' },
       ],
+      [{ text: '}', kind: 'punct' }],
     ],
   },
 ];
@@ -218,6 +250,19 @@ function tokenClass(kind: CodeTokenKind): string {
       return 'text-slate-400';
     default:
       return 'text-slate-100';
+  }
+}
+
+function runtimeDisplayLabel(runtime: GameStarterTemplate['runtime']): string {
+  switch (runtime) {
+    case 'threejs-3d':
+      return 'Three.js r184';
+    case 'phaser-2d':
+      return 'Phaser 3.90';
+    case 'pixijs-2d':
+      return 'PixiJS v8';
+    default:
+      return 'Canvas 2D';
   }
 }
 
@@ -261,17 +306,34 @@ export function HomeView({
   onDeleteProject,
 }: HomeViewProps) {
   const [composerMode, setComposerMode] = useState<'build' | 'chat'>('build');
-  const [activeCodeTab, setActiveCodeTab] = useState<CodeSnippetTab['id']>('app');
+  const [activeCodeTab, setActiveCodeTab] = useState<CodeSnippetTab['id']>('runtime');
+  const [projectFilter, setProjectFilter] = useState<ProjectFilter>('all');
   const [copiedCode, setCopiedCode] = useState(false);
   const [prompt, setPrompt] = useState('');
   const [attachment, setAttachment] = useState<ChatAttachment | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [studioImgFailed, setStudioImgFailed] = useState(false);
+  const [failedArtIds, setFailedArtIds] = useState<Record<string, boolean>>({});
   const fileInputRef = useRef<HTMLInputElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
 
   const selectedSnippet =
     TS_SNIPPET_TABS.find((t) => t.id === activeCodeTab) ?? TS_SNIPPET_TABS[0];
+
+  const filteredGameProjects = useMemo(() => {
+    if (projectFilter === 'all') return GAME_STARTER_TEMPLATES;
+    if (projectFilter === 'game-3d') {
+      return GAME_STARTER_TEMPLATES.filter((t) => t.runtime === 'threejs-3d');
+    }
+    if (projectFilter === 'game-2d') {
+      return GAME_STARTER_TEMPLATES.filter(
+        (t) => t.runtime === 'phaser-2d' || t.runtime === 'pixijs-2d' || t.runtime === 'canvas-2d'
+      );
+    }
+    return [];
+  }, [projectFilter]);
+
+  const showWebTemplates = projectFilter === 'all' || projectFilter === 'web';
 
   const handleCopySnippet = async () => {
     try {
@@ -318,7 +380,7 @@ export function HomeView({
       return;
     }
     if (!trimmed && !attachment) {
-      setErrorMsg('Tulis ide web, aplikasi, atau game yang mau dibikin — atau lampirin sketsa dulu ya.');
+      setErrorMsg('Tulis ide web, aplikasi, atau game yang ingin dibuat — atau lampirkan sketsa.');
       promptRef.current?.focus();
       return;
     }
@@ -342,9 +404,8 @@ export function HomeView({
   return (
     <div className="min-h-screen overflow-x-clip bg-[#f4f8fc] dark:bg-[#07090d] text-[#0f172a] dark:text-[#eef4fb] flex flex-col">
       {/* Top Bar Contract: strictly 3 zones */}
-      <header className="sticky top-0 z-30 border-b border-slate-900/10 dark:border-[#38bdf8]/15 bg-[#f4f8fc]/90 dark:bg-[#07090d]/88 backdrop-blur-md">
+      <header className="sticky top-0 z-30 border-b border-slate-900/10 dark:border-white/10 bg-[#f4f8fc]/90 dark:bg-[#07090d]/90 backdrop-blur-md">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4 sm:gap-8">
-          {/* Zone 1: Brand logo mark & wordmark */}
           <a
             href="#top"
             onClick={(e) => {
@@ -357,8 +418,28 @@ export function HomeView({
             <BrandLogo size="md" />
           </a>
 
-          {/* Zone 2: Clean single-line text links */}
-          <nav className="hidden md:flex items-center gap-7 text-[13px] font-mono font-medium text-slate-600 dark:text-slate-300">
+          <nav className="hidden md:flex items-center gap-7 text-[13px] font-medium text-slate-600 dark:text-slate-300">
+            <button
+              type="button"
+              onClick={() => scrollTo('pembaruan')}
+              className="hover:text-[#3178c6] dark:hover:text-[#00e5ff] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Pembaruan
+            </button>
+            <button
+              type="button"
+              onClick={() => scrollTo('proyek')}
+              className="hover:text-[#3178c6] dark:hover:text-[#00e5ff] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Proyek
+            </button>
+            <button
+              type="button"
+              onClick={() => scrollTo('fitur')}
+              className="hover:text-[#3178c6] dark:hover:text-[#00e5ff] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Kemampuan
+            </button>
             <button
               type="button"
               onClick={() => onOpenPlayground()}
@@ -366,39 +447,6 @@ export function HomeView({
             >
               Playground
             </button>
-            <button
-              type="button"
-              onClick={() => scrollTo('fitur')}
-              className="hover:text-[#3178c6] dark:hover:text-[#00e5ff] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Fitur
-            </button>
-            <button
-              type="button"
-              onClick={() => scrollTo('templates')}
-              className="hover:text-[#3178c6] dark:hover:text-[#00e5ff] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Templat
-            </button>
-            {userProfile && (
-              <button
-                type="button"
-                onClick={onOpenUserDashboard}
-                className="hover:text-[#3178c6] dark:hover:text-[#00e5ff] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                Dasbor
-              </button>
-            )}
-            {userProfile &&
-              (userProfile.role === 'super_admin' || userProfile.role === 'admin') && (
-                <button
-                  type="button"
-                  onClick={onOpenAdminDashboard}
-                  className="hover:text-[#3178c6] dark:hover:text-[#00e5ff] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  Admin
-                </button>
-              )}
             <button
               type="button"
               onClick={onToggleTheme}
@@ -410,12 +458,11 @@ export function HomeView({
             </button>
           </nav>
 
-          {/* Zone 3: 1 primary action */}
           {userProfile ? (
             <button
               type="button"
               onClick={onOpenUserDashboard}
-              className="px-4 py-2 min-h-[40px] text-xs font-bold text-white bg-[#3178c6] hover:bg-[#2563eb] dark:text-[#07090d] dark:bg-[#00e5ff] dark:hover:bg-[#38e8ff] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums neon-cta-glow"
+              className="px-4 py-2 min-h-[40px] text-xs font-semibold text-white bg-[#3178c6] hover:bg-[#2563eb] dark:text-[#07090d] dark:bg-[#00e5ff] dark:hover:bg-[#38e8ff] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
             >
               {creditBalance ? `${creditBalance.balance.toFixed(0)} kredit` : userProfile.displayName}
             </button>
@@ -423,15 +470,36 @@ export function HomeView({
             <button
               type="button"
               onClick={onSignIn}
-              className="px-4 py-2 min-h-[40px] text-xs font-bold text-white bg-[#3178c6] hover:bg-[#2563eb] dark:text-[#07090d] dark:bg-[#00e5ff] dark:hover:bg-[#38e8ff] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer neon-cta-glow"
+              className="px-4 py-2 min-h-[40px] text-xs font-semibold text-white bg-[#3178c6] hover:bg-[#2563eb] dark:text-[#07090d] dark:bg-[#00e5ff] dark:hover:bg-[#38e8ff] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Masuk
+              Mulai Gratis
             </button>
           )}
         </div>
 
-        {/* Compact mobile navigation strip (keeps total sticky height <= 15% viewport) */}
-        <div className="md:hidden border-t border-slate-900/8 dark:border-[#38bdf8]/12 px-4 py-2 flex items-center gap-4 text-xs font-semibold text-slate-600 dark:text-slate-300 overflow-x-auto">
+        {/* Compact mobile navigation strip */}
+        <div className="md:hidden border-t border-slate-900/8 dark:border-white/10 px-4 py-2 flex items-center gap-4 text-xs font-medium text-slate-600 dark:text-slate-300 overflow-x-auto">
+          <button
+            type="button"
+            onClick={() => scrollTo('pembaruan')}
+            className="hover:text-[#3178c6] dark:hover:text-[#00e5ff] cursor-pointer whitespace-nowrap shrink-0"
+          >
+            Pembaruan
+          </button>
+          <button
+            type="button"
+            onClick={() => scrollTo('proyek')}
+            className="hover:text-[#3178c6] dark:hover:text-[#00e5ff] cursor-pointer whitespace-nowrap shrink-0"
+          >
+            Proyek
+          </button>
+          <button
+            type="button"
+            onClick={() => scrollTo('fitur')}
+            className="hover:text-[#3178c6] dark:hover:text-[#00e5ff] cursor-pointer whitespace-nowrap shrink-0"
+          >
+            Kemampuan
+          </button>
           <button
             type="button"
             onClick={() => onOpenPlayground()}
@@ -439,29 +507,6 @@ export function HomeView({
           >
             Playground
           </button>
-          <button
-            type="button"
-            onClick={() => scrollTo('fitur')}
-            className="hover:text-[#3178c6] dark:hover:text-[#00e5ff] cursor-pointer whitespace-nowrap shrink-0"
-          >
-            Fitur
-          </button>
-          <button
-            type="button"
-            onClick={() => scrollTo('templates')}
-            className="hover:text-[#3178c6] dark:hover:text-[#00e5ff] cursor-pointer whitespace-nowrap shrink-0"
-          >
-            Templat
-          </button>
-          {userProfile && (
-            <button
-              type="button"
-              onClick={onOpenUserDashboard}
-              className="hover:text-[#3178c6] dark:hover:text-[#00e5ff] cursor-pointer whitespace-nowrap shrink-0"
-            >
-              Dasbor
-            </button>
-          )}
           {userProfile &&
             (userProfile.role === 'super_admin' || userProfile.role === 'admin') && (
               <button
@@ -485,47 +530,74 @@ export function HomeView({
 
       <main id="top" className="flex-1">
         {/* Hero Split Section */}
-        <section className="vibe-hero-surface border-b border-slate-900/10 dark:border-[#38bdf8]/15">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-14 lg:py-20">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
-              {/* Left: Headline + Dual-Mode Composer */}
-              <div className="lg:col-span-7 min-w-0 flex flex-col justify-between gap-7 sm:gap-8">
+        <section className="vibe-hero-surface border-b border-slate-900/10 dark:border-white/10">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-16 lg:py-20">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-stretch">
+              {/* Left: Editorial Headline + Dual-Mode Composer */}
+              <div className="lg:col-span-7 min-w-0 flex flex-col justify-between gap-8">
                 <div>
-                  <p className="text-xs sm:text-sm font-medium text-[#3178c6] dark:text-[#00e5ff] mb-3 font-mono tracking-tight">
-                    Web · Aplikasi · Game · Playground AI
+                  <p className="text-xs sm:text-sm font-medium text-[#3178c6] dark:text-[#00e5ff] mb-3 tracking-wide">
+                    Multi-Engine Builder · 11 Runtime · 92 Skill Game Dev · 15 Skill Engineering
                   </p>
                   <h1
-                    className="font-mono font-bold tracking-[-0.03em] leading-[1.12] text-[#0f172a] dark:text-white"
+                    className="font-bold tracking-[-0.03em] leading-[1.08] text-[#0f172a] dark:text-white"
                     style={{
-                      fontSize: 'clamp(1.85rem, 3.85vw, 3.25rem)',
+                      fontSize: 'clamp(2.25rem, 4.2vw, 3.65rem)',
                       textWrap: 'balance',
                     }}
                   >
-                    Ketik ide liar. Jadi{' '}
-                    <span className="text-[#3178c6] dark:text-[#00e5ff]">web, app &amp; game</span>{' '}
-                    beneran.
+                    Bangun web, aplikasi, dan game{' '}
+                    <span className="text-[#3178c6] dark:text-[#00e5ff]">2D hingga 3D</span> dalam
+                    satu ruang kerja.
                   </h1>
-                  <p className="mt-4 text-sm sm:text-[15px] font-mono text-slate-600 dark:text-slate-300 max-w-xl leading-relaxed">
-                    Dari satu kalimat absurd di kepala langsung jadi aplikasi kepake atau game bikin lupa waktu. Intip blueprint AI-nya dulu — kalau udah sreg, langsung meluncur.
+                  <p className="mt-4 text-[15px] sm:text-base text-slate-600 dark:text-slate-300 max-w-xl leading-relaxed">
+                    Tulis ide Anda atau buka langsung proyek asli di bawah. Jalankan React, Three.js
+                    r184, Phaser 3.90, dan PixiJS v8 secara bersamaan lalu ekspor sebagai ZIP siap
+                    pakai.
                   </p>
+                  <div className="mt-6 flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (userProfile) {
+                          promptRef.current?.focus();
+                          return;
+                        }
+                        onSignIn();
+                      }}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 min-h-[44px] text-sm font-semibold text-white bg-[#3178c6] hover:bg-[#2563eb] dark:text-[#07090d] dark:bg-[#00e5ff] dark:hover:bg-[#38e8ff] rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <span>{userProfile ? 'Buat Proyek Baru' : 'Mulai Gratis'}</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => scrollTo('proyek')}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] text-sm font-semibold text-[#0f172a] dark:text-white border border-slate-900/15 dark:border-white/20 hover:border-[#3178c6] dark:hover:border-[#00e5ff] hover:text-[#3178c6] dark:hover:text-[#00e5ff] rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <span>Lihat proyek asli</span>
+                    </button>
+                    <span className="text-xs text-slate-500 dark:text-slate-400 sm:ml-1">
+                      Tanpa kartu kredit
+                    </span>
+                  </div>
                 </div>
 
                 {/* Dual-Mode Interactive Composer */}
                 <div>
                   <form
                     onSubmit={handleSubmit}
-                    className="bg-white dark:bg-[#0c111a] border border-slate-900/15 dark:border-[#38bdf8]/22 rounded-2xl focus-within:border-[#3178c6] dark:focus-within:border-[#00e5ff] focus-within:shadow-[0_0_26px_-6px_rgba(49,120,198,0.32)] dark:focus-within:shadow-[0_0_26px_-6px_rgba(0,229,255,0.32)] transition-all overflow-hidden"
+                    className="bg-white dark:bg-[#0c111a] border border-slate-900/15 dark:border-white/15 rounded-2xl focus-within:border-[#3178c6] dark:focus-within:border-[#00e5ff] transition-colors overflow-hidden"
                   >
-                    {/* Segmented Mode Tabs */}
                     <div className="px-3 sm:px-4 pt-3 pb-2 border-b border-slate-900/8 dark:border-white/8 flex items-center justify-between gap-3">
-                      <div className="inline-flex items-center p-1 rounded-xl bg-[#eef3f9] dark:bg-[#07090d] border border-slate-900/6 dark:border-white/8">
+                      <div className="inline-flex items-center p-1 rounded-xl bg-[#eef3f9] dark:bg-[#07090d]">
                         <button
                           type="button"
                           onClick={() => {
                             setComposerMode('build');
                             setErrorMsg('');
                           }}
-                          className={`px-3 sm:px-3.5 py-1.5 min-h-[34px] text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                          className={`px-3.5 py-1.5 min-h-[34px] text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                             composerMode === 'build'
                               ? 'bg-[#3178c6] text-white dark:bg-[#00e5ff] dark:text-[#07090d]'
                               : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -539,7 +611,7 @@ export function HomeView({
                             setComposerMode('chat');
                             setErrorMsg('');
                           }}
-                          className={`px-3 sm:px-3.5 py-1.5 min-h-[34px] text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                          className={`px-3.5 py-1.5 min-h-[34px] text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                             composerMode === 'chat'
                               ? 'bg-[#0f172a] text-white dark:bg-[#3178c6] dark:text-white'
                               : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -548,14 +620,16 @@ export function HomeView({
                           Playground AI
                         </button>
                       </div>
-                      <span className="hidden sm:inline text-xs font-mono text-slate-400 dark:text-slate-500">
-                        {composerMode === 'build' ? 'Mode builder' : 'Mode ngobrol'}
+                      <span className="hidden sm:inline text-xs text-slate-500 dark:text-slate-400">
+                        {composerMode === 'build'
+                          ? 'Review blueprint sebelum build'
+                          : 'Diskusi & brainstorming bebas'}
                       </span>
                     </div>
 
                     {composerMode === 'build' && attachment && (
                       <div className="px-4 pt-3">
-                        <div className="inline-flex items-center gap-2.5 bg-[#f4f8fc] dark:bg-[#131b29] border border-slate-900/12 dark:border-[#38bdf8]/20 rounded-lg p-1.5 pr-2.5">
+                        <div className="inline-flex items-center gap-2.5 bg-[#f4f8fc] dark:bg-[#131b29] border border-slate-900/12 dark:border-white/15 rounded-lg p-1.5 pr-2.5">
                           <img
                             src={attachment.dataUrl}
                             alt={attachment.name}
@@ -587,10 +661,10 @@ export function HomeView({
                       rows={3}
                       placeholder={
                         composerMode === 'build'
-                          ? 'Drop ide lu di sini — mis. game arcade neon, aplikasi catat jajan Rupiah, atau web portofolio aesthetic...'
-                          : 'Spill pertanyaan ngoding, debug error yang bikin pusing, atau brainstorming ide baru...'
+                          ? 'Contoh: Buat game balap 3D drift malam dengan efek lampu volumetrik, atau aplikasi SaaS kasir multi-cabang...'
+                          : 'Tanyakan ide game, debugging kode, arsitektur runtime, atau review konsep aplikasi...'
                       }
-                      className="w-full px-4 sm:px-5 pt-4 pb-2 bg-transparent font-mono text-sm text-[#0f172a] dark:text-[#eef4fb] placeholder:text-slate-400 dark:placeholder:text-slate-500 resize-none focus:outline-none leading-relaxed"
+                      className="w-full px-4 sm:px-5 pt-4 pb-2 bg-transparent text-sm text-[#0f172a] dark:text-[#eef4fb] placeholder:text-slate-400 dark:placeholder:text-slate-500 resize-none focus:outline-none leading-relaxed"
                     />
 
                     <div className="px-3 sm:px-4 pb-3.5 pt-2 flex flex-wrap items-center justify-between gap-3">
@@ -610,25 +684,25 @@ export function HomeView({
                               className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-[#eef3f9] dark:hover:bg-[#131b29] rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
                             >
                               <ImagePlus className="w-4 h-4" />
-                              <span>Drop sketsa</span>
+                              <span>Lampirkan sketsa</span>
                             </button>
                           </>
                         ) : (
                           <span className="text-xs text-slate-500 dark:text-slate-400">
-                            Pilih vibe obrolan: Coding, Santai, Konten, atau Riset
+                            Mode: Coding, Santai, Konten, atau Riset
                           </span>
                         )}
                       </div>
 
                       <button
                         type="submit"
-                        className={`inline-flex items-center gap-2 px-4 py-2 min-h-[40px] text-sm font-bold rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0 neon-cta-glow ${
+                        className={`inline-flex items-center gap-2 px-5 py-2 min-h-[40px] text-sm font-semibold rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                           composerMode === 'build'
                             ? 'bg-[#3178c6] hover:bg-[#2563eb] text-white dark:bg-[#00e5ff] dark:hover:bg-[#38e8ff] dark:text-[#07090d]'
                             : 'bg-[#0f172a] hover:bg-[#1e293b] text-white dark:bg-[#3178c6] dark:hover:bg-[#2563eb]'
                         }`}
                       >
-                        <span>{composerMode === 'build' ? 'Gas bikin' : 'Gaskeun chat'}</span>
+                        <span>{composerMode === 'build' ? 'Mulai bangun' : 'Buka obrolan'}</span>
                         <ArrowUp className="w-4 h-4" />
                       </button>
                     </div>
@@ -640,7 +714,6 @@ export function HomeView({
                     </p>
                   )}
 
-                  {/* Quick Prompt Links */}
                   <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-xs text-slate-600 dark:text-slate-400">
                     {quickStarters.map((suggestion) => (
                       <button
@@ -651,22 +724,18 @@ export function HomeView({
                           setErrorMsg('');
                           promptRef.current?.focus();
                         }}
-                        className="hover:text-[#3178c6] dark:hover:text-[#00e5ff] underline underline-offset-4 decoration-slate-400/40 dark:decoration-[#38bdf8]/30 hover:decoration-current transition-colors cursor-pointer max-w-full sm:max-w-[260px] truncate"
+                        className="hover:text-[#3178c6] dark:hover:text-[#00e5ff] underline underline-offset-4 decoration-slate-400/40 dark:decoration-white/25 hover:decoration-current transition-colors cursor-pointer max-w-full sm:max-w-[260px] truncate"
                       >
                         {suggestion.split(' dengan ')[0]}
                       </button>
                     ))}
                   </div>
-                  <p className="mt-3.5 text-xs font-mono text-slate-500 dark:text-slate-400">
-                    Bayar dengan QRIS tanpa kartu kredit.
-                  </p>
                 </div>
               </div>
 
-              {/* Right: Interactive Terminal & Code Showcase */}
+              {/* Right: Interactive Multi-Engine Terminal Showcase */}
               <div className="lg:col-span-5 min-w-0 flex flex-col">
-                <div className="flex-1 rounded-2xl bg-[#080d16] text-slate-100 border border-[#3178c6]/40 dark:border-[#00e5ff]/30 neon-ts-glow overflow-hidden flex flex-col">
-                  {/* Tab bar */}
+                <div className="flex-1 rounded-2xl bg-[#080d16] text-slate-100 border border-[#3178c6]/35 dark:border-[#00e5ff]/25 overflow-hidden flex flex-col">
                   <div className="px-3 sm:px-4 py-2.5 border-b border-white/10 bg-[#0b1220] flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1 overflow-x-auto min-w-0">
                       {TS_SNIPPET_TABS.map((tab) => (
@@ -679,8 +748,8 @@ export function HomeView({
                           }}
                           className={`px-3 py-1.5 text-xs font-mono rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                             activeCodeTab === tab.id
-                              ? 'bg-[#3178c6]/30 text-[#00e5ff] border border-[#00e5ff]/35'
-                              : 'text-slate-400 hover:text-white border border-transparent'
+                              ? 'bg-[#3178c6]/30 text-[#00e5ff]'
+                              : 'text-slate-400 hover:text-white'
                           }`}
                         >
                           {tab.filename}
@@ -708,7 +777,6 @@ export function HomeView({
                     </button>
                   </div>
 
-                  {/* Code Body */}
                   <div className="flex-1 p-4 sm:p-5 overflow-x-auto font-mono text-[12px] sm:text-[13px] leading-relaxed">
                     <pre className="min-w-max">
                       <code>
@@ -730,109 +798,398 @@ export function HomeView({
                     </pre>
                   </div>
 
-                  {/* Quiet Footer Meta inside showcase */}
-                  <div className="px-4 py-3 border-t border-white/10 bg-[#0b1220] flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-slate-400">
+                  <div className="px-4 py-3 border-t border-white/10 bg-[#0b1220] flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
                     <span>{selectedSnippet.summary}</span>
-                    <span className="text-[#00e5a3]">siap jalan</span>
+                    <button
+                      type="button"
+                      onClick={() => scrollTo('proyek')}
+                      className="font-medium text-[#00e5ff] hover:underline cursor-pointer"
+                    >
+                      Lihat proyek asli
+                    </button>
                   </div>
                 </div>
+              </div>
+            </div>
+
+            {/* Key Platform Metrics Row (Full Width below hero split) */}
+            <div className="mt-10 pt-8 border-t border-slate-900/10 dark:border-white/10 grid grid-cols-2 md:grid-cols-4 gap-6">
+              <div>
+                <p className="text-2xl sm:text-3xl font-bold font-mono tabular-nums text-[#0f172a] dark:text-white">
+                  11
+                </p>
+                <p className="mt-1 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
+                  Target runtime web, 2D, 3D &amp; API
+                </p>
+              </div>
+              <div>
+                <p className="text-2xl sm:text-3xl font-bold font-mono tabular-nums text-[#0f172a] dark:text-white">
+                  92
+                </p>
+                <p className="mt-1 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
+                  Skill game dev terverifikasi otomatis
+                </p>
+              </div>
+              <div>
+                <p className="text-2xl sm:text-3xl font-bold font-mono tabular-nums text-[#0f172a] dark:text-white">
+                  15
+                </p>
+                <p className="mt-1 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
+                  Skill engineering &amp; verifikasi kode
+                </p>
+              </div>
+              <div>
+                <p className="text-2xl sm:text-3xl font-bold font-mono tabular-nums text-[#0f172a] dark:text-white">
+                  {GAME_STARTER_TEMPLATES.length + STARTER_TEMPLATES.length}
+                </p>
+                <p className="mt-1 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
+                  Proyek asli siap buka &amp; remix
+                </p>
               </div>
             </div>
           </div>
         </section>
 
-        {/* Recent Saved Projects */}
-        {projects.length > 0 && (
-          <section
-            id="recent"
-            className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-16 border-b border-slate-900/10 dark:border-white/10"
-          >
-            <div className="flex flex-wrap items-baseline justify-between gap-3 mb-6">
-              <h2 className="text-2xl font-bold tracking-tight text-[#0f172a] dark:text-white">
-                Karya terakhirmu
+        {/* Latest Updates / Pembaruan Terbaru */}
+        <section
+          id="pembaruan"
+          className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 sm:py-20 border-b border-slate-900/10 dark:border-white/10"
+        >
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-10">
+            <div>
+              <p className="text-xs font-medium text-[#3178c6] dark:text-[#00e5ff] mb-2">
+                Catatan Rilis Platform
+              </p>
+              <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#0f172a] dark:text-white">
+                Pembaruan terbaru
               </h2>
-              <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                {projects.length} tersimpan aman
-              </span>
+            </div>
+            <p className="text-sm text-slate-600 dark:text-slate-400 max-w-md leading-relaxed">
+              Peningkatan nyata pada runtime multi-engine, shader 3D, kualitas kode, dan sistem
+              ekspor proyek yang langsung aktif di builder ini.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-x-10 gap-y-8">
+            {PLATFORM_UPDATES.map((item) => (
+              <article
+                key={item.index}
+                className="pt-5 border-t border-slate-900/12 dark:border-white/12 flex flex-col justify-between gap-3"
+              >
+                <div>
+                  <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 mb-2">
+                    <span className="font-mono tabular-nums text-[#3178c6] dark:text-[#00e5ff] font-semibold">
+                      {item.index}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>{item.date}</span>
+                  </div>
+                  <h3 className="text-lg sm:text-xl font-bold tracking-tight text-[#0f172a] dark:text-white">
+                    {item.title}
+                  </h3>
+                  <p className="mt-2 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                    {item.summary}
+                  </p>
+                </div>
+                <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                  {item.detail}
+                </p>
+              </article>
+            ))}
+          </div>
+        </section>
+
+        {/* Real Projects & Starter Templates Showcase */}
+        <section
+          id="proyek"
+          className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 sm:py-20 border-b border-slate-900/10 dark:border-white/10"
+        >
+          {/* User's Saved Real Projects */}
+          {projects.length > 0 && (
+            <div className="mb-14 pb-12 border-b border-slate-900/10 dark:border-white/10">
+              <div className="flex flex-wrap items-baseline justify-between gap-3 mb-6">
+                <div>
+                  <p className="text-xs font-medium text-[#3178c6] dark:text-[#00e5ff] mb-1">
+                    Ruang Kerja Pribadi
+                  </p>
+                  <h2 className="text-2xl font-bold tracking-tight text-[#0f172a] dark:text-white">
+                    Proyek tersimpan Anda
+                  </h2>
+                </div>
+                <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                  {projects.length} proyek aktif
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                {projects.map((proj) => (
+                  <article
+                    key={proj.id}
+                    onClick={() => onOpenProject(proj)}
+                    className="group bg-white dark:bg-[#0c111a] border border-slate-900/10 dark:border-white/10 hover:border-[#3178c6] dark:hover:border-[#00e5ff] rounded-2xl p-5 flex flex-col justify-between gap-4 cursor-pointer transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-start justify-between gap-3">
+                        <h3 className="text-base font-bold text-[#0f172a] dark:text-white group-hover:text-[#3178c6] dark:group-hover:text-[#00e5ff] transition-colors truncate">
+                          {proj.name}
+                        </h3>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteProject(proj.id);
+                          }}
+                          className="text-slate-400 hover:text-red-600 dark:hover:text-red-400 p-1 -m-1 rounded transition-colors cursor-pointer shrink-0"
+                          aria-label={`Hapus ${proj.name}`}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                      <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400 line-clamp-2 leading-relaxed">
+                        {proj.description || 'Web, aplikasi, atau game yang sedang Anda bangun.'}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center justify-between pt-3 border-t border-slate-900/8 dark:border-white/8 text-xs text-slate-500 dark:text-slate-400">
+                      <div className="flex items-center gap-2 font-mono tabular-nums">
+                        <span>{Object.keys(proj.files).length} file</span>
+                        <span aria-hidden="true">·</span>
+                        <span>v{proj.versions.length || 1}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{formatRelativeTime(proj.updatedAt)}</span>
+                      </div>
+                      <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform shrink-0" />
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Header + Filterable Tabs */}
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-5 mb-8">
+            <div>
+              <p className="text-xs font-medium text-[#3178c6] dark:text-[#00e5ff] mb-2">
+                Galeri Proyek Asli
+              </p>
+              <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#0f172a] dark:text-white">
+                Buka dan mainkan langsung
+              </h2>
+              <p className="mt-2 text-sm sm:text-base text-slate-600 dark:text-slate-400 max-w-xl">
+                Semua proyek di bawah menggunakan kode asli yang langsung terkompilasi di pratinjau,
+                lolos pengujian QA otomatis, dan siap dimodifikasi.
+              </p>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-              {projects.map((proj) => (
-                <article
-                  key={proj.id}
-                  onClick={() => onOpenProject(proj)}
-                  className="group bg-white dark:bg-[#0c111a] border border-slate-900/10 dark:border-white/10 hover:border-[#3178c6] dark:hover:border-[#00e5ff] rounded-2xl p-5 flex flex-col justify-between gap-4 cursor-pointer transition-colors"
+            <div className="inline-flex items-center p-1 rounded-xl bg-slate-200/70 dark:bg-[#0c111a] self-start">
+              {(
+                [
+                  { id: 'all', label: 'Semua' },
+                  { id: 'game-3d', label: 'Game 3D' },
+                  { id: 'game-2d', label: 'Game 2D' },
+                  { id: 'web', label: 'Web & App' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setProjectFilter(tab.id)}
+                  className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    projectFilter === tab.id
+                      ? 'bg-white dark:bg-[#192334] text-[#0f172a] dark:text-white shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-[#0f172a] dark:hover:text-white'
+                  }`}
                 >
-                  <div className="min-w-0">
-                    <div className="flex items-start justify-between gap-3">
-                      <h3 className="text-base font-bold text-[#0f172a] dark:text-white group-hover:text-[#3178c6] dark:group-hover:text-[#00e5ff] transition-colors truncate">
-                        {proj.name}
-                      </h3>
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Real Multi-Engine Game Projects with Bespoke Artwork */}
+          {onOpenGameTemplate && filteredGameProjects.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-10">
+              {filteredGameProjects.map((gtpl) => {
+                const artUrl = GAME_ARTWORK_BY_ID[gtpl.id];
+                const imgFailed = failedArtIds[gtpl.id];
+                return (
+                  <article
+                    key={gtpl.id}
+                    className="group bg-white dark:bg-[#0c111a] border border-slate-900/10 dark:border-white/12 hover:border-[#3178c6] dark:hover:border-[#00e5ff] rounded-2xl overflow-hidden flex flex-col transition-colors"
+                  >
+                    <div className="aspect-[16/9] w-full bg-[#090f18] relative overflow-hidden">
+                      {artUrl && !imgFailed ? (
+                        <img
+                          src={artUrl}
+                          alt={`Tampilan proyek game ${gtpl.name} berbasis ${runtimeDisplayLabel(gtpl.runtime)}`}
+                          referrerPolicy="no-referrer"
+                          onError={() =>
+                            setFailedArtIds((prev) => ({ ...prev, [gtpl.id]: true }))
+                          }
+                          className="w-full h-full object-cover object-center group-hover:scale-[1.03] transition-transform duration-300"
+                        />
+                      ) : (
+                        <div className="w-full h-full bg-gradient-to-br from-[#0b1220] via-[#1d3b66] to-[#00a8cc] flex items-center justify-center p-6">
+                          <span className="text-lg font-bold text-white/90 text-center">
+                            {gtpl.name}
+                          </span>
+                        </div>
+                      )}
+                      <div className="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/75 via-black/30 to-transparent" />
+                      <div className="absolute inset-x-4 bottom-3 flex items-center justify-between gap-2 text-xs text-white/90">
+                        <span className="font-medium">{gtpl.genreLabel}</span>
+                        <span className="font-mono tabular-nums">
+                          {runtimeDisplayLabel(gtpl.runtime)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="p-5 sm:p-6 flex-1 flex flex-col justify-between gap-5">
+                      <div>
+                        <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums mb-1.5">
+                          <span>{Object.keys(gtpl.files).length} file sumber</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{gtpl.skillsUsed.length} skill aktif</span>
+                        </div>
+                        <h3 className="text-lg sm:text-xl font-bold text-[#0f172a] dark:text-white">
+                          {gtpl.name}
+                        </h3>
+                        <p className="mt-2 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                          {gtpl.summary}
+                        </p>
+                      </div>
+
                       <button
                         type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onDeleteProject(proj.id);
-                        }}
-                        className="text-slate-400 hover:text-red-600 dark:hover:text-red-400 p-1 -m-1 rounded transition-colors cursor-pointer shrink-0"
-                        aria-label={`Hapus ${proj.name}`}
+                        onClick={() => onOpenGameTemplate(gtpl)}
+                        className="inline-flex items-center justify-between w-full px-4 py-2.5 min-h-[42px] text-sm font-semibold text-white bg-[#0f172a] hover:bg-[#3178c6] dark:bg-[#00e5ff] dark:text-[#07090d] dark:hover:bg-[#38e8ff] rounded-xl transition-colors cursor-pointer"
                       >
-                        <Trash2 className="w-4 h-4" />
+                        <span>Buka di Game Studio</span>
+                        <ArrowRight className="w-4 h-4" />
                       </button>
                     </div>
-                    <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400 line-clamp-2 leading-relaxed">
-                      {proj.description || 'Web, aplikasi, atau game hasil racikan AI.'}
-                    </p>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Real Web & App Starter Templates */}
+          {showWebTemplates && (
+            <div id="templates" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
+              {STARTER_TEMPLATES.map((template, idx) => (
+                <article
+                  key={template.id}
+                  className="bg-white dark:bg-[#0c111a] border border-slate-900/10 dark:border-white/12 hover:border-[#3178c6] dark:hover:border-[#00e5ff] rounded-2xl overflow-hidden flex flex-col transition-colors"
+                >
+                  <div className="h-32 bg-[#eaf1f8] dark:bg-[#090f18] border-b border-slate-900/8 dark:border-white/10 p-4 flex flex-col justify-between">
+                    <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                      <span>{template.category}</span>
+                      <span className="font-mono tabular-nums">
+                        {Object.keys(template.files).length} file
+                      </span>
+                    </div>
+                    {idx === 0 && (
+                      <div className="grid grid-cols-3 gap-2 items-end">
+                        <div className="col-span-1 h-12 rounded-lg bg-white dark:bg-[#101827] border border-slate-900/10 dark:border-white/10 flex items-center justify-center">
+                          <div className="w-7 h-7 rounded-full border-2 border-[#3178c6] dark:border-[#00e5ff] border-t-transparent" />
+                        </div>
+                        <div className="col-span-2 h-12 rounded-lg bg-white dark:bg-[#101827] border border-slate-900/10 dark:border-white/10 p-2 flex flex-col justify-between">
+                          <span className="h-2 w-16 rounded bg-slate-300 dark:bg-slate-600" />
+                          <span className="h-2 w-24 rounded bg-[#3178c6]/60 dark:bg-[#00e5ff]/60" />
+                        </div>
+                      </div>
+                    )}
+                    {idx === 1 && (
+                      <div className="grid grid-cols-3 gap-2">
+                        {[2, 1, 2].map((count, col) => (
+                          <div
+                            key={col}
+                            className="rounded-lg bg-white/80 dark:bg-[#101827] p-1.5 space-y-1 border border-slate-900/6 dark:border-white/10"
+                          >
+                            {Array.from({ length: count }).map((_, row) => (
+                              <div
+                                key={row}
+                                className="h-4 rounded bg-slate-100 dark:bg-[#172338]"
+                              />
+                            ))}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {idx === 2 && (
+                      <div className="rounded-lg bg-white dark:bg-[#101827] border border-slate-900/10 dark:border-white/10 p-3 space-y-1.5">
+                        <div className="flex justify-between">
+                          <span className="h-2 w-20 rounded bg-[#0f172a] dark:bg-white/80" />
+                          <span className="h-2 w-10 rounded bg-[#3178c6]/60 dark:bg-[#00e5ff]/70" />
+                        </div>
+                        <div className="h-px bg-slate-200 dark:bg-white/10" />
+                        <div className="flex justify-between">
+                          <span className="h-1.5 w-24 rounded bg-slate-300 dark:bg-slate-600" />
+                          <span className="h-1.5 w-8 rounded bg-slate-300 dark:bg-slate-600" />
+                        </div>
+                      </div>
+                    )}
                   </div>
 
-                  <div className="flex items-center justify-between pt-3 border-t border-slate-900/8 dark:border-white/8 text-xs text-slate-500 dark:text-slate-400">
-                    <div className="flex items-center gap-2 tabular-nums">
-                      <span>{Object.keys(proj.files).length} file</span>
-                      <span aria-hidden="true">·</span>
-                      <span>v{proj.versions.length || 1}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{formatRelativeTime(proj.updatedAt)}</span>
+                  <div className="p-5 flex-1 flex flex-col justify-between gap-4">
+                    <div>
+                      <h3 className="text-base font-bold text-[#0f172a] dark:text-white">
+                        {template.name}
+                      </h3>
+                      <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                        {template.summary}
+                      </p>
                     </div>
-                    <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform shrink-0" />
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenTemplate(template)}
+                      className="inline-flex items-center justify-between w-full px-4 py-2.5 min-h-[42px] text-sm font-semibold text-[#0f172a] dark:text-white bg-[#f4f8fc] dark:bg-[#101827] hover:bg-[#3178c6] hover:text-white dark:hover:bg-[#00e5ff] dark:hover:text-[#07090d] border border-slate-900/10 dark:border-white/12 rounded-xl transition-colors cursor-pointer"
+                    >
+                      <span>Buka templat</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
                   </div>
                 </article>
               ))}
             </div>
-          </section>
-        )}
+          )}
+        </section>
 
-        {/* Asymmetric Bento Capabilities */}
+        {/* Capabilities Bento Section */}
         <section
           id="fitur"
-          className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 sm:py-20 border-b border-slate-900/10 dark:border-white/10"
+          className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 sm:py-20"
         >
           <div className="mb-8 sm:mb-10">
-            <h2 className="font-mono text-2xl sm:text-3xl font-bold tracking-tight text-[#0f172a] dark:text-white">
-              Dari wacana jadi karya nyata
+            <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#0f172a] dark:text-white">
+              Alur kerja dari ide ke rilis
             </h2>
             <p className="mt-2 text-sm sm:text-base text-slate-600 dark:text-slate-400 max-w-2xl leading-relaxed">
-              Stop nyimpen ide di catatan HP doang. Rancang web berkarakter, aplikasi super guna, sampai game mini bikin nagih — cek rencana AI-nya dulu biar nggak meleset, baru rilis sepuasnya.
+              Setiap tahap dirancang agar Anda tetap memegang kendali penuh: diskusikan ide, setujui
+              rencana AI, jalankan banyak runtime bersamaan, lalu publikasikan atau ekspor.
             </p>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {/* Card 01: Wide — AI Playground + Neon visual */}
-            <article className="md:col-span-2 bg-white dark:bg-[#0c111a] border border-slate-900/10 dark:border-[#38bdf8]/18 rounded-2xl overflow-hidden grid grid-cols-1 sm:grid-cols-5 items-stretch">
+            <article className="md:col-span-2 bg-white dark:bg-[#0c111a] border border-slate-900/10 dark:border-white/12 rounded-2xl overflow-hidden grid grid-cols-1 sm:grid-cols-5 items-stretch">
               <div className="sm:col-span-3 p-6 sm:p-8 flex flex-col justify-between gap-6">
                 <div>
                   <p className="text-xs font-mono text-[#3178c6] dark:text-[#00e5ff] mb-2">01</p>
-                  <h3 className="font-mono text-xl sm:text-2xl font-bold tracking-tight text-[#0f172a] dark:text-white">
-                    Ruang ngulik ide sebelum dieksekusi
+                  <h3 className="text-xl sm:text-2xl font-bold tracking-tight text-[#0f172a] dark:text-white">
+                    Playground AI sebelum membangun
                   </h3>
                   <p className="mt-2.5 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                    Brainstorming alur cerita game, fitur aplikasi, atau bedah kode bareng BankAI &amp; Gemini. Begitu konsepnya klik, tinggal lempar jadi karya siap jalan sekali pencet.
+                    Matangkan alur aplikasi, mekanik game, atau struktur database bersama model AI
+                    pilihan Anda, lalu kirim langsung ke builder saat sudah sesuai.
                   </p>
                 </div>
                 <div>
                   <button
                     type="button"
                     onClick={() => onOpenPlayground()}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] text-sm font-bold text-white bg-[#3178c6] hover:bg-[#2563eb] dark:text-[#07090d] dark:bg-[#00e5ff] dark:hover:bg-[#38e8ff] rounded-xl transition-colors cursor-pointer whitespace-nowrap neon-cta-glow"
+                    className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] text-sm font-semibold text-white bg-[#3178c6] hover:bg-[#2563eb] dark:text-[#07090d] dark:bg-[#00e5ff] dark:hover:bg-[#38e8ff] rounded-xl transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <MessageSquareText className="w-4 h-4" />
                     <span>Masuk Playground</span>
@@ -843,7 +1200,7 @@ export function HomeView({
                 {!studioImgFailed ? (
                   <img
                     src={NEON_TS_STUDIO_IMG}
-                    alt="Ilustrasi arsitektur 3D lapisan kaca dan titanium gelap dengan aksen cahaya biru dan cyan"
+                    alt="Ruang kerja pengembangan digital modern dengan aksen pencahayaan biru dan cyan"
                     referrerPolicy="no-referrer"
                     onError={() => setStudioImgFailed(true)}
                     className="w-full h-full object-cover object-center"
@@ -854,219 +1211,100 @@ export function HomeView({
               </div>
             </article>
 
-            {/* Card 02: Compact — Visual Element Inspector */}
-            <article className="bg-[#0b1220] text-slate-100 border border-[#3178c6]/35 rounded-2xl p-6 sm:p-7 flex flex-col justify-between gap-6">
+            <article className="bg-[#0b1220] text-slate-100 border border-[#3178c6]/30 rounded-2xl p-6 sm:p-7 flex flex-col justify-between gap-6">
               <div>
                 <p className="text-xs font-mono text-[#00e5ff] mb-2">02</p>
-                <h3 className="font-mono text-xl font-bold tracking-tight">
-                  Tunjuk pakai kursor, langsung berubah
+                <h3 className="text-xl font-bold tracking-tight">
+                  Edit visual langsung di pratinjau
                 </h3>
                 <p className="mt-2.5 text-sm text-slate-300 leading-relaxed">
-                  Nggak perlu scroll ribuan baris kode buat geser satu tombol. Klik elemennya langsung di layar pratinjau, ketik maumu, beres.
+                  Klik elemen di layar pratinjau untuk mengubah tata letak, warna, atau interaksi
+                  tanpa mencari baris kode secara manual.
                 </p>
               </div>
-              <p className="text-xs text-[#60a5fa] font-mono">
-                Desktop · Tablet · Mobile
-              </p>
+              <p className="text-xs text-[#7dd3fc]">Desktop · Tablet · Mobile</p>
             </article>
 
-            {/* Card 03: Compact — Auto Error Fix */}
-            <article className="bg-[#3178c6] text-white border border-[#3178c6] rounded-2xl p-6 sm:p-7 flex flex-col justify-between gap-6">
+            <article className="bg-[#3178c6] text-white rounded-2xl p-6 sm:p-7 flex flex-col justify-between gap-6">
               <div>
                 <p className="text-xs font-mono text-[#bae6fd] mb-2">03</p>
-                <h3 className="font-mono text-xl font-bold tracking-tight">
-                  Error nongol? Auto diberesin
+                <h3 className="text-xl font-bold tracking-tight">
+                  QA &amp; perbaikan error otomatis
                 </h3>
                 <p className="mt-2.5 text-sm text-white/90 leading-relaxed">
-                  Pas aplikasi atau game lu lagi dites terus ada bug nyempil, konsol pintar langsung nangkep dan nyiapin tombol perbaikan instan.
+                  Audit kompatibilitas engine, tangkap error runtime, dan jalankan perbaikan cepat
+                  sebelum proyek dirilis ke publik.
                 </p>
               </div>
-              <p className="text-xs text-[#e0f2fe] font-medium">
-                Mulus di semua ukuran layar
-              </p>
+              <p className="text-xs text-[#e0f2fe]">Three.js · Phaser · PixiJS · React</p>
             </article>
 
-            {/* Card 04: Wide — Clean Publish & Versioning */}
-            <article className="md:col-span-2 bg-white dark:bg-[#0c111a] border border-slate-900/10 dark:border-[#38bdf8]/18 rounded-2xl p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-6">
+            <article className="md:col-span-2 bg-white dark:bg-[#0c111a] border border-slate-900/10 dark:border-white/12 rounded-2xl p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-6">
               <div className="max-w-lg">
                 <p className="text-xs font-mono text-[#3178c6] dark:text-[#00e5ff] mb-2">04</p>
-                <h3 className="font-mono text-xl sm:text-2xl font-bold tracking-tight text-[#0f172a] dark:text-white">
-                  Intip rencananya, tayangin tanpa watermark
+                <h3 className="text-xl sm:text-2xl font-bold tracking-tight text-[#0f172a] dark:text-white">
+                  Publikasi bersih &amp; ekspor ZIP lengkap
                 </h3>
                 <p className="mt-2.5 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                  AI nunjukin blueprint dulu sebelum mulai ngerakit, bebas revisi sampai cocok. Udah mantap? Rilis ke link publik bersih, rollback versi lama kapan aja, atau angkut file ZIP &amp; HTML.
+                  Tayangkan ke tautan publik tanpa watermark, kembalikan versi lama kapan saja, atau
+                  unduh ZIP berisi hasil kompilasi, dependensi, dan manifes aset 3D.
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => scrollTo('templates')}
-                className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] text-sm font-semibold text-[#0f172a] dark:text-white border border-slate-900/20 dark:border-[#38bdf8]/35 hover:border-[#3178c6] dark:hover:border-[#00e5ff] hover:text-[#3178c6] dark:hover:text-[#00e5ff] rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-center"
+                onClick={() => scrollTo('proyek')}
+                className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] text-sm font-semibold text-[#0f172a] dark:text-white border border-slate-900/20 dark:border-white/20 hover:border-[#3178c6] dark:hover:border-[#00e5ff] hover:text-[#3178c6] dark:hover:text-[#00e5ff] rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-center"
               >
-                <span>Intip templat</span>
+                <span>Jelajahi proyek</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
             </article>
           </div>
         </section>
 
-        {/* Starter Templates */}
-        <section id="templates" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 sm:py-20">
-          <div className="mb-8">
-            <h2 className="font-mono text-2xl sm:text-3xl font-bold tracking-tight text-[#0f172a] dark:text-white">
-              Malas mulai dari nol? Remix ini aja
-            </h2>
-            <p className="mt-1.5 text-sm sm:text-base text-slate-600 dark:text-slate-400">
-              Comot pondasi web atau aplikasi yang udah siap jalan, lalu rombak warna, alur, dan fiturnya biar kerasa paling kamu banget.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
-            {STARTER_TEMPLATES.map((template, idx) => (
-              <article
-                key={template.id}
-                className="bg-white dark:bg-[#0c111a] border border-slate-900/10 dark:border-[#38bdf8]/18 hover:border-[#3178c6] dark:hover:border-[#00e5ff] rounded-2xl overflow-hidden flex flex-col transition-colors"
-              >
-                {/* Clean schematic preview strip */}
-                <div className="h-36 bg-[#eaf1f8] dark:bg-[#090f18] border-b border-slate-900/8 dark:border-[#38bdf8]/12 p-5 flex flex-col justify-between">
-                  <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                    <span>{template.category}</span>
-                    <span className="font-mono tabular-nums">{Object.keys(template.files).length} file</span>
-                  </div>
-                  {idx === 0 && (
-                    <div className="grid grid-cols-3 gap-2 items-end">
-                      <div className="col-span-1 h-14 rounded-lg bg-white dark:bg-[#101827] border border-slate-900/10 dark:border-[#38bdf8]/20 flex items-center justify-center">
-                        <div className="w-8 h-8 rounded-full border-2 border-[#3178c6] dark:border-[#00e5ff] border-t-transparent" />
-                      </div>
-                      <div className="col-span-2 h-14 rounded-lg bg-white dark:bg-[#101827] border border-slate-900/10 dark:border-[#38bdf8]/20 p-2.5 flex flex-col justify-between">
-                        <div className="flex gap-1.5">
-                          <span className="h-2 w-10 rounded bg-slate-300 dark:bg-slate-600" />
-                          <span className="h-2 w-2 rounded bg-[#00e5ff]" />
-                          <span className="h-2 w-2 rounded bg-[#3178c6]" />
-                          <span className="h-2 w-2 rounded bg-slate-300 dark:bg-slate-700" />
-                        </div>
-                        <div className="flex gap-1.5">
-                          <span className="h-2 w-10 rounded bg-slate-300 dark:bg-slate-600" />
-                          <span className="h-2 w-2 rounded bg-[#3178c6]" />
-                          <span className="h-2 w-2 rounded bg-slate-300 dark:bg-slate-700" />
-                          <span className="h-2 w-2 rounded bg-[#00e5a3]" />
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                  {idx === 1 && (
-                    <div className="grid grid-cols-3 gap-2">
-                      {[2, 1, 2].map((count, col) => (
-                        <div key={col} className="rounded-lg bg-white/80 dark:bg-[#101827] p-1.5 space-y-1.5 border border-slate-900/6 dark:border-[#38bdf8]/12">
-                          {Array.from({ length: count }).map((_, row) => (
-                            <div
-                              key={row}
-                              className="h-5 rounded bg-slate-100 dark:bg-[#172338] border border-slate-900/8 dark:border-[#38bdf8]/15"
-                            />
-                          ))}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  {idx === 2 && (
-                    <div className="rounded-lg bg-white dark:bg-[#101827] border border-slate-900/10 dark:border-[#38bdf8]/20 p-3 space-y-2">
-                      <div className="flex justify-between">
-                        <span className="h-2 w-20 rounded bg-[#0f172a] dark:bg-white/85" />
-                        <span className="h-2 w-10 rounded bg-[#3178c6]/60 dark:bg-[#00e5ff]/70" />
-                      </div>
-                      <div className="h-px bg-slate-200 dark:bg-white/10" />
-                      <div className="flex justify-between">
-                        <span className="h-1.5 w-24 rounded bg-slate-300 dark:bg-slate-600" />
-                        <span className="h-1.5 w-8 rounded bg-slate-300 dark:bg-slate-600" />
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="h-1.5 w-16 rounded bg-slate-300 dark:bg-slate-600" />
-                        <span className="h-1.5 w-8 rounded bg-[#3178c6] dark:bg-[#00e5ff]" />
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                <div className="p-5 flex-1 flex flex-col justify-between gap-5">
-                  <div>
-                    <h3 className="font-mono text-base font-bold text-[#0f172a] dark:text-white">
-                      {template.name}
-                    </h3>
-                    <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                      {template.summary}
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => onOpenTemplate(template)}
-                    className="inline-flex items-center justify-between w-full px-4 py-2.5 min-h-[42px] text-sm font-semibold text-[#0f172a] dark:text-white bg-[#f4f8fc] dark:bg-[#101827] hover:bg-[#3178c6] hover:text-white dark:hover:bg-[#00e5ff] dark:hover:text-[#07090d] border border-slate-900/10 dark:border-[#38bdf8]/20 rounded-xl transition-colors cursor-pointer"
-                  >
-                    <span>Pakai templat</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
-                </div>
-              </article>
-            ))}
-          </div>
-
-          {onOpenGameTemplate && (
-            <div className="mt-14 pt-12 border-t border-slate-900/10 dark:border-[#38bdf8]/15">
-              <div className="mb-6 flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-                <div>
-                  <p className="font-mono text-xs font-semibold uppercase tracking-wider text-[#3178c6] dark:text-[#00e5ff]">
-                    Three.js Game Studio · 10 Skills
-                  </p>
-                  <h3 className="mt-1 font-mono text-xl sm:text-2xl font-bold tracking-tight text-[#0f172a] dark:text-white">
-                    Starter Game 3D Siap Main
-                  </h3>
-                  <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-                    Langsung jalan di WebGL dengan kontrol keyboard &amp; sentuh, audio Web Audio API, dan inspeksi QA otomatis.
-                  </p>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-5 sm:gap-6">
-                {GAME_STARTER_TEMPLATES.map((gtpl) => (
-                  <article
-                    key={gtpl.id}
-                    className="bg-white dark:bg-[#0c111a] border border-slate-900/10 dark:border-[#38bdf8]/22 hover:border-[#3178c6] dark:hover:border-[#00e5ff] rounded-2xl p-5 flex flex-col justify-between gap-4 transition-colors"
-                  >
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-                        <span className="font-mono text-[#3178c6] dark:text-[#00e5ff]">
-                          {gtpl.genreLabel}
-                        </span>
-                        <span className="font-mono tabular-nums">
-                          {Object.keys(gtpl.files).length} file · {gtpl.skillsUsed.length} skill
-                        </span>
-                      </div>
-                      <h4 className="font-mono text-base font-bold text-[#0f172a] dark:text-white">
-                        {gtpl.name}
-                      </h4>
-                      <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                        {gtpl.summary}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => onOpenGameTemplate(gtpl)}
-                      className="inline-flex items-center justify-between w-full px-4 py-2.5 min-h-[42px] text-sm font-semibold text-white bg-[#0f172a] dark:bg-[#00e5ff] dark:text-[#07090d] hover:bg-[#3178c6] dark:hover:bg-[#38bdf8] rounded-xl transition-colors cursor-pointer"
-                    >
-                      <span>Buka di Game Studio</span>
-                      <ArrowRight className="w-4 h-4" />
-                    </button>
-                  </article>
-                ))}
-              </div>
+        {/* Closing CTA: Mulai Gratis */}
+        <section
+          id="mulai-gratis"
+          className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-16 sm:pb-20"
+        >
+          <div className="rounded-3xl bg-[#0b1220] text-white border border-[#3178c6]/35 px-6 sm:px-10 lg:px-12 py-10 sm:py-12 flex flex-col lg:flex-row lg:items-center justify-between gap-8">
+            <div className="max-w-2xl">
+              <p className="text-xs font-medium text-[#00e5ff] mb-2">
+                Mulai Tanpa Kartu Kredit
+              </p>
+              <h2 className="text-2xl sm:text-3xl font-bold tracking-tight">
+                Siap bangun web, aplikasi, dan game pertama Anda?
+              </h2>
+              <p className="mt-2.5 text-sm sm:text-base text-slate-300 leading-relaxed">
+                Daftar gratis untuk membuka ruang kerja multi-engine, mencoba seluruh template 2D
+                dan 3D asli, serta mengunduh proyek Anda sebagai arsip ZIP lengkap.
+              </p>
             </div>
-          )}
+            <div className="flex flex-wrap items-center gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={userProfile ? onOpenUserDashboard : onSignIn}
+                className="inline-flex items-center gap-2 px-6 py-3 min-h-[46px] text-sm font-semibold text-[#07090d] bg-[#00e5ff] hover:bg-[#38e8ff] rounded-xl transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <span>{userProfile ? 'Buka Dasbor' : 'Mulai Gratis'}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenPlayground()}
+                className="inline-flex items-center gap-2 px-5 py-3 min-h-[46px] text-sm font-semibold text-white border border-white/25 hover:border-[#00e5ff] hover:text-[#00e5ff] rounded-xl transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <MessageSquareText className="w-4 h-4" />
+                <span>Coba Playground</span>
+              </button>
+            </div>
+          </div>
         </section>
       </main>
 
-      <footer className="border-t border-slate-900/10 dark:border-[#38bdf8]/15 bg-[#f4f8fc] dark:bg-[#07090d]">
+      <footer className="border-t border-slate-900/10 dark:border-white/10 bg-[#f4f8fc] dark:bg-[#07090d]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-12">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-8 lg:gap-10">
-            {/* Brand column */}
             <div className="lg:col-span-4 space-y-3">
               <button
                 type="button"
@@ -1077,16 +1315,32 @@ export function HomeView({
                 <BrandLogo size="md" />
               </button>
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed max-w-sm">
-                Bikin web, aplikasi, dan game sat-set bareng AI. Review dulu rencananya, tayangin bersih tanpa ribet.
+                Platform pengembangan web, aplikasi, dan game multi-engine dengan alur kerja
+                transparan dari ide hingga publikasi.
               </p>
             </div>
 
-            {/* Product links */}
             <div className="lg:col-span-2 space-y-3">
-              <p className="text-xs font-mono font-bold uppercase tracking-wider text-[#0f172a] dark:text-white">
-                Produk
-              </p>
+              <p className="text-xs font-semibold text-[#0f172a] dark:text-white">Produk</p>
               <ul className="space-y-2 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => scrollTo('pembaruan')}
+                    className="hover:text-[#3178c6] dark:hover:text-[#00e5ff] transition-colors cursor-pointer"
+                  >
+                    Pembaruan
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => scrollTo('proyek')}
+                    className="hover:text-[#3178c6] dark:hover:text-[#00e5ff] transition-colors cursor-pointer"
+                  >
+                    Proyek Asli
+                  </button>
+                </li>
                 <li>
                   <button
                     type="button"
@@ -1099,38 +1353,17 @@ export function HomeView({
                 <li>
                   <button
                     type="button"
-                    onClick={() => scrollTo('fitur')}
-                    className="hover:text-[#3178c6] dark:hover:text-[#00e5ff] transition-colors cursor-pointer"
-                  >
-                    Fitur Utama
-                  </button>
-                </li>
-                <li>
-                  <button
-                    type="button"
-                    onClick={() => scrollTo('templates')}
-                    className="hover:text-[#3178c6] dark:hover:text-[#00e5ff] transition-colors cursor-pointer"
-                  >
-                    Templat
-                  </button>
-                </li>
-                <li>
-                  <button
-                    type="button"
                     onClick={userProfile ? onOpenUserDashboard : onSignIn}
                     className="hover:text-[#3178c6] dark:hover:text-[#00e5ff] transition-colors cursor-pointer"
                   >
-                    {userProfile ? 'Dasbor Akun' : 'Masuk Akun'}
+                    {userProfile ? 'Dasbor Akun' : 'Mulai Gratis'}
                   </button>
                 </li>
               </ul>
             </div>
 
-            {/* Legal links */}
             <div className="lg:col-span-3 space-y-3">
-              <p className="text-xs font-mono font-bold uppercase tracking-wider text-[#0f172a] dark:text-white">
-                Legal
-              </p>
+              <p className="text-xs font-semibold text-[#0f172a] dark:text-white">Legal</p>
               <ul className="space-y-2 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
                 <li>
                   <button
@@ -1171,11 +1404,8 @@ export function HomeView({
               </ul>
             </div>
 
-            {/* Support / CS column */}
             <div className="lg:col-span-3 space-y-3">
-              <p className="text-xs font-mono font-bold uppercase tracking-wider text-[#0f172a] dark:text-white">
-                Bantuan &amp; CS
-              </p>
+              <p className="text-xs font-semibold text-[#0f172a] dark:text-white">Bantuan &amp; CS</p>
               <div className="space-y-2.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
                 <p className="leading-relaxed">
                   Butuh bantuan cepat? Hubungi Customer Service kami lewat WhatsApp.
@@ -1203,9 +1433,7 @@ export function HomeView({
                     );
                   }
                   return (
-                    <p className="text-xs font-mono text-slate-500 dark:text-slate-500">
-                      WhatsApp CS belum diatur
-                    </p>
+                    <p className="text-xs text-slate-500">WhatsApp CS belum diatur</p>
                   );
                 })()}
                 {supportHours && (
@@ -1215,7 +1443,7 @@ export function HomeView({
             </div>
           </div>
 
-          <div className="mt-8 pt-6 border-t border-slate-900/10 dark:border-white/10 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs font-mono text-slate-500 dark:text-slate-400">
+          <div className="mt-8 pt-6 border-t border-slate-900/10 dark:border-white/10 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
             <span>© 2026 NgeeVibe. Hak cipta dilindungi.</span>
             <span>
               Powered by{' '}
@@ -1223,7 +1451,7 @@ export function HomeView({
                 Ezzaisme Engineering
               </span>
             </span>
-            <span>Simpan lokal &amp; auto sinkron pas login</span>
+            <span>Bayar dengan QRIS tanpa kartu kredit</span>
           </div>
         </div>
       </footer>
