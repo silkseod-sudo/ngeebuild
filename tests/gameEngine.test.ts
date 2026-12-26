@@ -17,6 +17,11 @@ import { bundleVirtualReactProject } from '../server/reactBundler.ts';
 import { generateGameAsset, getAssetGeneratorStatus } from '../server/gameAssetGenerator.ts';
 import { runGameQaSuite } from '../server/gameQaEngine.ts';
 import { orchestrateBuildRequest, validateGeneratedOutput } from '../server/aiOrchestrator.ts';
+import {
+  evaluateWorkflowStages,
+  getGameDesignCatalogSummary,
+  selectDesignDisciplines,
+} from '../server/gameDesignStudio.ts';
 import { GAME_STARTER_TEMPLATES } from '../src/gameTemplates.ts';
 
 test('getGameSkillPackSummary discovers all 10 verified Three.js skills with clean security', () => {
@@ -333,4 +338,106 @@ test('threejs-aaa-vfx-builder vfx-kit and all procedural asset generators bundle
   assert.equal(assetBundle.ok, true, assetBundle.diagnostics.join('\n'));
 });
 
+test('OpenAIGamesDesigner 5-stage workflow and 16 browser-native design disciplines integrate cleanly', () => {
+  const catalog = getGameDesignCatalogSummary();
+  assert.equal(catalog.stageCount, 5);
+  assert.equal(catalog.disciplineCount, 16);
+  const discIds = new Set(catalog.disciplines.map((d) => d.id));
+  assert.equal(discIds.size, 16);
+  for (const expectedId of [
+    'game-concept',
+    'game-design',
+    'game-preproduction',
+    'game-combat-design',
+    'game-level-design',
+    'game-numerical-design',
+    'game-art-direction',
+    'game-character-art',
+    'game-environment-art',
+    'game-animation-pipeline',
+    'game-vfx-design',
+    'game-technical-art',
+    'game-technical-design',
+    'game-audio-design',
+    'game-ui-ux',
+    'game-prototype-validation',
+  ]) {
+    assert.ok(discIds.has(expectedId), `Missing discipline: ${expectedId}`);
+  }
 
+  const horrorDisc = selectDesignDisciplines({
+    prompt: 'Buat game horror 3D 5 level dengan combat bos, partikel kabut, suara langkah kaki, dan HUD',
+    genre: 'horror-3d',
+    runtimeMode: 'threejs-3d',
+    complexity: 'aaa',
+  });
+  assert.ok(horrorDisc.ids.includes('game-concept'));
+  assert.ok(horrorDisc.ids.includes('game-combat-design'));
+  assert.ok(horrorDisc.ids.includes('game-vfx-design'));
+  assert.ok(horrorDisc.ids.includes('game-audio-design'));
+  assert.ok(horrorDisc.ids.includes('game-character-art'));
+  assert.ok(horrorDisc.ids.includes('game-environment-art'));
+
+  const repairDisc = selectDesignDisciplines({
+    prompt: 'Perbaiki layar hitam WebGL dan optimasi FPS',
+    genre: 'action-3d',
+    runtimeMode: 'threejs-3d',
+    complexity: 'standard',
+    errorContext: 'WebGL black screen error',
+  });
+  assert.ok(repairDisc.ids.includes('game-technical-design'));
+  assert.ok(repairDisc.ids.includes('game-prototype-validation'));
+
+  const passStages = evaluateWorkflowStages({
+    qaOk: true,
+    qaScore: 88,
+    checks: [
+      { id: 'structure', status: 'pass' },
+      { id: 'dependencies', status: 'pass' },
+      { id: 'syntax', status: 'pass' },
+      { id: 'typescript', status: 'pass' },
+      { id: 'bundle', status: 'pass' },
+      { id: 'console_errors', status: 'pass' },
+      { id: 'canvas_validation', status: 'pass' },
+      { id: 'visual_quality', status: 'pass' },
+      { id: 'interaction_hooks', status: 'pass' },
+      { id: 'responsive', status: 'pass' },
+      { id: 'performance', status: 'pass' },
+      { id: 'runtime_lifecycle', status: 'pass' },
+    ],
+  });
+  assert.equal(passStages.length, 5);
+  assert.ok(passStages.every((s) => s.status === 'done'));
+
+  const failStages = evaluateWorkflowStages({
+    qaOk: false,
+    qaScore: 30,
+    checks: [
+      { id: 'structure', status: 'pass' },
+      { id: 'dependencies', status: 'fail' },
+      { id: 'bundle', status: 'fail' },
+      { id: 'syntax', status: 'fail' },
+      { id: 'interaction_hooks', status: 'pass' },
+    ],
+  });
+  assert.equal(failStages[0].status, 'done');
+  assert.equal(failStages[1].status, 'needs_review');
+  assert.equal(failStages[4].status, 'pending');
+
+  const plan = buildGameDirectorPlan({
+    prompt: 'Buat game RPG aksi 3D dengan sistem combat, level dungeon, balancing damage, dan audio',
+  });
+  assert.equal(plan.workflowStages?.length, 5);
+  assert.ok((plan.designDisciplines || []).length >= 8);
+
+  const sys3d = buildGameDirectorSystemInstruction(plan, false);
+  assert.ok(sys3d.includes('5-STAGE WORKFLOW TARGET'));
+  assert.ok(sys3d.includes('ACTIVE DESIGN DISCIPLINES'));
+
+  const staticOrch = orchestrateBuildRequest({
+    prompt: 'Buat game arcade HTML CSS JS murni dengan skor dan level',
+    currentFiles: {},
+  });
+  assert.ok(staticOrch.systemInstruction.includes('5-STAGE WORKFLOW TARGET'));
+  assert.ok(staticOrch.systemInstruction.includes('ACTIVE DESIGN DISCIPLINES'));
+});

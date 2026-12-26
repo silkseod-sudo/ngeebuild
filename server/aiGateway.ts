@@ -27,6 +27,21 @@ const adminApp = getApps().length
   : initializeApp(firebaseProjectId ? { projectId: firebaseProjectId } : {});
 const adminAuth = getAuth(adminApp);
 
+let cachedGeminiKey = '';
+let cachedGeminiInstance: GoogleGenAI | null = null;
+
+export function getGeminiClient(): GoogleGenAI {
+  const currentKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!cachedGeminiInstance || currentKey !== cachedGeminiKey) {
+    cachedGeminiKey = currentKey;
+    cachedGeminiInstance = new GoogleGenAI({
+      apiKey: currentKey || undefined,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  }
+  return cachedGeminiInstance;
+}
+
 export const geminiClient = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
   httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
@@ -374,8 +389,8 @@ export async function testProviderConnection(
           message: 'GEMINI_API_KEY is not configured in Settings > Secrets.',
         };
       }
-      const interaction = await geminiClient.interactions.create({
-        model: modelId || 'gemini-helium',
+      const interaction = await getGeminiClient().interactions.create({
+        model: modelId && modelId !== 'auto' ? modelId : 'gemini-helium',
         input: 'Reply with exactly: OK',
         store: false,
       });
@@ -561,38 +576,50 @@ export async function streamBankAiChat(params: {
   let totalTokens = 0;
   let hasRealUsage = false;
 
+  const parseSseLine = (rawLine: string) => {
+    const line = rawLine.trim();
+    if (!line.startsWith('data:')) return;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === '[DONE]') return;
+    try {
+      const parsed = JSON.parse(payload) as {
+        choices?: Array<{ delta?: { content?: string | Array<{ text?: string }> }; message?: { content?: string } }>;
+        usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+      };
+      const rawDelta = parsed.choices?.[0]?.delta?.content ?? parsed.choices?.[0]?.message?.content;
+      const deltaText =
+        typeof rawDelta === 'string'
+          ? rawDelta
+          : Array.isArray(rawDelta)
+            ? rawDelta.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('')
+            : '';
+      if (deltaText.length > 0) {
+        fullText += deltaText;
+        params.onDelta(deltaText, fullText);
+      }
+      if (parsed.usage) {
+        hasRealUsage = true;
+        promptTokens = parsed.usage.prompt_tokens ?? promptTokens;
+        completionTokens = parsed.usage.completion_tokens ?? completionTokens;
+        totalTokens = parsed.usage.total_tokens ?? promptTokens + completionTokens;
+      }
+    } catch {
+      // Ignore malformed keepalive chunks
+    }
+  };
+
   while (true) {
     const { value, done } = await reader.read();
     if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
     const lines = buffer.split('\n');
     buffer = lines.pop() ?? '';
-
     for (const rawLine of lines) {
-      const line = rawLine.trim();
-      if (!line.startsWith('data:')) continue;
-      const payload = line.slice(5).trim();
-      if (!payload || payload === '[DONE]') continue;
-      try {
-        const parsed = JSON.parse(payload) as {
-          choices?: Array<{ delta?: { content?: string } }>;
-          usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
-        };
-        const deltaText = parsed.choices?.[0]?.delta?.content;
-        if (typeof deltaText === 'string' && deltaText.length > 0) {
-          fullText += deltaText;
-          params.onDelta(deltaText, fullText);
-        }
-        if (parsed.usage) {
-          hasRealUsage = true;
-          promptTokens = parsed.usage.prompt_tokens ?? promptTokens;
-          completionTokens = parsed.usage.completion_tokens ?? completionTokens;
-          totalTokens = parsed.usage.total_tokens ?? promptTokens + completionTokens;
-        }
-      } catch {
-        // Ignore malformed keepalive chunks
-      }
+      parseSseLine(rawLine);
     }
+  }
+  if (buffer.trim()) {
+    parseSseLine(buffer);
   }
 
   if (!hasRealUsage) {

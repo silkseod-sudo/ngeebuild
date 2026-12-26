@@ -3,6 +3,12 @@ import {
   getSkillPromptExcerpt,
   type GameSkillId,
 } from './gameSkillsRegistry.ts';
+import {
+  buildDesignDisciplinePromptSection,
+  createInitialWorkflowStages,
+  selectDesignDisciplines,
+  type GameWorkflowStage,
+} from './gameDesignStudio.ts';
 
 export type GameGenre =
   | 'horror-3d'
@@ -55,6 +61,9 @@ export interface GameDirectorPlan {
   complexity: GameComplexity;
   selectedSkills: GameSkillId[];
   skillReasons: Record<string, string>;
+  designDisciplines?: string[];
+  designDisciplineNotes?: Record<string, string>;
+  workflowStages?: GameWorkflowStage[];
   designBrief: {
     playerPromise: string;
     coreLoop: string;
@@ -523,6 +532,16 @@ export function buildGameDirectorPlan(params: {
     selectedSkills: skills,
     errorContext: params.errorContext,
   });
+  const disciplines = selectDesignDisciplines({
+    prompt: params.prompt,
+    genre: info.genre,
+    runtimeMode: info.runtimeMode,
+    complexity: info.complexity,
+    errorContext: params.errorContext,
+  });
+  const workflowStages = createInitialWorkflowStages({
+    isErrorRepair: Boolean(params.errorContext),
+  });
   const now = Date.now();
 
   return {
@@ -533,6 +552,9 @@ export function buildGameDirectorPlan(params: {
     complexity: info.complexity,
     selectedSkills: skills,
     skillReasons: reasons,
+    designDisciplines: disciplines.ids,
+    designDisciplineNotes: disciplines.notes,
+    workflowStages,
     designBrief: {
       playerPromise: `Bangun ${info.label} browser berkualitas tinggi yang langsung bisa dimainkan dengan kontrol responsif, atmosfer kuat, dan progres nyata.`,
       coreLoop: `Pemain menjalankan aksi utama untuk mencapai objektif sambil menghadapi tekanan/risiko; keberhasilan memberi skor/progres/item, kegagalan memberi umpan balik jelas dan restart instan.`,
@@ -545,10 +567,10 @@ export function buildGameDirectorPlan(params: {
       {
         id: `cp_plan_${now}`,
         taskId: 'task_brief',
-        label: 'Rencana Game Director dibuat',
+        label: 'Rencana Game Director & Workflow 5 Tahap dibuat',
         timestamp: now,
         fileCount: Object.keys(existing).length,
-        summary: `${info.label} (${info.runtimeMode}, ${info.complexity}) · ${skills.length} skill aktif`,
+        summary: `${info.label} (${info.runtimeMode}, ${info.complexity}) · ${skills.length} skill · ${disciplines.ids.length} disiplin desain`,
       },
     ],
     contextSummary: `Genre: ${info.label} | Runtime: ${info.runtimeMode} | Kompleksitas: ${info.complexity} | Sistem: ${info.systems.join(', ')}`,
@@ -593,7 +615,9 @@ export function buildGameDirectorSystemInstruction(
 - High-DPI crisp responsive HTML5 Canvas 2D with fixed-timestep/clamped dt (<=0.05s), coyote time & jump buffer (for platformers), screen shake, particles, parallax layers, and Web Audio API procedural SFX unlocked on first gesture.
 - Expose deterministic hook on window.__nvGame = { getState: () => ({ mode, level, score, health, maxHealth, fps, objects, seed }), pause: () => ..., resume: () => ..., restart: () => ... }; with seeded RNG.`;
 
-  return `You are **NgeeVibe Three.js Game Director** (powered by threejs-game-director + 9 specialist skills).
+  const designSection = buildDesignDisciplinePromptSection(plan.designDisciplines, false);
+
+  return `You are **NgeeVibe Three.js Game Director** (powered by threejs-game-director + 9 specialist skills + 5-stage browser game design pipeline).
 You engineer COMPLETE, PLAYABLE, AAA-quality browser games using modular TypeScript and Vite/React.
 
 PROJECT BRIEF:
@@ -607,6 +631,8 @@ PROJECT BRIEF:
 
 AUTONOMOUS BUILD TASK PLAN:
 ${taskList}
+
+${designSection}
 
 ACTIVE SKILLS CONTEXT:
 ${skillExcerpts}
@@ -682,13 +708,14 @@ CRITICAL RULES:
 
 export function buildStaticGameDirectorAddendum(plan: GameDirectorPlan): string {
   const skillsLine = plan.selectedSkills.join(', ');
+  const designSection = buildDesignDisciplinePromptSection(plan.designDisciplines, true);
   return `\n\nGAME DIRECTOR BRIEF (STATIC HTML/CSS/JS):
 - Genre: ${plan.genreLabel} (${plan.genre}) | Complexity: ${plan.complexity}
 - Active Skills: ${skillsLine}
 - Core Loop: ${plan.designBrief.coreLoop}
 - Controls: ${plan.designBrief.controls}
 - Required Systems: ${plan.designBrief.targetSystems.join(', ')}
-- Mandatory Runtime Standards:
+${designSection ? `\n${designSection}\n` : ''}- Mandatory Runtime Standards:
   1. High-DPI responsive HTML5 Canvas with clamped dt (Math.min(dt, 0.05)).
   2. Full state machine: title -> playing -> paused / gameover / victory with instant Restart.
   3. Procedural Web Audio API SFX unlocked on first user gesture with mute toggle, plus try/catch localStorage high score.

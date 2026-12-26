@@ -541,146 +541,151 @@ function BuilderApp() {
         let receivedDone = false;
         let latestGamePlan: GameDirectorPlan | undefined = undefined;
 
+        const processSseBlock = (rawEvent: string) => {
+          const line = rawEvent.trim();
+          if (!line.startsWith('data:')) return;
+          const jsonStr = line.slice(5).trim();
+          if (!jsonStr) return;
+
+          const event = JSON.parse(jsonStr) as StreamBuildEvent;
+
+          if (event.type === 'orchestration') {
+            if (event.targetStack) setActiveAutoStack(event.targetStack);
+            if (event.stackReason) setActiveStackReason(event.stackReason);
+            if (Array.isArray(event.specialists)) setActiveSpecialists(event.specialists);
+            if (event.gamePlan) {
+              latestGamePlan = event.gamePlan;
+              updateProjectById(targetProject.id, (proj) => ({
+                ...proj,
+                isGame: true,
+                gamePlan: event.gamePlan,
+              }));
+            }
+          } else if (event.type === 'status' && event.message) {
+            setStatusMessage(event.message);
+          } else if (event.type === 'file_start' && event.path) {
+            setActiveStreamFile(event.path);
+            setStatusMessage(`Menulis ${event.path}...`);
+          } else if (event.type === 'delta' && event.text) {
+            setStreamCharCount((c) => c + event.text!.length);
+          } else if (event.type === 'error') {
+            throw new Error(event.error || 'Pembuatan aplikasi gagal.');
+          } else if (event.type === 'done' && event.files) {
+            receivedDone = true;
+            const nextFiles = event.files;
+            const changed = event.changedFiles ?? Object.keys(nextFiles);
+            const resolvedStack: TargetStack =
+              event.targetStack || (isReactTsProject(nextFiles) ? 'react-ts' : 'static-web');
+            const label =
+              (errorContext ? 'Perbaikan error runtime' : prompt.slice(0, 64)) || 'Pembaruan aplikasi';
+            const usedModelId = event.modelId || modelId;
+            const usedProviderId = event.providerId || providerId;
+            const totalTokens = event.usage?.totalTokens ?? 0;
+            const creditsCharged = activeModel
+              ? calculateCreditCost(activeModel, totalTokens)
+              : 2;
+
+            // Atomic credit deduction + immutable usage log
+            void recordAiUsageAndDeductCredits({
+              userId: userProfile.uid,
+              projectId: targetProject.id,
+              providerId: usedProviderId,
+              modelId: usedModelId,
+              promptTokens: event.usage?.promptTokens ?? 0,
+              completionTokens: event.usage?.completionTokens ?? 0,
+              totalTokens,
+              creditsCharged,
+              latencyMs: event.latencyMs ?? Date.now() - startedAt,
+              status: 'success',
+              requestId,
+            })
+              .then((updatedBalance) => setCreditBalance(updatedBalance))
+              .catch((creditErr) => console.warn('Credit deduction warning:', creditErr));
+
+            let syncedProject: BuilderProject | null = null;
+            const resolvedSuggestions =
+              Array.isArray(event.suggestions) && event.suggestions.length > 0
+                ? event.suggestions
+                : buildFallbackSuggestions(
+                    nextFiles,
+                    targetProject.versions.length === 0 && event.title
+                      ? event.title
+                      : targetProject.name
+                  );
+            updateProjectById(targetProject.id, (proj) => {
+              const nextVersionNumber = proj.versions.length + 1;
+              const snapshot = createVersionSnapshot(nextVersionNumber, label, nextFiles, changed);
+              const assistantMsg: ChatMessage = {
+                id: createId('msg'),
+                role: 'assistant',
+                content: event.summary || `Updated ${changed.join(', ')}.`,
+                timestamp: Date.now(),
+                changedFiles: changed,
+                suggestions: resolvedSuggestions,
+                versionId: snapshot.id,
+                durationMs: Date.now() - startedAt,
+                providerId: usedProviderId,
+                modelId: usedModelId,
+                creditsUsed: creditsCharged,
+                totalTokens,
+                status: 'done',
+                targetStack: resolvedStack,
+                stackReason: event.stackReason,
+                specialists: event.specialists,
+                validation: event.validation,
+                gamePlan: event.gamePlan || latestGamePlan,
+                qaReport: event.qaReport,
+              };
+              const resolvedGamePlan = event.gamePlan || latestGamePlan || proj.gamePlan;
+              const updated: BuilderProject = {
+                ...proj,
+                ownerId: userProfile.uid,
+                name: proj.versions.length === 0 && event.title ? event.title : proj.name,
+                updatedAt: Date.now(),
+                files: nextFiles,
+                stack: resolvedStack,
+                lastModelId: usedModelId,
+                versions: [...proj.versions, snapshot],
+                activeVersionId: snapshot.id,
+                messages: [...proj.messages, assistantMsg],
+                isGame: Boolean(proj.isGame || resolvedGamePlan),
+                gamePlan: resolvedGamePlan,
+                lastQaReport: event.qaReport || proj.lastQaReport,
+              };
+              syncedProject = updated;
+              return updated;
+            });
+
+            setProjectSuggestionsMap((prev) => ({
+              ...prev,
+              [targetProject.id]: resolvedSuggestions,
+            }));
+
+            if (syncedProject) {
+              void syncProjectToFirestore(userProfile.uid, syncedProject);
+            }
+
+            setLogs([]);
+            setDismissedErrorId(null);
+            setWorkspaceTab('preview');
+          }
+        };
+
         while (true) {
           const { value, done } = await reader.read();
           if (done) break;
-          buffer += decoder.decode(value, { stream: true });
+          buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
 
           const events = buffer.split('\n\n');
           buffer = events.pop() ?? '';
 
           for (const rawEvent of events) {
-            const line = rawEvent.trim();
-            if (!line.startsWith('data:')) continue;
-            const jsonStr = line.slice(5).trim();
-            if (!jsonStr) continue;
-
-            const event = JSON.parse(jsonStr) as StreamBuildEvent;
-
-            if (event.type === 'orchestration') {
-              if (event.targetStack) setActiveAutoStack(event.targetStack);
-              if (event.stackReason) setActiveStackReason(event.stackReason);
-              if (Array.isArray(event.specialists)) setActiveSpecialists(event.specialists);
-              if (event.gamePlan) {
-                latestGamePlan = event.gamePlan;
-                updateProjectById(targetProject.id, (proj) => ({
-                  ...proj,
-                  isGame: true,
-                  gamePlan: event.gamePlan,
-                }));
-              }
-            } else if (event.type === 'status' && event.message) {
-              setStatusMessage(event.message);
-            } else if (event.type === 'file_start' && event.path) {
-              setActiveStreamFile(event.path);
-              setStatusMessage(`Menulis ${event.path}...`);
-            } else if (event.type === 'delta' && event.text) {
-              setStreamCharCount((c) => c + event.text!.length);
-            } else if (event.type === 'error') {
-              throw new Error(event.error || 'Pembuatan aplikasi gagal.');
-            } else if (event.type === 'done' && event.files) {
-              receivedDone = true;
-              const nextFiles = event.files;
-              const changed = event.changedFiles ?? Object.keys(nextFiles);
-              const resolvedStack: TargetStack =
-                event.targetStack || (isReactTsProject(nextFiles) ? 'react-ts' : 'static-web');
-              const label =
-                (errorContext ? 'Perbaikan error runtime' : prompt.slice(0, 64)) || 'Pembaruan aplikasi';
-              const usedModelId = event.modelId || modelId;
-              const usedProviderId = event.providerId || providerId;
-              const totalTokens = event.usage?.totalTokens ?? 0;
-              const creditsCharged = activeModel
-                ? calculateCreditCost(activeModel, totalTokens)
-                : 2;
-
-              // Atomic credit deduction + immutable usage log
-              try {
-                const updatedBalance = await recordAiUsageAndDeductCredits({
-                  userId: userProfile.uid,
-                  projectId: targetProject.id,
-                  providerId: usedProviderId,
-                  modelId: usedModelId,
-                  promptTokens: event.usage?.promptTokens ?? 0,
-                  completionTokens: event.usage?.completionTokens ?? 0,
-                  totalTokens,
-                  creditsCharged,
-                  latencyMs: event.latencyMs ?? Date.now() - startedAt,
-                  status: 'success',
-                  requestId,
-                });
-                setCreditBalance(updatedBalance);
-              } catch (creditErr) {
-                console.warn('Credit deduction warning:', creditErr);
-              }
-
-              let syncedProject: BuilderProject | null = null;
-              const resolvedSuggestions =
-                Array.isArray(event.suggestions) && event.suggestions.length > 0
-                  ? event.suggestions
-                  : buildFallbackSuggestions(
-                      nextFiles,
-                      targetProject.versions.length === 0 && event.title
-                        ? event.title
-                        : targetProject.name
-                    );
-              updateProjectById(targetProject.id, (proj) => {
-                const nextVersionNumber = proj.versions.length + 1;
-                const snapshot = createVersionSnapshot(nextVersionNumber, label, nextFiles, changed);
-                const assistantMsg: ChatMessage = {
-                  id: createId('msg'),
-                  role: 'assistant',
-                  content: event.summary || `Updated ${changed.join(', ')}.`,
-                  timestamp: Date.now(),
-                  changedFiles: changed,
-                  suggestions: resolvedSuggestions,
-                  versionId: snapshot.id,
-                  durationMs: Date.now() - startedAt,
-                  providerId: usedProviderId,
-                  modelId: usedModelId,
-                  creditsUsed: creditsCharged,
-                  totalTokens,
-                  status: 'done',
-                  targetStack: resolvedStack,
-                  stackReason: event.stackReason,
-                  specialists: event.specialists,
-                  validation: event.validation,
-                  gamePlan: event.gamePlan || latestGamePlan,
-                  qaReport: event.qaReport,
-                };
-                const resolvedGamePlan = event.gamePlan || latestGamePlan || proj.gamePlan;
-                const updated: BuilderProject = {
-                  ...proj,
-                  ownerId: userProfile.uid,
-                  name: proj.versions.length === 0 && event.title ? event.title : proj.name,
-                  updatedAt: Date.now(),
-                  files: nextFiles,
-                  stack: resolvedStack,
-                  lastModelId: usedModelId,
-                  versions: [...proj.versions, snapshot],
-                  activeVersionId: snapshot.id,
-                  messages: [...proj.messages, assistantMsg],
-                  isGame: Boolean(proj.isGame || resolvedGamePlan),
-                  gamePlan: resolvedGamePlan,
-                  lastQaReport: event.qaReport || proj.lastQaReport,
-                };
-                syncedProject = updated;
-                return updated;
-              });
-
-              setProjectSuggestionsMap((prev) => ({
-                ...prev,
-                [targetProject.id]: resolvedSuggestions,
-              }));
-
-              if (syncedProject) {
-                void syncProjectToFirestore(userProfile.uid, syncedProject);
-              }
-
-              setLogs([]);
-              setDismissedErrorId(null);
-              setWorkspaceTab('preview');
-            }
+            processSseBlock(rawEvent);
           }
+        }
+
+        if (buffer.trim()) {
+          processSseBlock(buffer);
         }
 
         if (!receivedDone && !controller.signal.aborted) {

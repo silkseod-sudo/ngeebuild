@@ -31,6 +31,7 @@ import {
 import type {
   AssetProviderStatusItem,
   BuilderProject,
+  GameDesignCatalogResponse,
   GameQaReport,
   GameSkillPackResponse,
   GameSkillRecord,
@@ -118,6 +119,7 @@ export function GameStudioPanel({
     null
   );
   const [detailLoading, setDetailLoading] = useState(false);
+  const [designCatalog, setDesignCatalog] = useState<GameDesignCatalogResponse | null>(null);
 
   // Asset Manager state
   const [assetProviders, setAssetProviders] = useState<AssetProviderStatusItem[]>([]);
@@ -175,10 +177,23 @@ export function GameStudioPanel({
     }
   }, []);
 
+  const loadDesignCatalog = useCallback(async () => {
+    try {
+      const res = await fetch('/api/game/design-catalog');
+      const data = (await res.json()) as GameDesignCatalogResponse;
+      if (res.ok && Array.isArray(data.disciplines)) {
+        setDesignCatalog(data);
+      }
+    } catch {
+      // Optional enrichment catalog; keep UI quiet on transient network errors
+    }
+  }, []);
+
   useEffect(() => {
     void loadSkills();
     void loadAssetStatus();
-  }, [loadAssetStatus, loadSkills]);
+    void loadDesignCatalog();
+  }, [loadAssetStatus, loadDesignCatalog, loadSkills]);
 
   const handleOpenSkillDetail = async (skillId: string) => {
     setDetailLoading(true);
@@ -407,6 +422,7 @@ export function GameStudioPanel({
   };
 
   const selectedSkillsSet = new Set(project.gamePlan?.selectedSkills || []);
+  const selectedDisciplinesSet = new Set(project.gamePlan?.designDisciplines || []);
   const runtimeErrors = runtimeLogs.filter((l) => l.level === 'error');
   const fileCount = Object.keys(project.files).length;
 
@@ -600,6 +616,68 @@ export function GameStudioPanel({
                 );
               })}
             </div>
+
+            {designCatalog && (
+              <div className="pt-2 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 dark:border-slate-800 pt-4">
+                  <div>
+                    <h3 className="text-sm font-semibold">
+                      Disiplin Desain Browser ({designCatalog.disciplineCount} Skill)
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Adaptasi ringan TypeScript dari {designCatalog.sourceName} · terhubung ke workflow{' '}
+                      {designCatalog.stageCount} tahap (tanpa Python/Blender/Godot).
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {designCatalog.disciplines.map((disc) => {
+                    const isActive = selectedDisciplinesSet.has(disc.id);
+                    return (
+                      <div
+                        key={disc.id}
+                        className={`rounded-xl border p-3 bg-white dark:bg-[#11141b] transition-colors space-y-1.5 ${
+                          isActive
+                            ? 'border-blue-400/70 dark:border-cyan-500/50'
+                            : 'border-slate-200 dark:border-slate-800'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                              {disc.name}
+                            </p>
+                            <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                              {disc.id} · {disc.category}
+                            </p>
+                          </div>
+                          {isActive && (
+                            <span className="text-[10px] font-semibold text-blue-600 dark:text-cyan-300 shrink-0">
+                              Aktif
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-2">
+                          {disc.summary}
+                        </p>
+                        <div className="flex items-center gap-1.5 text-[10px] font-mono text-slate-400">
+                          <span>Tahap:</span>
+                          {disc.stageNumbers.map((num) => (
+                            <span
+                              key={num}
+                              className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300"
+                            >
+                              T{num}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -654,6 +732,93 @@ export function GameStudioPanel({
                     </div>
                   </div>
                 </div>
+
+                {project.gamePlan.workflowStages && project.gamePlan.workflowStages.length > 0 && (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h4 className="text-xs font-bold">Workflow 5 Tahap (OpenAIGamesDesigner)</h4>
+                      <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                        {project.gamePlan.workflowStages.filter((s) => s.status === 'done').length}/
+                        {project.gamePlan.workflowStages.length} selesai
+                      </span>
+                    </div>
+                    <div className="space-y-2.5">
+                      {project.gamePlan.workflowStages.map((stage) => {
+                        const statusLabel =
+                          stage.status === 'done'
+                            ? 'Selesai'
+                            : stage.status === 'in_progress'
+                              ? 'Berjalan'
+                              : stage.status === 'needs_review'
+                                ? 'Perlu Cek'
+                                : 'Menunggu';
+                        const statusColor =
+                          stage.status === 'done'
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : stage.status === 'in_progress'
+                              ? 'text-blue-600 dark:text-cyan-400'
+                              : stage.status === 'needs_review'
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-slate-400';
+                        return (
+                          <div
+                            key={stage.id}
+                            className="rounded-lg border border-slate-100 dark:border-slate-800/80 p-3 space-y-1.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 shrink-0">
+                                  T{stage.number}
+                                </span>
+                                <span className="text-xs font-semibold truncate">{stage.name}</span>
+                              </div>
+                              <span className={`text-[10px] font-semibold shrink-0 ${statusColor}`}>
+                                {statusLabel}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {stage.summary}
+                            </p>
+                            <div className="space-y-1 pt-1">
+                              {stage.checks.map((chk) => (
+                                <div
+                                  key={`${stage.id}-${chk.id}`}
+                                  className="flex items-start gap-1.5 text-[11px] text-slate-600 dark:text-slate-300"
+                                >
+                                  {chk.passed ? (
+                                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
+                                  ) : (
+                                    <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                                  )}
+                                  <span>{chk.description}</span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {project.gamePlan.designDisciplines &&
+                      project.gamePlan.designDisciplines.length > 0 && (
+                        <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
+                          <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                            Disiplin Desain Aktif ({project.gamePlan.designDisciplines.length})
+                          </span>
+                          <div className="flex flex-wrap gap-1.5">
+                            {project.gamePlan.designDisciplines.map((discId) => (
+                              <span
+                                key={discId}
+                                className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono text-slate-700 dark:text-slate-300"
+                              >
+                                {discId}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                  </div>
+                )}
 
                 <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] p-4 space-y-2.5">
                   <h4 className="text-xs font-bold">Antrean Tugas &amp; Dependensi</h4>

@@ -175,6 +175,45 @@ export interface GameBuildCheckpoint {
   summary: string;
 }
 
+export interface GameWorkflowCheck {
+  id: string;
+  dimension: 'technical' | 'professional';
+  description: string;
+  passed: boolean;
+}
+
+export interface GameWorkflowStage {
+  number: 1 | 2 | 3 | 4 | 5;
+  id: 'project-intake' | 'prototype-build' | 'stage-execution' | 'content-production' | 'delivery';
+  name: string;
+  summary: string;
+  status: 'pending' | 'in_progress' | 'done' | 'needs_review';
+  checks: GameWorkflowCheck[];
+}
+
+export interface GameDesignDiscipline {
+  id: string;
+  name: string;
+  category: 'Design & Production' | 'Art & Motion' | 'Audio & UI' | 'Engineering & QA';
+  stageNumbers: Array<1 | 2 | 3 | 4 | 5>;
+  summary: string;
+  promptRule: string;
+}
+
+export interface GameDesignCatalogResponse {
+  sourceName: string;
+  stageCount: number;
+  disciplineCount: number;
+  stages: Array<{
+    number: 1 | 2 | 3 | 4 | 5;
+    id: string;
+    name: string;
+    summary: string;
+    checkCount: number;
+  }>;
+  disciplines: GameDesignDiscipline[];
+}
+
 export interface GameDirectorPlan {
   isGameRequest: boolean;
   genre: string;
@@ -183,6 +222,9 @@ export interface GameDirectorPlan {
   complexity: 'prototype' | 'standard' | 'aaa';
   selectedSkills: string[];
   skillReasons: Record<string, string>;
+  designDisciplines?: string[];
+  designDisciplineNotes?: Record<string, string>;
+  workflowStages?: GameWorkflowStage[];
   designBrief: {
     playerPromise: string;
     coreLoop: string;

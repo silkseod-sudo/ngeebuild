@@ -8,8 +8,9 @@ import {
   checkRateLimit,
   discoverModelsFromProvider,
   estimateTokens,
-  geminiClient,
   getGatewayStatus,
+  getGeminiClient,
+  isBankAiConfigured,
   isGeminiConfigured,
   sanitizeErrorMessage,
   streamBankAiChat,
@@ -36,6 +37,7 @@ import {
 } from './server/aiOrchestrator.ts';
 import {
   bundleVirtualReactProject,
+  isReactProjectFiles,
   repairReactEntryInFiles,
 } from './server/reactBundler.ts';
 import {
@@ -50,6 +52,10 @@ import {
   type GameAssetKind,
 } from './server/gameAssetGenerator.ts';
 import { buildGameDirectorPlan } from './server/gameDirector.ts';
+import {
+  evaluateWorkflowStages,
+  getGameDesignCatalogSummary,
+} from './server/gameDesignStudio.ts';
 import { runGameQaSuite, type LiveCanvasMetrics } from './server/gameQaEngine.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -96,21 +102,37 @@ function extractTag(raw: string, tag: string): string {
 
 function parseGeneratedFiles(raw: string): Record<string, string> {
   const files: Record<string, string> = {};
-  const fileRegex = /<file\b[^>]*\bpath=["']([^"']+)["'][^>]*>([\s\S]*?)<\/file>/gi;
-  let match: RegExpExecArray | null;
-  while ((match = fileRegex.exec(raw)) !== null) {
-    const filePath = match[1].trim().replace(/^\/+/, '');
-    if (!filePath || filePath.includes('..')) continue;
-    let content = match[2];
+  const normalizeBody = (body: string) => {
+    let content = body;
     if (content.startsWith('\r\n')) content = content.slice(2);
     else if (content.startsWith('\n')) content = content.slice(1);
     content = content.replace(/\s+$/, '');
-    // Strip accidental markdown code fences wrapped around a single file's body
     const fenceMatch = content.match(/^```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)\r?\n```$/);
-    if (fenceMatch) {
-      content = fenceMatch[1];
+    if (fenceMatch) content = fenceMatch[1];
+    return content;
+  };
+
+  const fileRegex = /<file\b[^>]*\bpath=["']([^"']+)["'][^>]*>([\s\S]*?)<\/file>/gi;
+  let match: RegExpExecArray | null;
+  let lastIndex = 0;
+  while ((match = fileRegex.exec(raw)) !== null) {
+    const filePath = match[1].trim().replace(/^\/+/, '');
+    lastIndex = fileRegex.lastIndex;
+    if (!filePath || filePath.includes('..')) continue;
+    files[filePath] = normalizeBody(match[2]);
+  }
+
+  // Recover a trailing unclosed <file path="..."> block if output truncated near EOF
+  const tail = raw.slice(lastIndex);
+  const unclosedMatch = tail.match(/<file\b[^>]*\bpath=["']([^"']+)["'][^>]*>([\s\S]+)$/i);
+  if (unclosedMatch) {
+    const filePath = unclosedMatch[1].trim().replace(/^\/+/, '');
+    if (filePath && !filePath.includes('..') && !(filePath in files)) {
+      const cleaned = normalizeBody(unclosedMatch[2].replace(/<\/(?:suggestions|summary|title)>[\s\S]*$/i, ''));
+      if (cleaned.length > 0) {
+        files[filePath] = cleaned;
+      }
     }
-    files[filePath] = content;
   }
   return files;
 }
@@ -356,6 +378,10 @@ async function startServer() {
   // --- Three.js Game Engine & Skills Registry Routes ---
   app.get('/api/game/skills', (_req, res) => {
     res.json(getGameSkillPackSummary());
+  });
+
+  app.get('/api/game/design-catalog', (_req, res) => {
+    res.json(getGameDesignCatalogSummary());
   });
 
   app.get('/api/game/skills/:id/detail', (req, res) => {
@@ -911,7 +937,17 @@ async function startServer() {
             : `AI memilih ${plan.targetStack === 'react-ts' ? 'React + TS' : 'HTML/JS'} · Merancang aplikasi...`,
       });
 
-      const runModelGeneration = async (
+      let activeProviderId: 'bankai' | 'gemini' = providerId;
+      let activeModelId =
+        providerId === 'gemini'
+          ? modelId && modelId !== 'auto'
+            ? modelId
+            : 'gemini-helium'
+          : modelId || 'auto';
+
+      const runWithProvider = async (
+        targetProvider: 'bankai' | 'gemini',
+        targetModel: string,
         userPromptText: string,
         systemInstruction: string,
         includeAttachment: boolean,
@@ -922,7 +958,9 @@ async function startServer() {
         let localCurrentPath = '';
 
         const trackFiles = (accumulated: string) => {
-          const openMatches = Array.from(accumulated.matchAll(/<file\s+path=["']([^"']+)["']\s*>/gi));
+          const openMatches = Array.from(
+            accumulated.matchAll(/<file\b[^>]*\bpath=["']([^"']+)["'][^>]*>/gi)
+          );
           if (openMatches.length > localLastOpen) {
             localLastOpen = openMatches.length;
             localCurrentPath = openMatches[openMatches.length - 1][1].trim();
@@ -939,10 +977,10 @@ async function startServer() {
           }
         };
 
-        if (providerId === 'bankai') {
+        if (targetProvider === 'bankai') {
           return streamBankAiChat({
             baseUrl: body.baseUrl,
-            modelId,
+            modelId: targetModel,
             systemInstruction,
             userText: userPromptText,
             attachmentDataUrl: includeAttachment ? (body.attachment?.dataUrl ?? null) : null,
@@ -960,7 +998,7 @@ async function startServer() {
         }
 
         if (!isGeminiConfigured()) {
-          throw new Error('GEMINI_API_KEY is not configured in Settings > Secrets.');
+          throw new Error('GEMINI_API_KEY belum dikonfigurasi di Settings > Secrets.');
         }
 
         const inputContent: Array<
@@ -984,8 +1022,10 @@ async function startServer() {
         }
         inputContent.push({ type: 'text', text: userPromptText });
 
-        const stream = await geminiClient.interactions.create({
-          model: modelId || 'gemini-helium',
+        const resolvedGeminiModel =
+          targetModel && targetModel !== 'auto' ? targetModel : 'gemini-helium';
+        const stream = await getGeminiClient().interactions.create({
+          model: resolvedGeminiModel,
           system_instruction: systemInstruction,
           input: inputContent.length === 1 ? userPromptText : inputContent,
           stream: true,
@@ -995,6 +1035,10 @@ async function startServer() {
         let accumulatedText = '';
         for await (const event of stream) {
           if (clientClosed) break;
+          if (event.event_type === 'error') {
+            const errObj = (event as { error?: { message?: string } }).error;
+            throw new Error(errObj?.message || 'Gemini stream error.');
+          }
           if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
             const chunk = event.delta.text;
             accumulatedText += chunk;
@@ -1014,6 +1058,74 @@ async function startServer() {
           totalTokens: pTok + cTok,
           estimatedUsage: true,
         };
+      };
+
+      const runModelGeneration = async (
+        userPromptText: string,
+        systemInstruction: string,
+        includeAttachment: boolean,
+        streamDeltas: boolean
+      ) => {
+        const hasBankAi = isBankAiConfigured();
+        const hasGemini = isGeminiConfigured();
+        if (!hasBankAi && !hasGemini) {
+          throw new Error(
+            'Belum ada API key AI yang dikonfigurasi. Tambahkan GEMINI_API_KEY atau BANKAI_API_KEY di Settings > Secrets terlebih dahulu.'
+          );
+        }
+
+        // Auto-select available provider if preferred one is not configured
+        if (activeProviderId === 'bankai' && !hasBankAi && hasGemini) {
+          activeProviderId = 'gemini';
+          activeModelId = 'gemini-helium';
+          writeSse(res, {
+            type: 'status',
+            message: 'BANKAI_API_KEY belum disetel — otomatis beralih ke Gemini...',
+          });
+        } else if (activeProviderId === 'gemini' && !hasGemini && hasBankAi) {
+          activeProviderId = 'bankai';
+          activeModelId = 'auto';
+          writeSse(res, {
+            type: 'status',
+            message: 'GEMINI_API_KEY belum disetel — otomatis beralih ke BankAI...',
+          });
+        }
+
+        try {
+          return await runWithProvider(
+            activeProviderId,
+            activeModelId,
+            userPromptText,
+            systemInstruction,
+            includeAttachment,
+            streamDeltas
+          );
+        } catch (primaryErr) {
+          const fallbackProvider: 'bankai' | 'gemini' | null =
+            activeProviderId === 'bankai' && hasGemini
+              ? 'gemini'
+              : activeProviderId === 'gemini' && hasBankAi
+                ? 'bankai'
+                : null;
+          if (!fallbackProvider || clientClosed) {
+            throw primaryErr;
+          }
+          const fallbackModel = fallbackProvider === 'gemini' ? 'gemini-helium' : 'auto';
+          writeSse(res, {
+            type: 'status',
+            message: `Provider ${activeProviderId} gagal (${sanitizeErrorMessage(primaryErr).slice(0, 80)}) — mencoba fallback ${fallbackProvider}...`,
+          });
+          activeProviderId = fallbackProvider;
+          activeModelId = fallbackModel;
+          return runWithProvider(
+            fallbackProvider,
+            fallbackModel,
+            userPromptText,
+            systemInstruction,
+            includeAttachment,
+            streamDeltas
+          );
+        }
       };
 
       const textPrompt = buildTextPrompt(body);
@@ -1058,8 +1170,7 @@ async function startServer() {
         entryAutoRepaired = true;
       }
 
-      const hasReactFiles =
-        Object.keys(mergedFiles).some((k) => /^src\/.*\.(tsx|ts|jsx)$/.test(k.replace(/^\/+/, '')));
+      const hasReactFiles = isReactProjectFiles(mergedFiles);
       const effectiveStack =
         plan.targetStack === 'react-ts' && !hasReactFiles && 'index.html' in mergedFiles
           ? 'static-web'
@@ -1119,8 +1230,7 @@ async function startServer() {
               entryAutoRepaired = true;
             }
             changedFiles = Array.from(new Set([...changedFiles, ...repairedKeys]));
-            const postRepairReact =
-              Object.keys(mergedFiles).some((k) => /^src\/.*\.(tsx|ts|jsx)$/.test(k.replace(/^\/+/, '')));
+            const postRepairReact = isReactProjectFiles(mergedFiles);
             const postRepairStack =
               plan.targetStack === 'react-ts' && !postRepairReact && 'index.html' in mergedFiles
                 ? 'static-web'
@@ -1174,13 +1284,20 @@ async function startServer() {
           attempts: 1,
           updatedAt: Date.now(),
         }));
+        plan.gamePlan.workflowStages = evaluateWorkflowStages({
+          stages: plan.gamePlan.workflowStages,
+          qaOk: qaReport.ok,
+          qaScore: qaReport.score,
+          checks: qaReport.checks,
+        });
+        const doneStages = plan.gamePlan.workflowStages.filter((s) => s.status === 'done').length;
         plan.gamePlan.checkpoints.push({
           id: `cp_done_${Date.now()}`,
           taskId: 'task_qa',
           label: qaReport.ok ? 'Build & QA selesai' : 'Build selesai dengan catatan QA',
           timestamp: Date.now(),
           fileCount: Object.keys(mergedFiles).length,
-          summary: `QA ${qaReport.score}/100 · Scorecard ${qaReport.scorecardAverage}/3`,
+          summary: `QA ${qaReport.score}/100 · Scorecard ${qaReport.scorecardAverage}/3 · Tahap ${doneStages}/5`,
         });
         plan.gamePlan.updatedAt = Date.now();
       }
@@ -1205,8 +1322,8 @@ async function startServer() {
           autoRepaired,
           warnings: validation.warnings.slice(0, 5).map((w) => w.message),
         },
-        providerId,
-        modelId,
+        providerId: activeProviderId,
+        modelId: activeModelId,
         latencyMs: Date.now() - startedAt,
         usage: {
           promptTokens,
@@ -1350,8 +1467,8 @@ async function startServer() {
         }
         inputContent.push({ type: 'text', text: transcript });
 
-        const stream = await geminiClient.interactions.create({
-          model: modelId || 'gemini-helium',
+        const stream = await getGeminiClient().interactions.create({
+          model: modelId && modelId !== 'auto' ? modelId : 'gemini-helium',
           system_instruction: systemInstruction,
           input: inputContent.length === 1 ? transcript : inputContent,
           stream: true,
@@ -1360,6 +1477,10 @@ async function startServer() {
 
         for await (const event of stream) {
           if (clientClosed) break;
+          if (event.event_type === 'error') {
+            const errObj = (event as { error?: { message?: string } }).error;
+            throw new Error(errObj?.message || 'Gemini stream error.');
+          }
           if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
             const chunk = event.delta.text;
             fullText += chunk;
@@ -1476,8 +1597,8 @@ async function startServer() {
           });
           return;
         }
-        const interaction = await geminiClient.interactions.create({
-          model: modelId || 'gemini-helium',
+        const interaction = await getGeminiClient().interactions.create({
+          model: modelId && modelId !== 'auto' ? modelId : 'gemini-helium',
           system_instruction: systemInstruction,
           input: userText,
           store: false,
