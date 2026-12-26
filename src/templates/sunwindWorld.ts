@@ -681,16 +681,16 @@ export default function App() {
     <div className="relative w-full h-full bg-[#0e2238] text-white">
       <div ref={mountRef} className="w-full h-full" />
 
-      <div className="pointer-events-none absolute top-4 left-4 right-4 flex items-start justify-between gap-4">
-        <div className="bg-slate-950/65 backdrop-blur-md border border-amber-300/30 rounded-xl px-4 py-2.5 space-y-1">
-          <div className="text-[11px] font-mono uppercase tracking-wider text-amber-300">
+      <div className="pointer-events-none absolute top-3 left-3 right-3 sm:top-4 sm:left-4 sm:right-4 flex items-start justify-between gap-2 sm:gap-4">
+        <div className="bg-slate-950/88 border border-amber-300/30 rounded-xl px-3 py-2 sm:px-4 sm:py-2.5 space-y-1 max-w-[68vw] sm:max-w-none">
+          <div className="text-[10px] sm:text-[11px] font-mono uppercase tracking-wider text-amber-300 truncate">
             Sunwind 3D · Lembah Bunga Matahari
           </div>
-          <div className="flex items-baseline gap-4 font-mono">
-            <span className="text-xl font-bold tabular-nums">{speedKmh} km/j</span>
-            <span className="text-sm text-emerald-300 tabular-nums">Orb Angin: {orbsCollected}</span>
+          <div className="flex items-baseline gap-3 sm:gap-4 font-mono">
+            <span className="text-lg sm:text-xl font-bold tabular-nums">{speedKmh} km/j</span>
+            <span className="text-[11px] sm:text-sm text-emerald-300 tabular-nums">Orb Angin: {orbsCollected}</span>
           </div>
-          <div className="w-40 h-1.5 rounded bg-white/15 overflow-hidden">
+          <div className="w-32 sm:w-40 h-1.5 rounded bg-white/15 overflow-hidden">
             <div className="h-full bg-amber-400 transition-all" style={{ width: glideCharge + '%' }} />
           </div>
         </div>
@@ -702,45 +702,55 @@ export default function App() {
             setMuted(next);
             if (audioRef.current) audioRef.current.muted = next;
           }}
-          className="pointer-events-auto px-3 py-2 rounded-xl bg-slate-950/65 hover:bg-slate-900 border border-white/15 text-xs font-mono cursor-pointer"
+          className="pointer-events-auto min-h-[40px] px-3 py-2 rounded-xl bg-slate-950/88 hover:bg-slate-900 border border-white/15 text-[11px] sm:text-xs font-mono cursor-pointer shrink-0 touch-manipulation"
         >
           {muted ? 'Audio: Mati' : 'Audio: Aktif'}
         </button>
       </div>
 
-      <div className="pointer-events-none absolute bottom-4 left-4 right-4 flex items-end justify-between gap-4">
-        <div className="bg-slate-950/65 backdrop-blur-sm border border-white/10 rounded-lg px-3 py-1.5 text-[11px] font-mono text-slate-200">
+      <div className="pointer-events-none absolute bottom-[max(1rem,env(safe-area-inset-bottom))] left-3 right-3 sm:left-4 sm:right-4 flex items-end justify-between gap-3">
+        <div className="hidden sm:block bg-slate-950/85 border border-white/10 rounded-lg px-3 py-1.5 text-[11px] font-mono text-slate-200">
           Kayuh: W/S · Belok: A/D · Lompat &amp; Glide: Spasi
         </div>
-        <div className="pointer-events-auto flex gap-2 sm:hidden">
-          <button
-            type="button"
-            onPointerDown={() => { touchInputRef.current.steer = 1; }}
-            onPointerUp={() => { touchInputRef.current.steer = 0; }}
-            onPointerLeave={() => { touchInputRef.current.steer = 0; }}
-            className="w-11 h-11 rounded-xl bg-slate-900/80 border border-white/20 text-sm font-bold"
-          >◀</button>
-          <button
-            type="button"
-            onPointerDown={() => { touchInputRef.current.throttle = 1; }}
-            onPointerUp={() => { touchInputRef.current.throttle = 0; }}
-            onPointerLeave={() => { touchInputRef.current.throttle = 0; }}
-            className="w-14 h-11 rounded-xl bg-amber-500/85 text-slate-950 text-xs font-bold"
-          >GAS</button>
-          <button
-            type="button"
-            onPointerDown={() => { touchInputRef.current.boost = true; }}
-            onPointerUp={() => { touchInputRef.current.boost = false; }}
-            onPointerLeave={() => { touchInputRef.current.boost = false; }}
-            className="w-14 h-11 rounded-xl bg-sky-500/85 text-slate-950 text-xs font-bold"
-          >LOMPAT</button>
-          <button
-            type="button"
-            onPointerDown={() => { touchInputRef.current.steer = -1; }}
-            onPointerUp={() => { touchInputRef.current.steer = 0; }}
-            onPointerLeave={() => { touchInputRef.current.steer = 0; }}
-            className="w-11 h-11 rounded-xl bg-slate-900/80 border border-white/20 text-sm font-bold"
-          >▶</button>
+        <div className="pointer-events-auto flex w-full items-end justify-between sm:hidden">
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              aria-label="Belok Kiri"
+              onPointerDown={() => { touchInputRef.current.steer = 1; }}
+              onPointerUp={() => { touchInputRef.current.steer = 0; }}
+              onPointerLeave={() => { touchInputRef.current.steer = 0; }}
+              onPointerCancel={() => { touchInputRef.current.steer = 0; }}
+              className="w-12 h-12 rounded-xl bg-slate-950/88 border border-white/25 text-base font-bold touch-none select-none active:scale-95 active:bg-slate-800"
+            >◀</button>
+            <button
+              type="button"
+              aria-label="Belok Kanan"
+              onPointerDown={() => { touchInputRef.current.steer = -1; }}
+              onPointerUp={() => { touchInputRef.current.steer = 0; }}
+              onPointerLeave={() => { touchInputRef.current.steer = 0; }}
+              onPointerCancel={() => { touchInputRef.current.steer = 0; }}
+              className="w-12 h-12 rounded-xl bg-slate-950/88 border border-white/25 text-base font-bold touch-none select-none active:scale-95 active:bg-slate-800"
+            >▶</button>
+          </div>
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onPointerDown={() => { touchInputRef.current.boost = true; }}
+              onPointerUp={() => { touchInputRef.current.boost = false; }}
+              onPointerLeave={() => { touchInputRef.current.boost = false; }}
+              onPointerCancel={() => { touchInputRef.current.boost = false; }}
+              className="min-w-[68px] min-h-[48px] px-3 rounded-xl bg-sky-500 text-slate-950 text-xs font-bold touch-none select-none active:scale-95 active:bg-sky-400"
+            >LOMPAT</button>
+            <button
+              type="button"
+              onPointerDown={() => { touchInputRef.current.throttle = 1; }}
+              onPointerUp={() => { touchInputRef.current.throttle = 0; }}
+              onPointerLeave={() => { touchInputRef.current.throttle = 0; }}
+              onPointerCancel={() => { touchInputRef.current.throttle = 0; }}
+              className="min-w-[64px] min-h-[48px] px-3 rounded-xl bg-amber-500 text-slate-950 text-xs font-bold touch-none select-none active:scale-95 active:bg-amber-400"
+            >GAS</button>
+          </div>
         </div>
       </div>
     </div>

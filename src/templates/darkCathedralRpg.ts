@@ -593,16 +593,16 @@ export default function App() {
     <div className="relative w-full h-full bg-[#09090d] text-white">
       <div ref={mountRef} className="w-full h-full" />
 
-      <div className="pointer-events-none absolute top-4 left-4 right-4 flex items-start justify-between gap-4">
-        <div className="bg-slate-950/80 backdrop-blur-md border border-amber-500/35 rounded-xl px-4 py-2.5 space-y-1.5">
-          <div className="flex items-center justify-between gap-6 text-[11px] font-mono uppercase tracking-wider text-amber-300">
-            <span>Dark Cathedral RPG</span>
-            <span className="tabular-nums text-sky-300">Relik: {souls}</span>
+      <div className="pointer-events-none absolute top-3 left-3 right-3 sm:top-4 sm:left-4 sm:right-4 flex items-start justify-between gap-2 sm:gap-4">
+        <div className="bg-slate-950/88 border border-amber-500/35 rounded-xl px-3 py-2 sm:px-4 sm:py-2.5 space-y-1.5 max-w-[68vw] sm:max-w-none">
+          <div className="flex items-center justify-between gap-3 sm:gap-6 text-[10px] sm:text-[11px] font-mono uppercase tracking-wider text-amber-300">
+            <span className="truncate">Dark Cathedral RPG</span>
+            <span className="tabular-nums text-sky-300 shrink-0">Relik: {souls}</span>
           </div>
-          <div className="w-48 h-2 rounded bg-white/10 overflow-hidden">
+          <div className="w-36 sm:w-48 h-2 rounded bg-white/10 overflow-hidden">
             <div className="h-full bg-red-600 transition-all" style={{ width: hp + '%' }} />
           </div>
-          <div className="w-40 h-1.5 rounded bg-white/10 overflow-hidden">
+          <div className="w-28 sm:w-40 h-1.5 rounded bg-white/10 overflow-hidden">
             <div className="h-full bg-emerald-400 transition-all" style={{ width: stamina + '%' }} />
           </div>
         </div>
@@ -614,21 +614,21 @@ export default function App() {
             setMuted(next);
             if (audioRef.current) audioRef.current.muted = next;
           }}
-          className="pointer-events-auto px-3 py-2 rounded-xl bg-slate-950/80 hover:bg-slate-900 border border-white/15 text-xs font-mono cursor-pointer"
+          className="pointer-events-auto min-h-[40px] px-3 py-2 rounded-xl bg-slate-950/88 hover:bg-slate-900 border border-white/15 text-[11px] sm:text-xs font-mono cursor-pointer shrink-0 touch-manipulation"
         >
           {muted ? 'Audio: Mati' : 'Audio: Aktif'}
         </button>
       </div>
 
       {gameOver && (
-        <div className="absolute inset-0 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="absolute inset-0 bg-black/82 flex items-center justify-center p-4">
           <div className="bg-[#11131d] border border-red-500/40 rounded-2xl p-6 max-w-sm w-full text-center space-y-4">
             <h2 className="font-mono text-2xl font-bold text-red-400">ANDA GUGUR</h2>
             <p className="text-sm text-slate-300">Total Relik Katedral: {souls}</p>
             <button
               type="button"
               onClick={() => (window as unknown as { __THREE_GAME_TEST_HOOKS__?: { reset: () => void } }).__THREE_GAME_TEST_HOOKS__?.reset()}
-              className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm cursor-pointer"
+              className="w-full min-h-[44px] py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm cursor-pointer touch-manipulation"
             >
               Bangkit Kembali
             </button>
@@ -636,33 +636,44 @@ export default function App() {
         </div>
       )}
 
-      <div className="pointer-events-none absolute bottom-4 left-4 right-4 flex items-end justify-between gap-4">
-        <div className="bg-slate-950/75 backdrop-blur-sm border border-white/10 rounded-lg px-3 py-1.5 text-[11px] font-mono text-slate-300">
+      <div className="pointer-events-none absolute bottom-[max(1rem,env(safe-area-inset-bottom))] left-3 right-3 sm:left-4 sm:right-4 flex items-end justify-between gap-3">
+        <div className="hidden sm:block bg-slate-950/85 border border-white/10 rounded-lg px-3 py-1.5 text-[11px] font-mono text-slate-300">
           Gerak: WASD · Tebas Pedang: Spasi / Klik · Dodge: Shift
         </div>
-        <div className="pointer-events-auto flex items-center gap-2 sm:hidden">
-          <button
-            type="button"
-            onPointerDown={() => { actionRef.current.moveX = -1; }}
-            onPointerUp={() => { actionRef.current.moveX = 0; }}
-            className="w-10 h-10 rounded-xl bg-slate-900/85 border border-white/20 font-bold"
-          >◀</button>
-          <button
-            type="button"
-            onPointerDown={() => { actionRef.current.moveZ = -1; }}
-            onPointerUp={() => { actionRef.current.moveZ = 0; }}
-            className="w-10 h-10 rounded-xl bg-slate-900/85 border border-white/20 font-bold"
-          >▲</button>
-          <button
-            type="button"
-            onPointerDown={() => { actionRef.current.moveX = 1; }}
-            onPointerUp={() => { actionRef.current.moveX = 0; }}
-            className="w-10 h-10 rounded-xl bg-slate-900/85 border border-white/20 font-bold"
-          >▶</button>
+        <div className="pointer-events-auto flex w-full items-end justify-between sm:hidden">
+          <div className="flex items-end gap-2">
+            <button
+              type="button"
+              aria-label="Gerak Kiri"
+              onPointerDown={() => { actionRef.current.moveX = -1; }}
+              onPointerUp={() => { actionRef.current.moveX = 0; }}
+              onPointerLeave={() => { actionRef.current.moveX = 0; }}
+              onPointerCancel={() => { actionRef.current.moveX = 0; }}
+              className="w-12 h-12 rounded-xl bg-slate-950/88 border border-white/25 text-base font-bold touch-none select-none active:scale-95 active:bg-slate-800"
+            >◀</button>
+            <button
+              type="button"
+              aria-label="Gerak Maju"
+              onPointerDown={() => { actionRef.current.moveZ = -1; }}
+              onPointerUp={() => { actionRef.current.moveZ = 0; }}
+              onPointerLeave={() => { actionRef.current.moveZ = 0; }}
+              onPointerCancel={() => { actionRef.current.moveZ = 0; }}
+              className="w-12 h-12 rounded-xl bg-slate-950/88 border border-white/25 text-base font-bold touch-none select-none active:scale-95 active:bg-slate-800"
+            >▲</button>
+            <button
+              type="button"
+              aria-label="Gerak Kanan"
+              onPointerDown={() => { actionRef.current.moveX = 1; }}
+              onPointerUp={() => { actionRef.current.moveX = 0; }}
+              onPointerLeave={() => { actionRef.current.moveX = 0; }}
+              onPointerCancel={() => { actionRef.current.moveX = 0; }}
+              className="w-12 h-12 rounded-xl bg-slate-950/88 border border-white/25 text-base font-bold touch-none select-none active:scale-95 active:bg-slate-800"
+            >▶</button>
+          </div>
           <button
             type="button"
             onPointerDown={() => { actionRef.current.attack = true; }}
-            className="px-3 h-10 rounded-xl bg-amber-500 text-slate-950 text-xs font-bold"
+            className="min-w-[80px] min-h-[52px] px-4 rounded-xl bg-amber-500 text-slate-950 text-xs font-bold touch-none select-none active:scale-95 active:bg-amber-400"
           >TEBAS</button>
         </div>
       </div>

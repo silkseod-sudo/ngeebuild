@@ -197,13 +197,13 @@ export function PreviewPane({
       }`}
     >
       {/* Preview Sub-Toolbar */}
-      <div className="h-10 px-4 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] flex items-center justify-between gap-4 shrink-0">
-        <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400 min-w-0">
+      <div className="h-11 sm:h-10 px-2.5 sm:px-4 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] flex items-center justify-between gap-2 sm:gap-4 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-3 text-xs text-slate-500 dark:text-slate-400 min-w-0">
           <span className="font-mono tabular-nums whitespace-nowrap">{VIEWPORT_LABELS[viewport]}</span>
           {inspectEnabled && (
             <>
-              <span aria-hidden="true">·</span>
-              <span className="inline-flex items-center gap-1.5 text-blue-600 dark:text-blue-400 font-medium truncate">
+              <span aria-hidden="true" className="hidden sm:inline">·</span>
+              <span className="hidden sm:inline-flex items-center gap-1.5 text-blue-600 dark:text-blue-400 font-medium truncate">
                 <Crosshair className="w-3.5 h-3.5 shrink-0" />
                 <span>Klik elemen mana pun di pratinjau untuk mengeditnya</span>
               </span>
@@ -215,7 +215,7 @@ export function PreviewPane({
           <button
             type="button"
             onClick={() => setConsoleOpen((o) => !o)}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-0 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap touch-manipulation ${
               consoleOpen
                 ? 'bg-slate-900 text-white dark:bg-slate-700'
                 : errorCount > 0
@@ -233,7 +233,7 @@ export function PreviewPane({
           <button
             type="button"
             onClick={handleReload}
-            className="p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            className="inline-flex items-center justify-center min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer touch-manipulation"
             title="Muat ulang pratinjau"
             aria-label="Muat ulang pratinjau"
           >
@@ -243,7 +243,7 @@ export function PreviewPane({
           <button
             type="button"
             onClick={() => setIsFullscreen((f) => !f)}
-            className="p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            className="inline-flex items-center justify-center min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer touch-manipulation"
             title={isFullscreen ? 'Keluar layar penuh' : 'Pratinjau layar penuh'}
             aria-label={isFullscreen ? 'Keluar layar penuh' : 'Pratinjau layar penuh'}
           >

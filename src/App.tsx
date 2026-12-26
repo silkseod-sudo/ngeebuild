@@ -19,6 +19,8 @@ import {
   LayoutDashboard,
   Monitor,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   Shield,
   Smartphone,
   Sun,
@@ -247,6 +249,9 @@ function BuilderApp() {
     () => initialAppState.workspaceTab
   );
   const [mobilePane, setMobilePane] = useState<'chat' | 'preview' | 'code' | 'game_studio'>('chat');
+  const [chatPanelOpen, setChatPanelOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
   const [viewport, setViewport] = useState<ViewportMode>(() => initialAppState.viewport);
   const [inspectEnabled, setInspectEnabled] = useState(false);
   const [selectedElement, setSelectedElement] = useState<SelectedElement | null>(null);
@@ -273,6 +278,22 @@ function BuilderApp() {
   const [isGenerating, setIsGenerating] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
   const [activeStreamFile, setActiveStreamFile] = useState('');
+
+  // Auto-hide side chat panel when resizing down to small/tablet screens (< 1024px)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(max-width: 1023px)');
+    const syncPanel = (matchesSmall: boolean) => {
+      if (matchesSmall) {
+        setChatPanelOpen(false);
+      } else {
+        setChatPanelOpen(true);
+      }
+    };
+    const onChange = (e: MediaQueryListEvent) => syncPanel(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
   const [streamCharCount, setStreamCharCount] = useState(0);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [reviewBeforeBuild, setReviewBeforeBuild] = useState(
@@ -1771,10 +1792,10 @@ function BuilderApp() {
   const isAdmin = userProfile?.role === 'super_admin' || userProfile?.role === 'admin';
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-slate-100/80 dark:bg-[#090c12] text-slate-900 dark:text-slate-100">
+    <div className="h-dvh w-screen overflow-hidden flex flex-col bg-slate-100/80 dark:bg-[#090c12] text-slate-900 dark:text-slate-100">
       {/* Workspace Header Card */}
-      <header className="h-14 px-3 sm:px-4 border-b border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#11151e] shadow-[0_1px_2px_rgba(15,23,42,0.03)] flex items-center justify-between gap-2 sm:gap-3 shrink-0 z-30">
-        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+      <header className="h-14 px-2.5 sm:px-4 border-b border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#11151e] shadow-[0_1px_2px_rgba(15,23,42,0.03)] flex items-center justify-between gap-2 sm:gap-3 shrink-0 z-30">
+        <div className="flex items-center gap-1 sm:gap-2 min-w-0">
           <button
             type="button"
             onClick={() => {
@@ -1782,11 +1803,29 @@ function BuilderApp() {
               setAppView('home');
               setActiveProjectId(null);
             }}
-            className="inline-flex items-center justify-center w-9 h-9 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-colors cursor-pointer shrink-0"
+            className="inline-flex items-center justify-center w-10 h-10 sm:w-9 sm:h-9 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-colors cursor-pointer shrink-0 touch-manipulation"
             title="Kembali ke beranda"
             aria-label="Kembali ke beranda"
           >
             <ArrowLeft className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setChatPanelOpen((v) => !v)}
+            className={`hidden md:inline-flex items-center justify-center w-9 h-9 rounded-xl border transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 ${
+              chatPanelOpen
+                ? 'border-slate-200/80 dark:border-slate-700/80 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                : 'bg-blue-600 border-blue-600 text-white hover:bg-blue-700'
+            }`}
+            title={chatPanelOpen ? 'Sembunyikan panel chat' : 'Tampilkan panel chat'}
+            aria-label={chatPanelOpen ? 'Sembunyikan panel chat' : 'Tampilkan panel chat'}
+            aria-pressed={chatPanelOpen}
+          >
+            {chatPanelOpen ? (
+              <PanelLeftClose className="w-4 h-4" />
+            ) : (
+              <PanelLeftOpen className="w-4 h-4" />
+            )}
           </button>
           <div className="flex items-center gap-2 min-w-0">
             <input
@@ -1800,7 +1839,7 @@ function BuilderApp() {
                 }))
               }
               aria-label="Nama proyek"
-              className="text-sm font-semibold tracking-tight text-slate-900 dark:text-white bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 focus:bg-slate-50 dark:focus:bg-slate-900/60 rounded-lg px-2 py-1 focus:outline-none min-w-0 w-32 sm:w-48 lg:w-56 truncate transition-colors"
+              className="text-sm font-semibold tracking-tight text-slate-900 dark:text-white bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 focus:bg-slate-50 dark:focus:bg-slate-900/60 rounded-lg px-2 py-1 focus:outline-none min-w-0 w-28 sm:w-44 lg:w-56 truncate transition-colors"
             />
             {projectFileCount > 0 && (
               <span className="hidden xl:inline text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
@@ -2020,6 +2059,7 @@ function BuilderApp() {
               type="button"
               onClick={() => {
                 setMobilePane(tab.id);
+                setExportOpen(false);
                 if (tab.id === 'preview') setWorkspaceTab('preview');
                 if (tab.id === 'code') {
                   setWorkspaceTab('code');
@@ -2030,7 +2070,7 @@ function BuilderApp() {
                   setInspectEnabled(false);
                 }
               }}
-              className={`min-h-[40px] px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 ${
+              className={`min-h-[44px] px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 ${
                 mobilePane === tab.id
                   ? 'bg-slate-900 dark:bg-blue-600 text-white shadow-xs'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -2043,12 +2083,14 @@ function BuilderApp() {
       </div>
 
       {/* Main Responsive Card Workspace */}
-      <div className="flex-1 flex min-h-0 overflow-hidden p-2 sm:p-3 gap-2.5 lg:gap-3">
+      <div className="flex-1 flex min-h-0 overflow-hidden p-2 sm:p-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] gap-2.5 lg:gap-3">
         <section
           aria-label="Panel asisten chat"
           className={`${
             mobilePane === 'chat' ? 'flex' : 'hidden'
-          } md:flex flex-col w-full md:w-[352px] lg:w-[388px] xl:w-[408px] shrink-0 h-full min-h-0 rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#11151e] shadow-xs overflow-hidden`}
+          } ${
+            chatPanelOpen ? 'md:flex' : 'md:hidden'
+          } flex-col w-full md:w-[336px] lg:w-[388px] xl:w-[408px] shrink-0 h-full min-h-0 rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#11151e] shadow-xs overflow-hidden`}
         >
           <ErrorBoundary scope="chat" compact>
             <ChatPanel
@@ -2131,7 +2173,7 @@ function BuilderApp() {
                 aria-label="Pratinjau langsung"
                 className={
                   workspaceTab === 'game_studio'
-                    ? 'h-[40%] sm:h-[45%] xl:h-full xl:w-1/2 min-h-0 min-w-0 rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#11151e] shadow-xs overflow-hidden transition-all duration-200'
+                    ? 'h-[44%] sm:h-[48%] xl:h-full xl:w-1/2 min-h-0 min-w-0 rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#11151e] shadow-xs overflow-hidden transition-all duration-200'
                     : 'flex-1 min-h-0 min-w-0 rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#11151e] shadow-xs overflow-hidden'
                 }
               >

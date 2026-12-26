@@ -1240,39 +1240,60 @@ export default function App() {
             </button>
           </div>
 
-          <div className="fixed bottom-4 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-lg bg-[#0d111a]/88 border border-slate-700/80 text-xs text-slate-200 max-w-[90vw] text-center">
+          <div className="fixed top-14 sm:top-auto sm:bottom-4 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-lg bg-[#0d111a]/88 border border-slate-700/80 text-[11px] sm:text-xs text-slate-200 max-w-[92vw] text-center pointer-events-none">
             {hud.dangerNear && <ShieldAlert className="w-3.5 h-3.5 text-red-400 inline mr-1.5" />}
             {hud.message}
           </div>
 
-          {/* Touch-friendly mobile pad */}
-          <div className="fixed bottom-4 left-3 grid grid-cols-3 gap-1 sm:hidden">
-            <div />
+          {/* Touch-friendly dual-thumb mobile controls */}
+          <div className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-3 right-3 flex items-end justify-between pointer-events-none sm:hidden">
+            <div className="grid grid-cols-3 gap-1.5 pointer-events-auto">
+              <div />
+              <button
+                type="button"
+                aria-label="Maju"
+                onPointerDown={() => engineRef.current?.setTouchMove(0, -1)}
+                onPointerUp={() => engineRef.current?.setTouchMove(0, 0)}
+                onPointerLeave={() => engineRef.current?.setTouchMove(0, 0)}
+                onPointerCancel={() => engineRef.current?.setTouchMove(0, 0)}
+                className="w-12 h-12 rounded-xl bg-[#111827]/90 border border-slate-600 text-sm font-bold touch-none select-none active:scale-95 active:bg-slate-800"
+              >▲</button>
+              <div />
+              <button
+                type="button"
+                aria-label="Kiri"
+                onPointerDown={() => engineRef.current?.setTouchMove(-1, 0)}
+                onPointerUp={() => engineRef.current?.setTouchMove(0, 0)}
+                onPointerLeave={() => engineRef.current?.setTouchMove(0, 0)}
+                onPointerCancel={() => engineRef.current?.setTouchMove(0, 0)}
+                className="w-12 h-12 rounded-xl bg-[#111827]/90 border border-slate-600 text-sm font-bold touch-none select-none active:scale-95 active:bg-slate-800"
+              >◀</button>
+              <button
+                type="button"
+                aria-label="Mundur"
+                onPointerDown={() => engineRef.current?.setTouchMove(0, 1)}
+                onPointerUp={() => engineRef.current?.setTouchMove(0, 0)}
+                onPointerLeave={() => engineRef.current?.setTouchMove(0, 0)}
+                onPointerCancel={() => engineRef.current?.setTouchMove(0, 0)}
+                className="w-12 h-12 rounded-xl bg-[#111827]/90 border border-slate-600 text-sm font-bold touch-none select-none active:scale-95 active:bg-slate-800"
+              >▼</button>
+              <button
+                type="button"
+                aria-label="Kanan"
+                onPointerDown={() => engineRef.current?.setTouchMove(1, 0)}
+                onPointerUp={() => engineRef.current?.setTouchMove(0, 0)}
+                onPointerLeave={() => engineRef.current?.setTouchMove(0, 0)}
+                onPointerCancel={() => engineRef.current?.setTouchMove(0, 0)}
+                className="w-12 h-12 rounded-xl bg-[#111827]/90 border border-slate-600 text-sm font-bold touch-none select-none active:scale-95 active:bg-slate-800"
+              >▶</button>
+            </div>
             <button
               type="button"
-              onPointerDown={() => engineRef.current?.setTouchMove(0, -1)}
-              onPointerUp={() => engineRef.current?.setTouchMove(0, 0)}
-              className="w-10 h-10 rounded-lg bg-[#111827]/85 border border-slate-600 text-xs"
-            >▲</button>
-            <div />
-            <button
-              type="button"
-              onPointerDown={() => engineRef.current?.setTouchMove(-1, 0)}
-              onPointerUp={() => engineRef.current?.setTouchMove(0, 0)}
-              className="w-10 h-10 rounded-lg bg-[#111827]/85 border border-slate-600 text-xs"
-            >◀</button>
-            <button
-              type="button"
-              onPointerDown={() => engineRef.current?.setTouchMove(0, 1)}
-              onPointerUp={() => engineRef.current?.setTouchMove(0, 0)}
-              className="w-10 h-10 rounded-lg bg-[#111827]/85 border border-slate-600 text-xs"
-            >▼</button>
-            <button
-              type="button"
-              onPointerDown={() => engineRef.current?.setTouchMove(1, 0)}
-              onPointerUp={() => engineRef.current?.setTouchMove(0, 0)}
-              className="w-10 h-10 rounded-lg bg-[#111827]/85 border border-slate-600 text-xs"
-            >▶</button>
+              onClick={() => engineRef.current?.toggleFlashlight()}
+              className="pointer-events-auto min-w-[76px] min-h-[52px] px-4 rounded-xl bg-amber-500 text-slate-950 text-xs font-bold touch-none select-none active:scale-95 active:bg-amber-400"
+            >
+              Senter
+            </button>
           </div>
         </>
       )}
@@ -2012,9 +2033,9 @@ export default function App() {
             <div className="px-3 py-1.5 rounded-lg bg-[#0b1224]/90 border border-slate-700">Lap {st.lap} · {st.score} pts</div>
             <div className="px-3 py-1.5 rounded-lg bg-[#0b1224]/90 border border-slate-700">HP {st.health} · Nitro {st.boost}%</div>
           </div>
-          <div className="absolute bottom-4 inset-x-4 flex justify-between sm:hidden">
-            <button type="button" onPointerDown={() => eng.current?.steerInput(-1)} onPointerUp={() => eng.current?.steerInput(0)} onPointerLeave={() => eng.current?.steerInput(0)} className="px-6 py-3 rounded-xl bg-slate-900/85 border border-cyan-500/40 text-sm font-bold">◀</button>
-            <button type="button" onPointerDown={() => eng.current?.steerInput(1)} onPointerUp={() => eng.current?.steerInput(0)} onPointerLeave={() => eng.current?.steerInput(0)} className="px-6 py-3 rounded-xl bg-slate-900/85 border border-cyan-500/40 text-sm font-bold">▶</button>
+          <div className="absolute bottom-[max(1rem,env(safe-area-inset-bottom))] inset-x-4 flex justify-between gap-4 sm:hidden">
+            <button type="button" aria-label="Belok Kiri" onPointerDown={() => eng.current?.steerInput(-1)} onPointerUp={() => eng.current?.steerInput(0)} onPointerLeave={() => eng.current?.steerInput(0)} onPointerCancel={() => eng.current?.steerInput(0)} className="min-w-[72px] min-h-[52px] px-6 rounded-xl bg-slate-950/88 border border-cyan-500/45 text-base font-bold touch-none select-none active:scale-95 active:bg-slate-800">◀</button>
+            <button type="button" aria-label="Belok Kanan" onPointerDown={() => eng.current?.steerInput(1)} onPointerUp={() => eng.current?.steerInput(0)} onPointerLeave={() => eng.current?.steerInput(0)} onPointerCancel={() => eng.current?.steerInput(0)} className="min-w-[72px] min-h-[52px] px-6 rounded-xl bg-slate-950/88 border border-cyan-500/45 text-base font-bold touch-none select-none active:scale-95 active:bg-slate-800">▶</button>
           </div>
         </>
       )}
@@ -2525,12 +2546,12 @@ export default function App() {
               <Pause className="w-3.5 h-3.5" />
             </button>
           </div>
-          <div className="fixed bottom-4 inset-x-4 flex justify-between sm:hidden">
-            <div className="flex gap-2">
-              <button type="button" onPointerDown={() => eng.current?.setTouchMove(-1)} onPointerUp={() => eng.current?.setTouchMove(0)} className="px-5 py-3 rounded-xl bg-slate-900/85 border border-cyan-500/40 text-sm font-bold">◀</button>
-              <button type="button" onPointerDown={() => eng.current?.setTouchMove(1)} onPointerUp={() => eng.current?.setTouchMove(0)} className="px-5 py-3 rounded-xl bg-slate-900/85 border border-cyan-500/40 text-sm font-bold">▶</button>
+          <div className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] inset-x-3 flex items-end justify-between gap-3 sm:hidden">
+            <div className="flex gap-2.5">
+              <button type="button" aria-label="Gerak Kiri" onPointerDown={() => eng.current?.setTouchMove(-1)} onPointerUp={() => eng.current?.setTouchMove(0)} onPointerLeave={() => eng.current?.setTouchMove(0)} onPointerCancel={() => eng.current?.setTouchMove(0)} className="min-w-[56px] min-h-[48px] px-4 rounded-xl bg-slate-950/88 border border-cyan-500/45 text-base font-bold touch-none select-none active:scale-95 active:bg-slate-800">◀</button>
+              <button type="button" aria-label="Gerak Kanan" onPointerDown={() => eng.current?.setTouchMove(1)} onPointerUp={() => eng.current?.setTouchMove(0)} onPointerLeave={() => eng.current?.setTouchMove(0)} onPointerCancel={() => eng.current?.setTouchMove(0)} className="min-w-[56px] min-h-[48px] px-4 rounded-xl bg-slate-950/88 border border-cyan-500/45 text-base font-bold touch-none select-none active:scale-95 active:bg-slate-800">▶</button>
             </div>
-            <button type="button" onPointerDown={() => eng.current?.queueJump()} className="px-6 py-3 rounded-xl bg-cyan-500 text-slate-950 text-sm font-bold">Lompat</button>
+            <button type="button" onPointerDown={() => eng.current?.queueJump()} className="min-w-[88px] min-h-[52px] px-5 rounded-xl bg-cyan-500 text-slate-950 text-xs font-bold touch-none select-none active:scale-95 active:bg-cyan-400">Lompat</button>
           </div>
         </>
       )}
@@ -3176,9 +3197,9 @@ export default function App() {
               <Pause className="w-3.5 h-3.5" />
             </button>
           </div>
-          <div className="absolute bottom-4 inset-x-4 flex justify-between sm:hidden">
-            <button type="button" onPointerDown={() => eng.current?.setTouchDir(-1)} onPointerUp={() => eng.current?.setTouchDir(0)} onPointerLeave={() => eng.current?.setTouchDir(0)} onPointerCancel={() => eng.current?.setTouchDir(0)} className="px-6 py-3 rounded-xl bg-slate-900/85 border border-cyan-500/40 text-sm font-bold">◀</button>
-            <button type="button" onPointerDown={() => eng.current?.setTouchDir(1)} onPointerUp={() => eng.current?.setTouchDir(0)} onPointerLeave={() => eng.current?.setTouchDir(0)} onPointerCancel={() => eng.current?.setTouchDir(0)} className="px-6 py-3 rounded-xl bg-slate-900/85 border border-cyan-500/40 text-sm font-bold">▶</button>
+          <div className="absolute bottom-[max(1rem,env(safe-area-inset-bottom))] inset-x-4 flex justify-between gap-4 sm:hidden">
+            <button type="button" aria-label="Gerak Kiri" onPointerDown={() => eng.current?.setTouchDir(-1)} onPointerUp={() => eng.current?.setTouchDir(0)} onPointerLeave={() => eng.current?.setTouchDir(0)} onPointerCancel={() => eng.current?.setTouchDir(0)} className="min-w-[72px] min-h-[52px] px-6 rounded-xl bg-slate-950/88 border border-cyan-500/45 text-base font-bold touch-none select-none active:scale-95 active:bg-slate-800">◀</button>
+            <button type="button" aria-label="Gerak Kanan" onPointerDown={() => eng.current?.setTouchDir(1)} onPointerUp={() => eng.current?.setTouchDir(0)} onPointerLeave={() => eng.current?.setTouchDir(0)} onPointerCancel={() => eng.current?.setTouchDir(0)} className="min-w-[72px] min-h-[52px] px-6 rounded-xl bg-slate-950/88 border border-cyan-500/45 text-base font-bold touch-none select-none active:scale-95 active:bg-slate-800">▶</button>
           </div>
         </>
       )}
@@ -3910,13 +3931,14 @@ export default function App() {
       )}
 
       {hud.mode === 'playing' && (
-        <div className="sm:hidden absolute bottom-3 inset-x-3 flex justify-between gap-3">
+        <div className="sm:hidden absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] inset-x-3 flex justify-between gap-3">
           <button
             type="button"
             onPointerDown={() => engineRef.current?.setTouchMove(-1)}
             onPointerUp={() => engineRef.current?.setTouchMove(0)}
             onPointerLeave={() => engineRef.current?.setTouchMove(0)}
-            className="flex-1 py-3 rounded-lg bg-slate-900/80 border border-slate-700 text-xs font-semibold"
+            onPointerCancel={() => engineRef.current?.setTouchMove(0)}
+            className="flex-1 min-h-[48px] rounded-xl bg-slate-950/88 border border-slate-700 text-xs font-semibold touch-none select-none active:scale-95 active:bg-slate-800"
           >
             Kiri
           </button>
@@ -3925,7 +3947,8 @@ export default function App() {
             onPointerDown={() => engineRef.current?.setTouchMove(1)}
             onPointerUp={() => engineRef.current?.setTouchMove(0)}
             onPointerLeave={() => engineRef.current?.setTouchMove(0)}
-            className="flex-1 py-3 rounded-lg bg-slate-900/80 border border-slate-700 text-xs font-semibold"
+            onPointerCancel={() => engineRef.current?.setTouchMove(0)}
+            className="flex-1 min-h-[48px] rounded-xl bg-slate-950/88 border border-slate-700 text-xs font-semibold touch-none select-none active:scale-95 active:bg-slate-800"
           >
             Kanan
           </button>
@@ -5635,7 +5658,7 @@ export default function App() {
   const mountRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<AetherSentinelEngine | null>(null);
   const [webglError, setWebglError] = useState('');
-  const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [dockCollapsed, setDockCollapsed] = useState(() => (typeof window !== 'undefined' ? window.innerWidth < 640 : false));
   const [hud, setHud] = useState<AetherHudState>({
     mode: 'title',
     level: 1,
@@ -5681,10 +5704,15 @@ export default function App() {
     const onDockKey = (e: KeyboardEvent) => {
       if (e.code === 'KeyH') setDockCollapsed((prev) => !prev);
     };
+    const onResizeDock = () => {
+      if (window.innerWidth < 640) setDockCollapsed(true);
+    };
     window.addEventListener('keydown', onDockKey);
+    window.addEventListener('resize', onResizeDock);
 
     return () => {
       window.removeEventListener('keydown', onDockKey);
+      window.removeEventListener('resize', onResizeDock);
       engine.dispose();
       engineRef.current = null;
       delete window.__nvGame;
@@ -5828,63 +5856,67 @@ export default function App() {
 
       {/* Mobile Touch Controls */}
       {hud.mode === 'playing' && (
-        <div className="sm:hidden absolute bottom-16 left-3 right-3 flex items-end justify-between pointer-events-none">
-          <div className="grid grid-cols-3 gap-1 w-28 pointer-events-auto">
+        <div className="sm:hidden absolute bottom-[max(4.25rem,calc(env(safe-area-inset-bottom)+3.75rem))] left-3 right-3 flex items-end justify-between pointer-events-none">
+          <div className="grid grid-cols-3 gap-1.5 pointer-events-auto">
             <span />
             <button
               type="button"
+              aria-label="Gerak Maju"
               onPointerDown={() => engineRef.current?.setTouchMove(0, -1)}
               onPointerUp={() => engineRef.current?.setTouchMove(0, 0)}
               onPointerLeave={() => engineRef.current?.setTouchMove(0, 0)}
               onPointerCancel={() => engineRef.current?.setTouchMove(0, 0)}
-              className="py-2 rounded bg-slate-900/90 border border-slate-700 text-xs font-bold"
+              className="w-12 h-12 rounded-xl bg-slate-950/90 border border-slate-600 text-base font-bold touch-none select-none active:scale-95 active:bg-slate-800"
             >
               ↑
             </button>
             <span />
             <button
               type="button"
+              aria-label="Gerak Kiri"
               onPointerDown={() => engineRef.current?.setTouchMove(-1, 0)}
               onPointerUp={() => engineRef.current?.setTouchMove(0, 0)}
               onPointerLeave={() => engineRef.current?.setTouchMove(0, 0)}
               onPointerCancel={() => engineRef.current?.setTouchMove(0, 0)}
-              className="py-2 rounded bg-slate-900/90 border border-slate-700 text-xs font-bold"
+              className="w-12 h-12 rounded-xl bg-slate-950/90 border border-slate-600 text-base font-bold touch-none select-none active:scale-95 active:bg-slate-800"
             >
               ←
             </button>
             <button
               type="button"
+              aria-label="Gerak Mundur"
               onPointerDown={() => engineRef.current?.setTouchMove(0, 1)}
               onPointerUp={() => engineRef.current?.setTouchMove(0, 0)}
               onPointerLeave={() => engineRef.current?.setTouchMove(0, 0)}
               onPointerCancel={() => engineRef.current?.setTouchMove(0, 0)}
-              className="py-2 rounded bg-slate-900/90 border border-slate-700 text-xs font-bold"
+              className="w-12 h-12 rounded-xl bg-slate-950/90 border border-slate-600 text-base font-bold touch-none select-none active:scale-95 active:bg-slate-800"
             >
               ↓
             </button>
             <button
               type="button"
+              aria-label="Gerak Kanan"
               onPointerDown={() => engineRef.current?.setTouchMove(1, 0)}
               onPointerUp={() => engineRef.current?.setTouchMove(0, 0)}
               onPointerLeave={() => engineRef.current?.setTouchMove(0, 0)}
               onPointerCancel={() => engineRef.current?.setTouchMove(0, 0)}
-              className="py-2 rounded bg-slate-900/90 border border-slate-700 text-xs font-bold"
+              className="w-12 h-12 rounded-xl bg-slate-950/90 border border-slate-600 text-base font-bold touch-none select-none active:scale-95 active:bg-slate-800"
             >
               →
             </button>
           </div>
-          <div className="flex gap-2 pointer-events-auto">
+          <div className="flex items-end gap-2.5 pointer-events-auto">
             <button
               type="button"
               onPointerDown={() => engineRef.current?.triggerDash()}
-              className="px-3 py-3 rounded-lg bg-slate-900/90 border border-cyan-500/50 text-xs font-bold text-cyan-300"
+              className="min-w-[64px] min-h-[48px] px-3 rounded-xl bg-slate-950/90 border border-cyan-500/50 text-xs font-bold text-cyan-300 touch-none select-none active:scale-95 active:bg-slate-800"
             >
               Dash
             </button>
             <button
               type="button"
               onPointerDown={() => engineRef.current?.triggerSlash()}
-              className="px-4 py-3 rounded-lg bg-cyan-500 text-slate-950 text-xs font-bold"
+              className="min-w-[80px] min-h-[52px] px-4 rounded-xl bg-cyan-500 text-slate-950 text-xs font-bold touch-none select-none active:scale-95 active:bg-cyan-400"
             >
               Serang
             </button>
@@ -5893,7 +5925,7 @@ export default function App() {
       )}
 
       {/* Collapsible Ergonomic Bottom Control Dock (H toggle) */}
-      <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 rounded-lg bg-slate-950/90 border border-slate-700/90 px-2.5 py-1.5 text-[11px] font-mono">
+      <div className="absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 flex flex-wrap justify-center items-center gap-1.5 max-w-[calc(100vw-1.5rem)] rounded-lg bg-slate-950/90 border border-slate-700/90 px-2.5 py-1.5 text-[11px] font-mono">
         <button
           type="button"
           onClick={() => setDockCollapsed((p) => !p)}

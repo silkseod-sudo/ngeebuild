@@ -571,16 +571,16 @@ export default function App() {
     <div className="relative w-full h-full bg-[#05060f] text-white">
       <div ref={mountRef} className="w-full h-full" />
 
-      <div className="pointer-events-none absolute top-4 left-4 right-4 flex items-start justify-between gap-4">
-        <div className="bg-slate-950/75 backdrop-blur-md border border-cyan-400/35 rounded-xl px-4 py-2.5 space-y-1">
-          <div className="text-[11px] font-mono uppercase tracking-wider text-cyan-300">
+      <div className="pointer-events-none absolute top-3 left-3 right-3 sm:top-4 sm:left-4 sm:right-4 flex items-start justify-between gap-2 sm:gap-4">
+        <div className="bg-slate-950/88 border border-cyan-400/35 rounded-xl px-3 py-2 sm:px-4 sm:py-2.5 space-y-1 max-w-[68vw] sm:max-w-none">
+          <div className="text-[10px] sm:text-[11px] font-mono uppercase tracking-wider text-cyan-300 truncate">
             Cyberpunk Drift · Lap {lap}
           </div>
-          <div className="flex items-baseline gap-4 font-mono">
-            <span className="text-2xl font-bold tabular-nums text-white">{speedKmh} KM/J</span>
-            <span className="text-xs text-pink-400 tabular-nums">Drift: {driftScore.toLocaleString()}</span>
+          <div className="flex items-baseline gap-3 sm:gap-4 font-mono">
+            <span className="text-lg sm:text-2xl font-bold tabular-nums text-white">{speedKmh} KM/J</span>
+            <span className="text-[11px] sm:text-xs text-pink-400 tabular-nums">Drift: {driftScore.toLocaleString()}</span>
           </div>
-          <div className="w-44 h-1.5 rounded bg-white/15 overflow-hidden">
+          <div className="w-32 sm:w-44 h-1.5 rounded bg-white/15 overflow-hidden">
             <div className="h-full bg-gradient-to-r from-cyan-400 to-pink-500 transition-all" style={{ width: nitro + '%' }} />
           </div>
         </div>
@@ -592,45 +592,55 @@ export default function App() {
             setMuted(next);
             if (audioRef.current) audioRef.current.muted = next;
           }}
-          className="pointer-events-auto px-3 py-2 rounded-xl bg-slate-950/75 hover:bg-slate-900 border border-white/15 text-xs font-mono cursor-pointer"
+          className="pointer-events-auto min-h-[40px] px-3 py-2 rounded-xl bg-slate-950/88 hover:bg-slate-900 border border-white/15 text-[11px] sm:text-xs font-mono cursor-pointer shrink-0 touch-manipulation"
         >
           {muted ? 'Audio: Mati' : 'Audio: Aktif'}
         </button>
       </div>
 
-      <div className="pointer-events-none absolute bottom-4 left-4 right-4 flex items-end justify-between gap-4">
-        <div className="bg-slate-950/70 backdrop-blur-sm border border-white/10 rounded-lg px-3 py-1.5 text-[11px] font-mono text-slate-300">
+      <div className="pointer-events-none absolute bottom-[max(1rem,env(safe-area-inset-bottom))] left-3 right-3 sm:left-4 sm:right-4 flex items-end justify-between gap-3">
+        <div className="hidden sm:block bg-slate-950/85 border border-white/10 rounded-lg px-3 py-1.5 text-[11px] font-mono text-slate-300">
           Gas/Rem: W/S · Belok: A/D · Drift: Spasi · Nitro: Shift
         </div>
-        <div className="pointer-events-auto flex gap-2 sm:hidden">
-          <button
-            type="button"
-            onPointerDown={() => { touchRef.current.steer = 1; }}
-            onPointerUp={() => { touchRef.current.steer = 0; }}
-            onPointerLeave={() => { touchRef.current.steer = 0; }}
-            className="w-11 h-11 rounded-xl bg-slate-900/85 border border-cyan-400/35 font-bold"
-          >◀</button>
-          <button
-            type="button"
-            onPointerDown={() => { touchRef.current.gas = 1; }}
-            onPointerUp={() => { touchRef.current.gas = 0; }}
-            onPointerLeave={() => { touchRef.current.gas = 0; }}
-            className="w-14 h-11 rounded-xl bg-cyan-500 text-slate-950 text-xs font-bold"
-          >GAS</button>
-          <button
-            type="button"
-            onPointerDown={() => { touchRef.current.nitro = true; touchRef.current.drift = true; }}
-            onPointerUp={() => { touchRef.current.nitro = false; touchRef.current.drift = false; }}
-            onPointerLeave={() => { touchRef.current.nitro = false; touchRef.current.drift = false; }}
-            className="w-14 h-11 rounded-xl bg-pink-500 text-white text-xs font-bold"
-          >NITRO</button>
-          <button
-            type="button"
-            onPointerDown={() => { touchRef.current.steer = -1; }}
-            onPointerUp={() => { touchRef.current.steer = 0; }}
-            onPointerLeave={() => { touchRef.current.steer = 0; }}
-            className="w-11 h-11 rounded-xl bg-slate-900/85 border border-cyan-400/35 font-bold"
-          >▶</button>
+        <div className="pointer-events-auto flex w-full items-end justify-between sm:hidden">
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              aria-label="Belok Kiri"
+              onPointerDown={() => { touchRef.current.steer = 1; }}
+              onPointerUp={() => { touchRef.current.steer = 0; }}
+              onPointerLeave={() => { touchRef.current.steer = 0; }}
+              onPointerCancel={() => { touchRef.current.steer = 0; }}
+              className="w-12 h-12 rounded-xl bg-slate-950/88 border border-cyan-400/40 text-base font-bold touch-none select-none active:scale-95 active:bg-slate-800"
+            >◀</button>
+            <button
+              type="button"
+              aria-label="Belok Kanan"
+              onPointerDown={() => { touchRef.current.steer = -1; }}
+              onPointerUp={() => { touchRef.current.steer = 0; }}
+              onPointerLeave={() => { touchRef.current.steer = 0; }}
+              onPointerCancel={() => { touchRef.current.steer = 0; }}
+              className="w-12 h-12 rounded-xl bg-slate-950/88 border border-cyan-400/40 text-base font-bold touch-none select-none active:scale-95 active:bg-slate-800"
+            >▶</button>
+          </div>
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onPointerDown={() => { touchRef.current.nitro = true; touchRef.current.drift = true; }}
+              onPointerUp={() => { touchRef.current.nitro = false; touchRef.current.drift = false; }}
+              onPointerLeave={() => { touchRef.current.nitro = false; touchRef.current.drift = false; }}
+              onPointerCancel={() => { touchRef.current.nitro = false; touchRef.current.drift = false; }}
+              className="min-w-[64px] min-h-[48px] px-3 rounded-xl bg-pink-500 text-white text-xs font-bold touch-none select-none active:scale-95 active:bg-pink-400"
+            >NITRO</button>
+            <button
+              type="button"
+              onPointerDown={() => { touchRef.current.gas = 1; }}
+              onPointerUp={() => { touchRef.current.gas = 0; }}
+              onPointerLeave={() => { touchRef.current.gas = 0; }}
+              onPointerCancel={() => { touchRef.current.gas = 0; }}
+              className="min-w-[64px] min-h-[48px] px-3 rounded-xl bg-cyan-500 text-slate-950 text-xs font-bold touch-none select-none active:scale-95 active:bg-cyan-400"
+            >GAS</button>
+          </div>
         </div>
       </div>
     </div>

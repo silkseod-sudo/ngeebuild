@@ -339,6 +339,25 @@ export function PlaygroundView({
     endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [activeThread?.messages.length, isStreaming]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && sidebarOpen) {
+        setSidebarOpen(false);
+      }
+    };
+    const mq = window.matchMedia?.('(min-width: 1024px)');
+    const onMqChange = (e: MediaQueryListEvent) => {
+      if (e.matches) setSidebarOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    mq?.addEventListener('change', onMqChange);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      mq?.removeEventListener('change', onMqChange);
+    };
+  }, [sidebarOpen]);
+
   const updateThread = useCallback(
     (threadId: string, updater: (t: PlaygroundThread) => PlaygroundThread) => {
       setThreads((prev) => prev.map((t) => (t.id === threadId ? updater(t) : t)));
@@ -642,19 +661,21 @@ export function PlaygroundView({
   };
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex bg-[#f6f5f0] dark:bg-[#0c0d0e] text-[#111110] dark:text-[#f4f3ee]">
+    <div className="h-dvh w-screen overflow-hidden flex bg-[#f6f5f0] dark:bg-[#0c0d0e] text-[#111110] dark:text-[#f4f3ee]">
       {/* Mobile Sidebar Backdrop */}
       {sidebarOpen && (
         <div
-          className="fixed inset-0 z-40 bg-black/40 lg:hidden"
+          className="fixed inset-0 z-40 bg-black/45 lg:hidden"
           onClick={() => setSidebarOpen(false)}
+          aria-hidden="true"
         />
       )}
 
       {/* Left Sidebar: Threads & Navigation */}
       <aside
-        className={`fixed lg:static inset-y-0 left-0 z-50 w-72 shrink-0 flex flex-col border-r border-[#111110]/12 dark:border-white/12 bg-white dark:bg-[#141619] transition-transform duration-200 ${
-          sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
+        aria-label="Riwayat obrolan"
+        className={`fixed lg:static inset-y-0 left-0 z-50 w-[min(18rem,84vw)] lg:w-72 shrink-0 flex flex-col border-r border-[#111110]/12 dark:border-white/12 bg-white dark:bg-[#141619] transition-transform duration-200 pb-[env(safe-area-inset-bottom)] ${
+          sidebarOpen ? 'translate-x-0 shadow-2xl lg:shadow-none' : '-translate-x-full lg:translate-x-0'
         }`}
       >
         <div className="h-14 px-4 border-b border-[#111110]/10 dark:border-white/10 flex items-center justify-between">
@@ -723,8 +744,8 @@ export function PlaygroundView({
                     e.stopPropagation();
                     handleDeleteThread(thread.id);
                   }}
-                  className={`p-1 rounded opacity-0 group-hover:opacity-100 focus:opacity-100 cursor-pointer ${
-                    isActive ? 'hover:bg-white/15 text-white/80' : 'hover:text-red-500'
+                  className={`p-2 lg:p-1 rounded-lg opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus:opacity-100 cursor-pointer touch-manipulation ${
+                    isActive ? 'hover:bg-white/15 text-white/80' : 'hover:text-red-500 text-[#111110]/45 dark:text-[#f4f3ee]/45'
                   }`}
                   aria-label="Hapus obrolan"
                 >
@@ -760,12 +781,12 @@ export function PlaygroundView({
       {/* Main Playground Area */}
       <div className="flex-1 flex flex-col min-w-0 h-full">
         {/* Top Bar */}
-        <header className="h-14 px-4 sm:px-6 border-b border-[#111110]/12 dark:border-white/12 bg-white/85 dark:bg-[#141619]/85 backdrop-blur-md flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <header className="h-14 px-3 sm:px-6 border-b border-[#111110]/12 dark:border-white/12 bg-white/95 dark:bg-[#141619]/95 flex items-center justify-between gap-2 sm:gap-3 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
-              className="lg:hidden p-1.5 rounded-lg border border-[#111110]/15 dark:border-white/15 cursor-pointer"
+              className="lg:hidden inline-flex items-center justify-center w-10 h-10 rounded-xl border border-[#111110]/15 dark:border-white/15 cursor-pointer touch-manipulation shrink-0"
               aria-label="Buka riwayat chat"
             >
               <Menu className="w-4 h-4" />
@@ -1041,7 +1062,7 @@ export function PlaygroundView({
         </div>
 
         {/* Composer */}
-        <div className="border-t border-[#111110]/12 dark:border-white/12 bg-[#f6f5f0] dark:bg-[#0c0d0e] px-4 sm:px-6 py-3 shrink-0">
+        <div className="border-t border-[#111110]/12 dark:border-white/12 bg-[#f6f5f0] dark:bg-[#0c0d0e] px-3 sm:px-6 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shrink-0">
           <div className="max-w-3xl mx-auto">
             {!userProfile && (
               <div className="mb-2.5 px-3.5 py-2 rounded-xl bg-white dark:bg-[#141619] border border-[#111110]/12 dark:border-white/12 flex items-center justify-between gap-3 text-xs">
@@ -1106,7 +1127,7 @@ export function PlaygroundView({
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
                     disabled={isStreaming}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#111110]/70 dark:text-[#f4f3ee]/70 hover:bg-[#f6f5f0] dark:hover:bg-white/10 cursor-pointer disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0 px-3 sm:px-2.5 py-2 sm:py-1.5 rounded-lg text-xs font-medium text-[#111110]/70 dark:text-[#f4f3ee]/70 hover:bg-[#f6f5f0] dark:hover:bg-white/10 cursor-pointer disabled:opacity-50 touch-manipulation"
                   >
                     <ImagePlus className="w-4 h-4" />
                     <span className="hidden sm:inline">Gambar</span>
@@ -1122,7 +1143,7 @@ export function PlaygroundView({
                   <button
                     type="button"
                     onClick={() => abortRef.current?.abort()}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-[#111110] text-white dark:bg-white dark:text-[#111110] cursor-pointer"
+                    className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0 px-4 py-2 rounded-xl text-xs font-bold bg-[#111110] text-white dark:bg-white dark:text-[#111110] cursor-pointer touch-manipulation"
                   >
                     <Square className="w-3.5 h-3.5 fill-current" />
                     <span>Berhenti</span>
@@ -1132,7 +1153,7 @@ export function PlaygroundView({
                     type="button"
                     onClick={() => void handleSend()}
                     disabled={!input.trim() && !attachment}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-[#2f4bff] hover:bg-[#233ee0] text-white cursor-pointer disabled:opacity-40"
+                    className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0 px-4 py-2 rounded-xl text-xs font-bold bg-[#2f4bff] hover:bg-[#233ee0] text-white cursor-pointer disabled:opacity-40 touch-manipulation"
                   >
                     <span>Kirim</span>
                     <ArrowUp className="w-3.5 h-3.5" />
