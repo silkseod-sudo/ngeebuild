@@ -53,10 +53,10 @@ test('World-Taste skill is detected, security-scanned safe, readable, and preser
   assert.equal(validation.dependenciesValid, true);
   assert.equal(validation.compatibilityValid, true);
 
-  // All 142 prior skills remain intact -> total 143 active skills, 0 blocked
+  // All 143 prior skills remain intact + 12 Mint Three.js skills -> total 155 active skills, 0 blocked
   const unified = getUnifiedGameSkillPackSummary();
-  assert.equal(unified.totalSkills, 143);
-  assert.equal(unified.activeSkills, 143);
+  assert.equal(unified.totalSkills, 155);
+  assert.equal(unified.activeSkills, 155);
   assert.equal(unified.blockedSkills, 0);
   assert.equal(unified.threejsPackCount, 10);
   assert.equal(unified.awesomePackCount, 82);
@@ -64,6 +64,7 @@ test('World-Taste skill is detected, security-scanned safe, readable, and preser
   assert.equal(unified.fullstackThreejsCount, 18);
   assert.equal(unified.alton47ThreejsCount, 14);
   assert.equal(unified.worldTasteCount, 1);
+  assert.equal(unified.mintThreejsCount, 12);
 });
 
 test('Auto skill activation triggers accurately for 3D projects/games and skips web apps & 2D games', () => {

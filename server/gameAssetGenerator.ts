@@ -33,6 +33,14 @@ export function getAssetGeneratorStatus(): {
   providers: AssetProviderStatus[];
   externalReadyCount: number;
   proceduralAlwaysReady: true;
+  cc0Library: {
+    name: string;
+    mcpHost: string;
+    dracoReady: true;
+    glbValidatorReady: true;
+    apiKeyConfigured: boolean;
+    license: 'CC0';
+  };
 } {
   const providers: AssetProviderStatus[] = [
     {
@@ -68,10 +76,25 @@ export function getAssetGeneratorStatus(): {
       fallbackMode: 'Selalu aktif tanpa API key (zero-404)',
     },
   ];
+  let mcpHost = 'mcp.mint.gg';
+  try {
+    const rawMcp = (process.env.MINT_MCP_URL || '').trim();
+    if (rawMcp) mcpHost = new URL(rawMcp).host;
+  } catch {
+    mcpHost = 'mcp.mint.gg';
+  }
   return {
     providers,
     externalReadyCount: providers.filter((p) => p.id !== 'procedural' && p.configured).length,
     proceduralAlwaysReady: true,
+    cc0Library: {
+      name: 'Mint CC0 3D Library & GLB Asset Engine',
+      mcpHost,
+      dracoReady: true,
+      glbValidatorReady: true,
+      apiKeyConfigured: isKeySet('MINT_MCP_API_KEY'),
+      license: 'CC0',
+    },
   };
 }
 

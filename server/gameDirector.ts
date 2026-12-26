@@ -80,6 +80,7 @@ export interface UnifiedGameSkillsSummary {
   fullstackThreejsCount: number;
   alton47ThreejsCount: number;
   worldTasteCount: number;
+  mintThreejsCount: number;
   allActive: boolean;
   skillsByCategory: Record<string, number>;
   activeCatalog: Array<{ id: string; name: string; packId: string; category: string }>;
@@ -122,7 +123,7 @@ export interface GameDirectorPlan {
 }
 
 const GAME_INTENT_REGEX =
-  /\b(game|permainan|gim|three\.?js|phaser|pixi\.?js|godot|unity|unreal|bevy|ebitengine|defold|love2d|pygame|roblox|webgl|webgpu|world[- ]?taste|grafis\s+3d|3d\s+grafis|3d\s+(?:game|horror|racing|adventure|shooter|fps|tps|rpg|world|puzzle|survival|platformer|simulator|environment|landscape|cinematic)|2d\s+(?:game|platformer|arcade|shooter|puzzle)|horror\s+3d|balapan|racing|drift|driving\s+simulator|first[- ]person\s+shooter|third[- ]person\s+shooter|shooter|tembak|survival|bertahan\s+hidup|rpg|quest|dungeon|monster\s+ai|enemy\s+ai|endless\s+runner|platformer|open[- ]world|multiplayer\s+(?:game|arena|room)|arcade|puzzle\s+game|simulasi\s+3d|simulator\s+3d|flappy|snake|tetris|roguelike|tower\s+defense|boss\s+fight|npc\s+ai|build\s+game|bikin\s+game|membuat\s+game|92\s*skill|142\s*skill|143\s*skill|(?:semua|seluruh|maksimalkan).*skill.*(?:game|three\.?js|phaser|pixi)|skill\s*game)\b|(?<!\b(?:optimasi|target|drop|rendah|low|high|naik|stabil|counter|cek|boost|monitor|fix|perbaiki|30|60|90|120|144)\s+)\bfps\b(?!\s*(?:drop|rendah|low|tinggi|counter|meter|cap|limit|lock|stabil|naik|turun|boost|optimasi|jelek|lag|patah))/i;
+  /\b(game|permainan|gim|three\.?js|phaser|pixi\.?js|godot|unity|unreal|bevy|ebitengine|defold|love2d|pygame|roblox|webgl|webgpu|world[- ]?taste|glb|gltf|threejs[- ]website|3d\s+(?:viewer|showcase|configurator)|grafis\s+3d|3d\s+grafis|3d\s+(?:game|horror|racing|adventure|shooter|fps|tps|rpg|world|puzzle|survival|platformer|simulator|environment|landscape|cinematic)|2d\s+(?:game|platformer|arcade|shooter|puzzle)|horror\s+3d|balapan|racing|drift|driving\s+simulator|first[- ]person\s+shooter|third[- ]person\s+shooter|shooter|tembak|survival|bertahan\s+hidup|rpg|quest|dungeon|monster\s+ai|enemy\s+ai|endless\s+runner|platformer|open[- ]world|multiplayer\s+(?:game|arena|room)|arcade|puzzle\s+game|simulasi\s+3d|simulator\s+3d|flappy|snake|tetris|roguelike|tower\s+defense|boss\s+fight|npc\s+ai|build\s+game|bikin\s+game|membuat\s+game|92\s*skill|142\s*skill|143\s*skill|155\s*skill|(?:semua|seluruh|maksimalkan).*skill.*(?:game|three\.?js|phaser|pixi)|skill\s*game)\b|(?<!\b(?:optimasi|target|drop|rendah|low|high|naik|stabil|counter|cek|boost|monitor|fix|perbaiki|30|60|90|120|144)\s+)\bfps\b(?!\s*(?:drop|rendah|low|tinggi|counter|meter|cap|limit|lock|stabil|naik|turun|boost|optimasi|jelek|lag|patah))/i;
 
 const WEB_APP_INTENT_REGEX =
   /\b(web\s*app|aplikasi\s*web|website|situs\s*web|landing\s*page|company\s*profile|profil\s*(?:perusahaan|bisnis|usaha|sekolah)|portofolio|portfolio|e-?commerce|toko\s*online|marketplace|saas|dashboard|dasbor|admin\s*panel|panel\s*admin|crm|erp|lms|pos|kasir|pembukuan|akuntansi|invoice|faktur|crud|manajemen\s*(?:stok|gudang|inventori|inventory|keuangan|karyawan|proyek|order|siswa|pasien|pelanggan|aset|data)|sistem\s*(?:informasi|manajemen|kasir|booking|reservasi|antrean|payroll|absensi|pembayaran|akademik)|blog|cms|portal|forum|formulir|rest\s*api|backend\s*api|next\.?js|vue|nuxt|laravel|php|fastapi|django|flask)\b/i;
@@ -131,7 +132,7 @@ const WEB_CATALOG_ABOUT_GAMES_REGEX =
   /\b(?:toko\s*online|e-?commerce|marketplace|katalog|portal|landing\s*page|company\s*profile|dashboard|admin|blog|review|ulasan|database|ensiklopedia|top[- ]?up|voucher|forum|berita)\s+(?:untuk\s+|tentang\s+)?(?:game|gaming|permainan)\b/i;
 
 const EXPLICIT_PLAYABLE_GAME_REGEX =
-  /\b(game|permainan|gim|phaser|pixi\.?js|godot|unity|unreal|bevy|ebitengine|defold|love2d|pygame|roblox|horror\s*3d|3d\s*(?:game|horror|racing|adventure|shooter|fps|tps|rpg|platformer|simulator)|2d\s*(?:game|platformer|arcade|shooter|puzzle)|balapan|racing|drift|driving\s+simulator|first[- ]person\s+shooter|third[- ]person\s+shooter|endless\s+runner|platformer|roguelike|tower\s+defense|flappy|snake|tetris|breakout|pong|boss\s+fight|monster\s+ai|enemy\s+ai|world[- ]?taste|build\s+game|bikin\s+game|membuat\s+game|92\s*skill|142\s*skill|143\s*skill|skill\s*game)\b/i;
+  /\b(game|permainan|gim|phaser|pixi\.?js|godot|unity|unreal|bevy|ebitengine|defold|love2d|pygame|roblox|horror\s*3d|3d\s*(?:game|horror|racing|adventure|shooter|fps|tps|rpg|platformer|simulator)|2d\s*(?:game|platformer|arcade|shooter|puzzle)|balapan|racing|drift|driving\s+simulator|first[- ]person\s+shooter|third[- ]person\s+shooter|endless\s+runner|platformer|roguelike|tower\s+defense|flappy|snake|tetris|breakout|pong|boss\s+fight|monster\s+ai|enemy\s+ai|world[- ]?taste|build\s+game|bikin\s+game|membuat\s+game|92\s*skill|142\s*skill|143\s*skill|155\s*skill|skill\s*game)\b/i;
 
 export type IntentTrackClassification = {
   track: 'gamedev' | '100x-engineer';
@@ -412,7 +413,7 @@ export function classifyGameRequest(
   }
 
   const isAaa =
-    /\b(aaa|premium|polis|polished|high[- ]fidelity|realistic|realistis|grafis\s+tinggi|kompleks|lengkap|5\s+level|multi[- ]?level|boss|shadow|bloom|vfx|shader|pbr|maksimalkan|maximize|semua\s*skill|seluruh\s*skill|full\s*skill|all\s*skills?|92\s*skill|142\s*skill)\b/i.test(
+    /\b(aaa|premium|polis|polished|high[- ]fidelity|realistic|realistis|grafis\s+tinggi|kompleks|lengkap|5\s+level|multi[- ]?level|boss|shadow|bloom|vfx|shader|pbr|maksimalkan|maximize|semua\s*skill|seluruh\s*skill|full\s*skill|all\s*skills?|92\s*skill|142\s*skill|143\s*skill|155\s*skill)\b/i.test(
       lower
     ) || matched.systems.length >= 6;
   const isProto = /\b(sederhana|simple|mini|cepat|quick|prototype|prototipe)\b/i.test(lower);
@@ -717,6 +718,7 @@ export function buildGameDirectorPlan(params: {
     fullstackThreejsCount: unified.fullstackThreejsCount,
     alton47ThreejsCount: unified.alton47ThreejsCount,
     worldTasteCount: unified.worldTasteCount,
+    mintThreejsCount: unified.mintThreejsCount,
     allActive: unified.activeSkills === unified.totalSkills,
     skillsByCategory: categories,
     activeCatalog: allSkills.map((s) => ({
@@ -849,8 +851,8 @@ export function buildGameDirectorSystemInstruction(
 - Leverage all relevant awesome-gamedev-agent-skills (design disciplines, AI behavior trees, level design, procedural generation, save systems, shader math, audio architecture, game feel) adapted faithfully to ${plan.smartRoute?.engineLabel || targetEngine}.
 - Be transparent about sandbox execution: do NOT claim desktop binary ran inside the browser iframe. Produce clean, well-structured, ready-to-run source files and clear local run instructions in <summary>.`
           : plan.runtimeMode === 'threejs-3d'
-            ? `THREE.JS r184 AAA 3D GRAPHICS & COMPLETE ENGINE STANDARDS (MANDATORY — ALL ${plan.unifiedSkills?.totalSkills || 142} SKILLS ACTIVE):
-- 10-SKILL 3D ENGINE AUTOMATION ACTIVE (+ CloudAI-X r188 + Full-Stack Three.js + Alton47 Shaders/Physics Packs):
+            ? `THREE.JS r184 AAA 3D GRAPHICS & COMPLETE ENGINE STANDARDS (MANDATORY — ALL ${plan.unifiedSkills?.totalSkills || 155} SKILLS ACTIVE):
+- 10-SKILL 3D ENGINE AUTOMATION ACTIVE (+ Mint Three.js Realistic GLB/CC0 + CloudAI-X r188 + Full-Stack Three.js + Alton47 Shaders/Physics Packs):
   1. threejs-game-director: Master orchestration, core loop, phase planning & QA release gating.
   2. threejs-gameplay-systems: Responsive player controller, clamped physics dt (Math.min(clock.getDelta(), 0.05)), bounding box collisions, camera rig with THREE.MathUtils.damp, entity AI (patrol -> telegraph -> strike -> recover) & level progression.
   3. threejs-aaa-graphics-builder: Studio PBR lighting with warm directional key light (castShadow=true, tight ortho bounds, bias=-0.0005, normalBias=0.02), cool HemisphereLight fill, RoomEnvironment + PMREMGenerator HDR reflections, MeshPhysicalMaterial (clearcoat: 1.0, roughness contrast >= 0.25), ACESFilmicToneMapping & SRGBColorSpace.
@@ -858,10 +860,16 @@ export function buildGameDirectorSystemInstruction(
   5. threejs-game-ui-designer: Unobstructed center 3D viewport, collapsible bottom control dock ('H' key / button), mobile touch controls with onPointerLeave/Cancel, start modal, pause overlay & victory/gameover restart — ZERO backdrop-blur over WebGL & ZERO pulsing dot indicators.
   6. threejs-debug-profiler: Software WebGL detection (WEBGL_debug_renderer_info matching /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i -> clamp pixelRatio to 1, antialias/shadows off), afterDraw(tick) fenceSync pacing on software GL, zero-GC scratch Vector3/Matrix4, and full resource disposal on unmount.
   7. threejs-qa-release: window.__nvGame test hook with getState(), pause(), resume(), restart(), toggleDebug(), seeded mulberry32 RNG & zero-error headless verification.
-  8. threejs-3d-generator: Procedural 3-12 part composite THREE.Group models (ExtrudeGeometry/LatheGeometry/TubeGeometry) for hero, enemies, shrines, props, and natural outdoor perimeter cliffs/boulders via THREE.InstancedMesh (computeBoundingSphere() + ±15% scale & setColorAt variation) grounded at bottom-center y=0 — NEVER plain boxes!
-  9. threejs-image-generator: Zero-404 procedural CanvasTexture / DataTexture generation (albedo, bump maps, radial contact shadows, spark sprites) with SRGBColorSpace and renderer.capabilities.getMaxAnisotropy().
+  8. threejs-3d-generator: Prioritize real GLB/GLTF CC0 assets (mintdotgg/free-3d-models, 38 categories, scaled to real meters, grounded at y=0, DRACOLoader + SkeletonUtils.clone + models.json license manifest) with procedural 3-12 part composite THREE.Group models PBR fallback (ExtrudeGeometry/LatheGeometry/TubeGeometry) — NEVER boxy Roblox/Minecraft/voxel/low-poly unless explicitly requested! Use THREE.InstancedMesh (computeBoundingSphere() + ±15% scale & setColorAt variation) for repeating terrain props/vegetation.
+  9. threejs-image-generator: Zero-404 seamless PBR texture synthesis (toroidally-wrapped Albedo, Normal-Sobel, Roughness, Displacement, AO CanvasTexture maps + radial contact shadows + spark sprites) with SRGBColorSpace, GPU VRAM budgets, and renderer.capabilities.getMaxAnisotropy().
   10. threejs-audio-generator: Resilient procedural Web Audio API SFX (slashes, dashes, footsteps, chimes, impacts, ambient drone) unlocked on first user gesture with mute toggle.
-- Import Three.js as: import * as THREE from 'three'; and addons WITH .js extension from 'three/addons/...js' (e.g., 'three/addons/environments/RoomEnvironment.js', 'three/addons/controls/OrbitControls.js').
+- Realistic Open-World, Character, 3DGS & NPC Standards (NGEEVIBE Integrated Engines):
+  * Mixamo Humanoid Animation Engine: Realistic human proportions (1.7-1.8m), GLB/FBX Mixamo skeleton retargeting, Cannon-es compound capsule physics, 16-state FSM (idle, walk, run, sprint, jump, fall, land, crouch, turn, punch, kick, fighting, hit_reaction, death, sitting, driving) with AnimationMixer crossfade and velocity-matched timeScale (anti-foot-sliding), plus damped third-person camera and NPC animation LOD.
+  * Seamless PBR Material Pipeline (zfrv2/ai-pbr-generator concept): Toroidally-wrapped Albedo/Normal/Roughness/Displacement/AO for roads, buildings, terrain, vehicles & props with Three.js/glTF/Blender Python export descriptors and zero-API procedural fallback.
+  * Open-World Streaming & Gaussian-Splat-Lite 3DGS: Spatial chunk partitioning, LOD, frustum culling, object pooling, plus optional WebGPU-first / WebGL2-fallback PLY/SPZ/SOG/RAD 3DGS environments (requires three >= 0.188.0 for external package) keeping invisible mesh collider proxies so gameplay/vehicles/NPCs stay interactive. Never fabricate fake 3DGS assets.
+  * Indonesian AI NPC Conversation System (NPCTalk concept): Push-to-Talk & Open-Mic (id-ID Web Speech STT/TTS), real-time mouth lip-sync intensity callback, regional Indonesian personas (Jakarta, Bandung, Surabaya, Bali), reputation/memory/anti-repetition, LRU cache, and allowlisted NPC actions (follow_player, point_location, laugh, get_angry, cower_fear, step_back_surprise, speak_gesture, lead_to_landmark).
+  * Realistic vehicles (wheel rotation, steering, drift friction, headlights), terrain/roads/buildings/vegetation, dynamic day/night & weather (fog/rain/wind), traffic simulation, and clean dispose(). Separate asset fetching/generation from the render loop and never leak API keys or MCP credentials into browser code.
+- Import Three.js as: import * as THREE from 'three'; and addons WITH .js extension from 'three/addons/...js' (e.g., 'three/addons/environments/RoomEnvironment.js', 'three/addons/controls/OrbitControls.js', 'three/addons/loaders/GLTFLoader.js', 'three/addons/loaders/DRACOLoader.js', 'three/addons/utils/SkeletonUtils.js').
 - Modern r184 API ONLY: use BoxGeometry/SphereGeometry/PlaneGeometry/CylinderGeometry (NEVER *BufferGeometry), renderer.outputColorSpace = THREE.SRGBColorSpace (NEVER outputEncoding or sRGBEncoding).
 - React 19 StrictMode safe mount: wrap WebGLRenderer creation in try/catch (show friendly Bahasa Indonesia fallback if WebGL fails), clear any stale canvas child before appending, guard loops with disposed flag, and dispose geometries, materials, textures, environment, renderer, listeners, and cancelAnimationFrame on unmount.
 - Always mount WebGL canvas inside an isolated <div ref={mountRef} className="w-full h-full" /> outside HUD overlays. Clamp frame delta: const dt = Math.min(clock.getDelta(), 0.05); so tab switches never tunnel through walls.
@@ -875,9 +883,9 @@ export function buildGameDirectorSystemInstruction(
 
   const designSection = buildDesignDisciplinePromptSection(plan.designDisciplines, false);
   const routerSection = plan.smartRoute
-    ? buildAwesomeSkillsPromptSection(plan.smartRoute, hasExistingFiles ? 16 : 48)
+    ? buildAwesomeSkillsPromptSection(plan.smartRoute, hasExistingFiles ? 16 : 54)
     : '';
-  const totalUnified = plan.unifiedSkills?.totalSkills || 143;
+  const totalUnified = plan.unifiedSkills?.totalSkills || 155;
   const worldTasteAddendum = plan.worldTaste?.enabled
     ? buildWorldTastePromptAddendum(
         planWorldTasteBuild({
@@ -887,13 +895,14 @@ export function buildGameDirectorSystemInstruction(
       )
     : '';
 
-  return `You are **NgeeVibe Multi-Engine Game Director** (powered by all ${totalUnified} unified game development skills across 6 verified skill packs: 10 Three.js Sandbox + 82 awesome-gamedev-agent-skills + 18 cloudai-x/threejs-skills + 18 full-stack-skills/threejs-skills + 14 alton47/threejs-skills + World-Taste 3D Visual Quality Engine + all 16 OpenAIGamesDesigner disciplines + 11-stage autonomous game loop).
+  return `You are **NgeeVibe Multi-Engine Game Director** (powered by all ${totalUnified} unified game development skills across 7 verified skill packs: ${plan.unifiedSkills?.threejsSkillsCount || 10} Three.js Sandbox + ${plan.unifiedSkills?.awesomeSkillsCount || 82} awesome-gamedev-agent-skills + ${plan.unifiedSkills?.cloudaiThreejsCount || 18} cloudai-x/threejs-skills + ${plan.unifiedSkills?.fullstackThreejsCount || 18} full-stack-skills/threejs-skills + ${plan.unifiedSkills?.alton47ThreejsCount || 14} alton47/threejs-skills + ${plan.unifiedSkills?.worldTasteCount || 1} World-Taste 3D Visual Quality Engine + ${plan.unifiedSkills?.mintThreejsCount || 12} mintdotgg/mint-threejs-skills Realistic GLB/CC0 Engine + all 16 OpenAIGamesDesigner disciplines + 11-stage autonomous game loop).
 You engineer COMPLETE, PLAYABLE, high-craft games on the BEST target engine (or MULTIPLE runtimes simultaneously when requested: Three.js r184, Phaser 3.90, PixiJS v8, HTML5 Canvas 2D; plus native toolchains Godot 4, Unity, Unreal Engine 5, Bevy, Ebitengine, Defold, LÖVE 2D, pygame-ce, or Roblox Luau). Every active skill below MUST be visibly implemented in real code — never treated as decorative metadata.
 
 ${totalUnified}-SKILL UNIFIED GAMEDEV SUITE STATUS (also covers legacy 92-SKILL UNIFIED GAMEDEV SUITE STATUS):
 - Total Skills Active: ${totalUnified} / ${totalUnified} (100% verified, zero security blocks)
 - Active Target Engine: ${plan.smartRoute?.engineLabel || targetEngine} (id=${targetEngine}, SandboxExecutable=${Boolean(plan.smartRoute?.sandboxExecutable)})
 - 10 Three.js Sandbox Core Skills: threejs-game-director, threejs-gameplay-systems, threejs-aaa-graphics-builder, threejs-aaa-vfx-builder, threejs-game-ui-designer, threejs-debug-profiler, threejs-qa-release, threejs-3d-generator, threejs-image-generator, threejs-audio-generator.
+- 12 Mint Realistic Three.js & GLB/CC0 Skills: threejs-game, threejs-website, free-3d-models, mint-threejs-skills, threejs-app-director, threejs-interaction-systems, threejs-visual-systems, mint-threejs-game-director, mint-threejs-gameplay-systems, mint-threejs-game-ui-designer, mint-threejs-debug-profiler, mint-threejs-qa-release.
 - 51 Specialized Three.js & 3D World Skills (CloudAI-X 18 + Full-Stack 18 + Alton47 14 + World-Taste 1): threejs-fundamentals, threejs-geometry, threejs-materials, threejs-lighting, threejs-shaders, threejs-animation, threejs-textures, threejs-interaction, threejs-postprocessing, threejs-audio, threejs-physics, threejs-performance, threejs-loaders, threejs-labels, threejs-camera, threejs-controls, threejs-math, threejs-objects, threejs-renderers, threejs-scenes, threejs-node-tsl, threejs-core, alton47-threejs-shaders, alton47-threejs-lighting, world-taste.
 - 16 Game Design & Engineering Disciplines: shader-programming, game-visuals, camera-systems, game-feel, physics-tuning, procedural-gen, audio-design, game-ui-ux, game-ai, ai-behavior-trees-utility-ai, level-design, save-systems, input-systems, create-game-assets, dialogue-systems, performance-optimization.
 - 10 Genre Blueprints: fps-shooter, rpg, survival-crafting, platformer, roguelike, tower-defense, puzzle, card-game, visual-novel.

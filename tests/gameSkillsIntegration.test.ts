@@ -29,7 +29,7 @@ test('all 82 awesome-gamedev-agent-skills + router + Apache-2.0 license import c
   assert.equal(legacyPack.totalSkills, 10);
   assert.equal(legacyPack.expectedCount, 10);
   assert.equal(legacyPack.allExpectedPresent, true);
-  assert.equal(legacyPack.combinedTotalSkills, 143);
+  assert.equal(legacyPack.combinedTotalSkills, 155);
 
   const awesome = getAwesomeGameSkillPackSummary();
   assert.equal(awesome.totalSkills, 82);
@@ -42,14 +42,15 @@ test('all 82 awesome-gamedev-agent-skills + router + Apache-2.0 license import c
   assert.equal(awesome.allExpectedPresent, true);
 
   const unified = getUnifiedGameSkillPackSummary();
-  assert.equal(unified.totalSkills, 143);
+  assert.equal(unified.totalSkills, 155);
   assert.equal(unified.cloudaiThreejsCount, 18);
   assert.equal(unified.fullstackThreejsCount, 18);
   assert.equal(unified.alton47ThreejsCount, 14);
   assert.equal(unified.worldTasteCount, 1);
-  assert.equal(unified.activeSkills, 143);
+  assert.equal(unified.mintThreejsCount, 12);
+  assert.equal(unified.activeSkills, 155);
   assert.equal(unified.blockedSkills, 0);
-  assert.equal(new Set(unified.skills.map((s) => s.id)).size, 143);
+  assert.equal(new Set(unified.skills.map((s) => s.id)).size, 155);
 
   // Verify YAML folded description parsing (>) works on imported skills
   const phaserSkill = getGameSkill('phaser-core');
@@ -894,12 +895,12 @@ export default function App() {
   assert.equal(pipeline.evidenceReport.runtime.startupVerified, true);
 });
 
-test('automated skill validation endpoints validate all 143 skills successfully', async () => {
+test('automated skill validation endpoints validate all 155 skills successfully', async () => {
   const { validateAllGameSkills, validateSingleGameSkill } = await import('../server/gameSkillsRegistry.ts');
   const summary = validateAllGameSkills();
-  assert.equal(summary.totalValidated, 143);
+  assert.equal(summary.totalValidated, 155);
   assert.equal(summary.failedCount, 0);
-  assert.equal(summary.allValid, 143);
+  assert.equal(summary.allValid, 155);
 
   const single = validateSingleGameSkill('phaser-core');
   assert.ok(single);
@@ -985,18 +986,21 @@ test('all game skills are automatically engaged when building 3D games to produc
   assert.ok(instruction.includes('3-12 part composite THREE.Group models'));
   assert.ok(instruction.includes('window.__nvGame'));
 
-  // Smart router must also equip 3D specialist skills and report unified 143 skills
+  // Smart router must also equip 3D specialist skills and report unified 155 skills
   assert.ok(plan.smartRoute);
   assert.equal(plan.smartRoute.dimension, '3d');
   assert.equal(plan.smartRoute.engine, 'threejs');
-  assert.equal(plan.smartRoute.totalSkillsAvailable, 143);
-  assert.equal(plan.smartRoute.activeSkillsAvailable, 143);
+  assert.equal(plan.smartRoute.totalSkillsAvailable, 155);
+  assert.equal(plan.smartRoute.activeSkillsAvailable, 155);
   assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('threejs-scene-setup'));
   assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('threejs-materials-lighting'));
   assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('threejs-gltf-loading'));
   assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('threejs-fundamentals'));
   assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('threejs-camera'));
   assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('threejs-core'));
+  assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('threejs-game'));
+  assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('free-3d-models'));
+  assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('mint-threejs-skills'));
   assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('shader-programming'));
   assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('camera-systems'));
   assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('game-visuals'));
@@ -1006,22 +1010,23 @@ test('all game skills are automatically engaged when building 3D games to produc
   assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('game-ui-ux'));
   assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('web-game-playtest'));
 
-  // Unified 143-skill summary must be populated
+  // Unified 155-skill summary must be populated
   assert.ok(plan.unifiedSkills);
-  assert.equal(plan.unifiedSkills.totalSkills, 143);
+  assert.equal(plan.unifiedSkills.totalSkills, 155);
   assert.equal(plan.unifiedSkills.threejsSkillsCount, 10);
   assert.equal(plan.unifiedSkills.awesomeSkillsCount, 82);
   assert.equal(plan.unifiedSkills.cloudaiThreejsCount, 18);
   assert.equal(plan.unifiedSkills.fullstackThreejsCount, 18);
   assert.equal(plan.unifiedSkills.alton47ThreejsCount, 14);
   assert.equal(plan.unifiedSkills.worldTasteCount, 1);
+  assert.equal(plan.unifiedSkills.mintThreejsCount, 12);
   assert.equal(plan.unifiedSkills.allActive, true);
-  assert.equal(plan.unifiedSkills.activeCatalog.length, 143);
-  assert.ok(instruction.includes('143-SKILL UNIFIED GAMEDEV SUITE STATUS'));
-  assert.ok(instruction.includes('Total Skills Active: 143 / 143'));
+  assert.equal(plan.unifiedSkills.activeCatalog.length, 155);
+  assert.ok(instruction.includes('155-SKILL UNIFIED GAMEDEV SUITE STATUS'));
+  assert.ok(instruction.includes('Total Skills Active: 155 / 155'));
 });
 
-test('orchestrator and game director automatically engage all 143 game dev skills when requested', async () => {
+test('orchestrator and game director automatically engage all 155 game dev skills when requested', async () => {
   const { orchestrateBuildRequest } = await import('../server/aiOrchestrator.ts');
 
   const orch = orchestrateBuildRequest({
@@ -1035,15 +1040,16 @@ test('orchestrator and game director automatically engage all 143 game dev skill
   assert.equal(orch.gamePlan.complexity, 'aaa');
   assert.equal(orch.gamePlan.selectedSkills.length, 10);
   assert.ok(orch.gamePlan.unifiedSkills);
-  assert.equal(orch.gamePlan.unifiedSkills.totalSkills, 143);
+  assert.equal(orch.gamePlan.unifiedSkills.totalSkills, 155);
   assert.equal(orch.gamePlan.unifiedSkills.awesomeSkillsCount, 82);
   assert.equal(orch.gamePlan.unifiedSkills.threejsSkillsCount, 10);
   assert.equal(orch.gamePlan.unifiedSkills.worldTasteCount, 1);
+  assert.equal(orch.gamePlan.unifiedSkills.mintThreejsCount, 12);
   assert.equal(orch.gamePlan.unifiedSkills.allActive, true);
-  assert.ok(orch.stackReason.includes('143 skill game dev'));
-  assert.ok(orch.planSteps.some((step) => step.includes('143 skill game dev')));
-  assert.ok(orch.systemInstruction.includes('143-SKILL UNIFIED GAMEDEV SUITE STATUS'));
-  assert.ok(orch.systemInstruction.includes('Total Skills Active: 143 / 143'));
+  assert.ok(orch.stackReason.includes('155 skill game dev'));
+  assert.ok(orch.planSteps.some((step) => step.includes('155 skill game dev')));
+  assert.ok(orch.systemInstruction.includes('155-SKILL UNIFIED GAMEDEV SUITE STATUS'));
+  assert.ok(orch.systemInstruction.includes('Total Skills Active: 155 / 155'));
 });
 
 test('multi-runtime game director engages Three.js, Phaser, PixiJS, Canvas 2D and all 16 OpenAI Game Dev disciplines across templates', async () => {

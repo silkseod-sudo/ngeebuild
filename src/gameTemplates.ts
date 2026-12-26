@@ -489,6 +489,9 @@ export class HorrorGameEngine {
   private keysFound = 0;
   private keysRequired = 1;
   private score = 0;
+  private highScore = 0;
+  private bestLevel = 1;
+  private readonly saveKey = 'nv_horror_mansion_save_v1';
   private inventory: InventoryItem[] = [];
   private message = 'Temukan kunci untuk membuka pintu keluar.';
   private dangerNear = false;
@@ -519,6 +522,7 @@ export class HorrorGameEngine {
   constructor(container: HTMLElement, onState: (s: GameHudState) => void) {
     this.container = container;
     this.onState = onState;
+    this.loadProgress();
 
     this.isSoftwareGl = (() => {
       const probe = document.createElement('canvas').getContext('webgl2');
@@ -760,8 +764,48 @@ export class HorrorGameEngine {
     this.setMode('playing');
   }
 
+  private loadProgress() {
+    try {
+      const raw = window.localStorage.getItem(this.saveKey);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as { highScore?: number; bestLevel?: number };
+      if (typeof parsed.highScore === 'number' && Number.isFinite(parsed.highScore)) {
+        this.highScore = Math.max(0, Math.floor(parsed.highScore));
+      }
+      if (typeof parsed.bestLevel === 'number' && Number.isFinite(parsed.bestLevel)) {
+        this.bestLevel = Math.max(1, Math.min(this.maxLevels, Math.floor(parsed.bestLevel)));
+      }
+    } catch {
+      // ignore localStorage restrictions
+    }
+  }
+
+  private saveProgress() {
+    let changed = false;
+    if (this.score > this.highScore) {
+      this.highScore = this.score;
+      changed = true;
+    }
+    if (this.level > this.bestLevel) {
+      this.bestLevel = this.level;
+      changed = true;
+    }
+    if (!changed) return;
+    try {
+      window.localStorage.setItem(
+        this.saveKey,
+        JSON.stringify({ highScore: this.highScore, bestLevel: this.bestLevel })
+      );
+    } catch {
+      // ignore localStorage restrictions
+    }
+  }
+
   public setMode(m: GameMode) {
     this.mode = m;
+    if (m === 'gameover' || m === 'victory') {
+      this.saveProgress();
+    }
     this.emitState();
   }
 
@@ -974,10 +1018,12 @@ export class HorrorGameEngine {
         this.audio.playDoorOpen();
         this.score += 300;
         if (this.level >= this.maxLevels) {
+          this.saveProgress();
           this.setMode('victory');
           return;
         }
         this.level += 1;
+        this.saveProgress();
         this.buildLevel(this.level);
         this.emitState();
       }
@@ -1387,6 +1433,8 @@ export class RacingGameEngine {
   private mode: RaceState['mode'] = 'title';
   private carX = 0;
   private speed = 28;
+  private bestScore = 0;
+  private readonly saveKey = 'nv_neon_ridge_save_v1';
   private score = 0;
   private health = 100;
   private boost = 100;
@@ -1423,6 +1471,17 @@ export class RacingGameEngine {
   constructor(container: HTMLElement, onState: (s: RaceState) => void) {
     this.container = container;
     this.onState = onState;
+    try {
+      const saved = window.localStorage.getItem(this.saveKey);
+      if (saved) {
+        const parsed = JSON.parse(saved) as { bestScore?: number };
+        if (typeof parsed.bestScore === 'number' && Number.isFinite(parsed.bestScore)) {
+          this.bestScore = Math.max(0, Math.round(parsed.bestScore));
+        }
+      }
+    } catch {
+      // ignore localStorage restrictions
+    }
 
     const isSw = (() => {
       const gl = document.createElement('canvas').getContext('webgl2');
@@ -1646,8 +1705,20 @@ export class RacingGameEngine {
     this.setMode('playing');
   }
 
+  private saveProgress() {
+    const current = Math.round(this.score);
+    if (current <= this.bestScore) return;
+    this.bestScore = current;
+    try {
+      window.localStorage.setItem(this.saveKey, JSON.stringify({ bestScore: this.bestScore }));
+    } catch {
+      // ignore localStorage restrictions
+    }
+  }
+
   public setMode(m: RaceState['mode']) {
     this.mode = m;
+    if (m === 'gameover') this.saveProgress();
     this.emit();
   }
 
@@ -1776,6 +1847,7 @@ export class RacingGameEngine {
       for (let i = 0; i < this.obstacles.length; i += 1) {
         const o = this.obstacles[i];
         o.position.z += this.speed * dt;
+        // Obstacle collision detection (lane & Z overlap)
         if (Math.abs(o.position.z) < 2.3 && Math.abs(o.position.x - this.car.position.x) < 1.75) {
           this.health = Math.max(0, this.health - 34);
           this.playTone(150, 0.22, 'sawtooth');
@@ -2218,6 +2290,8 @@ export class PhaserGameEngine {
   public audio = new SynthAudio();
   public mode: PhaserHudState['mode'] = 'title';
   public score = 0;
+  public bestScore = 0;
+  private readonly saveKey = 'nv_sky_runner_save_v1';
   public level = 1;
   public health = 100;
   public touchDir = 0;
@@ -2229,6 +2303,17 @@ export class PhaserGameEngine {
   constructor(container: HTMLElement, onState: (s: PhaserHudState) => void) {
     this.container = container;
     this.onState = onState;
+    try {
+      const saved = window.localStorage.getItem(this.saveKey);
+      if (saved) {
+        const parsed = JSON.parse(saved) as { bestScore?: number };
+        if (typeof parsed.bestScore === 'number' && Number.isFinite(parsed.bestScore)) {
+          this.bestScore = Math.max(0, Math.round(parsed.bestScore));
+        }
+      }
+    } catch {
+      // ignore localStorage restrictions
+    }
     container.innerHTML = '';
     this.scene = new SkyRunnerScene(this);
     this.game = new Phaser.Game({
@@ -2260,8 +2345,19 @@ export class PhaserGameEngine {
     this.emit();
   }
 
+  private saveProgress() {
+    if (this.score <= this.bestScore) return;
+    this.bestScore = this.score;
+    try {
+      window.localStorage.setItem(this.saveKey, JSON.stringify({ bestScore: this.bestScore }));
+    } catch {
+      // ignore localStorage restrictions
+    }
+  }
+
   public setMode(m: PhaserHudState['mode']) {
     this.mode = m;
+    if (m === 'gameover' || m === 'victory') this.saveProgress();
     this.emit();
   }
 
@@ -2465,6 +2561,8 @@ export class PixiArenaEngine {
   private muted = false;
   private mode: PixiHudState['mode'] = 'title';
   private score = 0;
+  private bestScore = 0;
+  private readonly saveKey = 'nv_starlight_arena_save_v1';
   private wave = 1;
   private health = 100;
   private fireTimer = 0;
@@ -2480,6 +2578,17 @@ export class PixiArenaEngine {
   constructor(container: HTMLElement, onState: (s: PixiHudState) => void) {
     this.container = container;
     this.onState = onState;
+    try {
+      const saved = window.localStorage.getItem(this.saveKey);
+      if (saved) {
+        const parsed = JSON.parse(saved) as { bestScore?: number };
+        if (typeof parsed.bestScore === 'number' && Number.isFinite(parsed.bestScore)) {
+          this.bestScore = Math.max(0, Math.round(parsed.bestScore));
+        }
+      }
+    } catch {
+      // ignore localStorage restrictions
+    }
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     (window as unknown as Record<string, unknown>).__nvGame = {
@@ -2869,7 +2978,21 @@ export class PixiArenaEngine {
     this.emit();
   }
 
-  public setMode(m: PixiHudState['mode']) { this.mode = m; this.emit(); }
+  private saveProgress() {
+    if (this.score <= this.bestScore) return;
+    this.bestScore = this.score;
+    try {
+      window.localStorage.setItem(this.saveKey, JSON.stringify({ bestScore: this.bestScore }));
+    } catch {
+      // ignore localStorage restrictions
+    }
+  }
+
+  public setMode(m: PixiHudState['mode']) {
+    this.mode = m;
+    if (m === 'gameover' || m === 'victory') this.saveProgress();
+    this.emit();
+  }
   public toggleMute() { this.muted = !this.muted; this.emit(); }
   public setTouchDir(dx: number) {
     this.keys.delete('ArrowLeft');

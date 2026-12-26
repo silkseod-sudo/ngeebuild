@@ -1,0 +1,107 @@
+# Mint Three.js Skills
+
+
+Mint Three.js Skills helps coding agents build 3D apps and games faster. It is
+designed as a companion to [Mint MCP](https://mcp.mint.gg/).
+
+For placeholder or prototype assets that need no generation, the
+[free CC0 model library](https://mint.gg/free-3d-models?ref=github-mint-threejs-skills)
+has GLB files with direct download URLs listed in
+[catalog.json](https://raw.githubusercontent.com/mintdotgg/free-3d-models/main/catalog.json). The same library also publishes 6,647 live CC0 [transparent-background 3D PNG cutouts](https://mint.gg/free-3d-models/png?ref=github-mint-threejs-skills) for UI icons and sprites, plus [free browser 3D tools](https://mint.gg/tools?ref=github-mint-threejs-skills) (GLB viewer, compressor, validator, and embed generator).
+
+<p>
+  <a href="https://play.mint.gg/vanguard-protocol"><img src="https://play.mint.gg/experience-assets/vanguard-protocol/social-card.webp" alt="Vanguard Protocol animated character roster" width="24%"></a>
+  <a href="https://play.mint.gg/helios-form"><img src="https://play.mint.gg/experience-assets/helios-form/social-card.webp" alt="Helios Form orbital vehicle showroom" width="24%"></a>
+  <a href="https://play.mint.gg/neon-relic"><img src="https://play.mint.gg/experience-assets/neon-relic/social-card.webp" alt="Neon Relic interactive science-fiction poster gallery" width="24%"></a>
+  <a href="https://play.mint.gg/impossible-places"><img src="https://play.mint.gg/experience-assets/impossible-places/social-card.webp" alt="Impossible Places interactive Gaussian-splat travel magazine" width="24%"></a>
+</p>
+
+For a character that moves, take one of [five CC0 characters with a skeleton and 20 motions](https://github.com/mintdotgg/free-animated-3d-characters) and its third-person controller for three.js ([demo](https://mintdotgg.github.io/free-animated-3d-characters/)).
+
+## Claude Plugin (`plugins/mint-threejs`)
+
+For Claude, Claude Code, and Cowork, [`plugins/mint-threejs`](plugins/mint-threejs) bundles three skills (`threejs-game`, `threejs-website`, `free-3d-models`), a tested Vite + Three.js starter kit for desktop and mobile, and the no-account `mint-free-models` connector (`https://mcp.mint.gg/mcp/library`, 700+ human-made/scanned CC0 models from Poly Haven, Kenney, Quaternius, and the Smithsonian).
+
+- Play four small demos built with the kit: [mintdotgg.github.io/mint-threejs-skills](https://mintdotgg.github.io/mint-threejs-skills/)
+- Install in Claude Code:
+
+```text
+/plugin install mint-threejs --marketplace mintdotgg/mint-threejs-skills
+```
+
+## Get Started
+
+### 1. Install the skills and connect Mint MCP
+
+From your project root, run one command. It installs Mint Three.js Skills,
+adds Mint MCP for 3D asset generation, and sets up Codex, Claude Code, and
+Cursor together. Requires Node.js 22.20 or later.
+
+```bash
+npx https://github.com/mintdotgg/mint-agent-skills/releases/download/v0.2.0/mintgg-setup-0.2.0.tgz
+```
+
+To set up one coding agent, add `--agent codex`, `--agent claude-code`, or
+`--agent cursor`.
+
+To install only the skills, for any coding agent:
+
+```bash
+npx skills add mintdotgg/mint-threejs-skills
+```
+
+Then connect Mint MCP from [mcp.mint.gg](https://mcp.mint.gg/).
+
+### 2. Sign in to Mint
+
+Open or restart your coding agent in the project and sign in to Mint. The
+installer prints the sign-in step for each agent.
+
+### 3. Use Mint Three.js Skills And Mint MCP
+
+For a general 3D app:
+
+```text
+Use Mint Three.js Skills (mint-threejs-skills) and Mint MCP to build a
+responsive Three.js product configurator with model variants, material
+selection, annotations, and camera presets.
+```
+
+For a game:
+
+```text
+Use Mint Three.js Skills (mint-threejs-skills) and Mint MCP to build a polished
+Three.js hover-racing game with a complete playable loop, responsive controls,
+game UI, production assets, and release verification.
+```
+
+For an existing project:
+
+```text
+Use Mint Three.js Skills (mint-threejs-skills) and Mint MCP to inspect this
+project, preserve its current stack, fix the interaction and rendering issues,
+and verify the changed user journey.
+```
+
+## Acknowledgments
+
+Mint Three.js Skills combines and adapts these open source skills. It is
+generalized beyond games and designed specifically for use with Mint MCP as its
+3D asset production pipeline.
+
+- [threejs-game-skills](https://github.com/majidmanzarpour/threejs-game-skills)
+- [GameBlocks](https://github.com/xt4d/GameBlocks/tree/main)
+- [Threejs-Awesome-Graphics-Agent-Skills](https://github.com/scottstts/Threejs-Awesome-Graphics-Agent-Skills)
+
+## Mint Browser 3D Tools & API
+
+- [Best AI 3D Model Generator Right Now (Dec 2026)](https://mint.gg/best-ai-3d-model-generators) & [Meshy vs Tripo vs Rodin vs Hunyuan3D Comparison](https://mint.gg/compare/meshy-vs-tripo-vs-rodin-vs-hunyuan3d) — side-by-side vendor facts, blind-vote arenas, and [measured 4-generator ISS GLB study](https://mint.gg/compare/mint-vs-meshy-tripo-rodin)
+- [Image to 3D](https://mint.gg/image-to-3d) & [Text to 3D](https://mint.gg/text-to-3d) — generate and revise PBR GLB assets directly in your browser (Mint account + paid Credits; Low builds use up to 2,000 Credits; Credit Packs from $5)
+- Free local browser tools (no upload, no account): [Online 3D Viewer](https://mint.gg/3d-viewer) · [GLB Editor](https://mint.gg/glb-editor) · [glTF validator](https://mint.gg/gltf-validator) · [Polygon Reducer](https://mint.gg/polygon-reducer) · [FBX Viewer](https://mint.gg/fbx-viewer) · [GLB to FBX](https://mint.gg/glb-to-fbx) · [glTF to FBX](https://mint.gg/gltf-to-fbx) · [OBJ to GLB](https://mint.gg/obj-to-glb) · [GLB to OBJ converter](https://mint.gg/glb-to-obj) · [GLB to STL converter](https://mint.gg/glb-to-stl) · [Voxelizer](https://mint.gg/voxelizer) — inspect, validate, decimate, voxelize, and convert meshes locally
+- Printable, avatar & skin makers (free in your browser, no account): [3MF Viewer](https://mint.gg/3mf-viewer) · [STL Repair](https://mint.gg/stl-repair) · [free online STL editor](https://mint.gg/stl-editor) · [Gridfinity Generator](https://mint.gg/gridfinity-generator) · [Lithophane Maker](https://mint.gg/lithophane-maker) · [JPG to STL](https://mint.gg/jpg-to-stl) · [Image to Minecraft Skin](https://mint.gg/image-to-minecraft-skin) · [Roblox Avatar Maker](https://mint.gg/roblox-avatar-maker) · [Roblox Animation Maker](https://mint.gg/roblox-animation-maker) · [VTuber Model Maker](https://mint.gg/vtuber-model-maker)
+- [Best 3D Tools by Task](https://mint.gg/best-3d-tools) & [Game-Ready Assets Checklist](https://mint.gg/game-ready-assets) — polycount, scale, PBR, and export budgets for Three.js, Unity, Unreal Engine, and Blender
+- [Text to 3D API](https://mint.gg/text-to-3d-api) & [Image to 3D API](https://mint.gg/image-to-3d-api) — programmatic GLB generation via REST (Mint account + paid Credits; Low builds use up to 2,000 Credits; Credit Packs from $5)
+- [free GLB models](https://mint.gg/free-glb-models) · [free CC0 3D models](https://mint.gg/free-cc0-3d-models) · [low poly 3D models](https://mint.gg/free-low-poly-3d-models) · [Free Three.js CC0 3D Models](https://mint.gg/free-3d-models/for/three-js) · [Blender](https://mint.gg/free-3d-models/for/blender) · [Free STL 3D Models](https://mint.gg/free-3d-models/format/stl) — 9,251 public-domain 3D models (8,529 Mint originals + 722 external CC0 GLB imports; `GLB` on every model page; direct `FBX`, `OBJ+MTL`, `STL` & `USDZ` on eligible Mint originals, no account)
+- Mint [3D MCP server](https://mint.gg/3d-mcp-server) & [Mint MCP Setup Guides](https://docs.mint.gg/integrations/mcp) — connect `https://mcp.mint.gg/mcp` from Claude Code, Codex, Cursor, ChatGPT, VS Code, or Gemini/Antigravity (Mint account + paid Credits; Low builds use up to 2,000 Credits; Credit Packs from $5)
+- [Generate with Mint Chat](https://mint.gg/chat) (Mint account + paid Credits; Low builds use up to 2,000 Credits; Credit Packs from $5) & [No-Subscription Credit Packs from $5](https://mint.gg/packs) (never expire)
+- [Three.js 3D Prompt Templates](https://mint.gg/prompts/threejs-web-hero-3d-prompts) & [AI 3D Prompt Library (1,800 Prompts)](https://mint.gg/prompts) — free Basic prompt templates, 600 Premium PBR blueprints, and Mint's [Text-to-3D Prompt Guide](https://mint.gg/guides/3d-model-prompt-guide)

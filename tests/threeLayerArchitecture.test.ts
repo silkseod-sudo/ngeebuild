@@ -585,7 +585,7 @@ test('Skill tracks strictly separate 100x-engineer (web/apps) from Game Dev (2D/
   });
   assert.equal(gameBuild.requirements.skillTrack, 'gamedev');
   assert.equal((gameBuild.requirements.activeEngineeringSkills || []).length, 0);
-  assert.equal(gameBuild.requirements.activeGameSkillsCount, 143);
+  assert.equal(gameBuild.requirements.activeGameSkillsCount, 155);
   assert.equal(gameBuild.requirements.worldTasteEnabled, true);
   assert.ok(gameBuild.layer1SystemInstruction.includes('SKILL TRACK: gamedev'));
   assert.ok(gameBuild.layer1SystemInstruction.includes('100x-engineer web/app skills are EXCLUDED'));

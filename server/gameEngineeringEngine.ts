@@ -261,9 +261,9 @@ export function resolveVisualRealismContract(params: {
     enforceRealisticLightingShadows: enabled,
     enforceNaturalProceduralMotion: enabled,
     ruleSummary: enabled
-      ? 'ANTI-ROBLOX VISUAL QUALITY AKTIF: Dilarang membuat karakter kotak-kotak (boxy Roblox/Minecraft) atau primitif tunggal! Gunakan rakitan anatomis multi-bagian (kepala, leher, torso bertingkat, lengan atas/bawah bersendi, tungkai atas/bawah bersendi, telapak/armor/atribut) atau siluet kendaraan presisi dengan material MeshStandardMaterial/MeshPhysicalMaterial PBR, roughness contrast >= 0.25, shadow bias presisi, dan animasi prosedural natural berbasis dt.'
+      ? 'REALISTIC PBR & ANTI-ROBLOX CONTRACT AKTIF: Prioritaskan aset 3D GLB/GLTF sungguhan (CC0/Mint) dengan skala meter nyata, grounding y=0, material PBR MeshStandardMaterial/MeshPhysicalMaterial, roughness contrast >= 0.25, shadow bias presisi, dan rig skeletal/AnimationMixer (idle/walk/run/jump/interact). Jika GLB tidak tersedia, gunakan fallback rakitan anatomis multi-bagian THREE.Group (kepala, leher, torso bertingkat, lengan/tungkai bersendi) atau siluet kendaraan presisi — DILARANG kotak-kotak Roblox/Minecraft/voxel/low-poly kecuali diminta eksplisit.'
       : explicitStylizedRequested
-        ? `Gaya visual "${explicitStylizedMatch?.[1] || 'stylized'}" diizinkan karena diminta eksplisit oleh pengguna, tetap jaga komposisi multi-part & pencahayaan solid.`
+        ? `Gaya visual "${explicitStylizedMatch?.[1] || 'stylized'}" diizinkan karena diminta eksplisit oleh pengguna, tetap jaga komposisi multi-part, konsistensi 1 gaya, & pencahayaan solid.`
         : 'Gunakan komposisi berlapis 2D dengan kontras figur-latar yang tajam.',
   };
 }
@@ -326,9 +326,11 @@ export function buildGameEngineeringBlueprint(params: {
         ]
       : [
           'Three.js r184 WebGL2 + opsional WebGPU/TSL dengan fallback otomatis THREE.WebGLRenderer',
-          'PBR MeshPhysicalMaterial, Studio RoomEnvironment HDR, PCFSoftShadowMap & FogExp2',
-          'Blender-Python procedural workflow contract & compact < 4 KB SCENE_MANIFEST.json',
-          'Procedural Terrain, Water/Foliage instancing, Camera damping rig & gait blending',
+          'Pipeline GLB/GLTF + free-3d-models CC0 (38 kategori nyata, DRACOLoader, SkeletonUtils.clone, models.json license manifest, skala meter nyata, grounding y=0, fallback PBR prosedural)',
+          'Mixamo Character Animation Engine: GLB/FBX skeleton retargeting, Cannon-es compound capsule physics, 16-state FSM + crossfade + velocity-matched timeScale & third-person follow camera',
+          'Seamless PBR Material Generator: Albedo/Normal/Roughness/Displacement/AO toroidal wrapping, VRAM budget, ekspor glTF & Blender Python + fallback tanpa API',
+          'Open-World Chunk Streaming + opsional Gaussian-Splat-Lite 3DGS (PLY/SPZ/SOG/RAD, WebGPU-first/WebGL2-fallback, collider proxy terpisah)',
+          'Indonesian AI NPC Conversation Engine (NPCTalk concept): STT/TTS id-ID, lip-sync, 4 persona regional, memori reputasi, anti-repetisi & allowlisted actions',
         ];
 
   const gameplayCapabilities = [
@@ -451,6 +453,25 @@ export function runAntiBrokenProjectAudit(params: {
       message: leg,
       suggestion: 'Perbarui API sesuai versi runtime terpasang.',
     });
+  }
+
+  // 4b. GLB/GLTF runtime hygiene checks (Mint Three.js integration)
+  if (/GLTFLoader|useGLTF|\.glb\b|\.gltf\b/i.test(combined)) {
+    if (!/DRACOLoader|MeshoptDecoder|useGLTF/i.test(combined)) {
+      warnings.push(
+        'Proyek memuat GLB/GLTF tanpa DRACOLoader atau MeshoptDecoder; aktifkan decoder agar model terkompresi tidak gagal dimuat.'
+      );
+    }
+    if (/SkinnedMesh|clone\s*\(\s*true\s*\)/i.test(combined) && /AnimationMixer/i.test(combined) && !/SkeletonUtils/i.test(combined)) {
+      warnings.push(
+        'Gunakan SkeletonUtils.clone() saat menggandakan model karakter GLB berskeleton agar AnimationMixer tetap independen.'
+      );
+    }
+    if (/['"`]\/models\/[^'"`\s]+['"`]/.test(combined)) {
+      warnings.push(
+        'Gunakan path relatif "models/..." (bukan "/models/...") agar file GLB tidak 404 saat dihosting dalam subpath/iframe.'
+      );
+    }
   }
 
   // 5. Check unwired engine modules (created src/game/engine.ts or similar that is never imported anywhere)
@@ -619,22 +640,23 @@ export function buildGameEngineeringPromptSection(
 
 
   if (compact) {
-    return `GAME ENGINEERING ENGINE (ASTRA 60FPS INVARIANTS ACTIVE):
-- 3-Pass Execution: (1) 60fps Greybox Loop & Controls -> (2) Composite PBR/2D Assets & Instancing -> (3) Anti-Broken & QA Verification.
+    return `GAME ENGINEERING ENGINE (ASTRA 60FPS + MINT THREE.JS REALISTIC 3D ACTIVE):
+- 3-Pass Execution: (1) 60fps Greybox Loop & Controls -> (2) Real GLB/CC0 or Composite PBR/2D Assets & Instancing -> (3) Anti-Broken & QA Verification.
 - Game Feel: Fixed/clamped dt <= 0.05s, 110ms Coyote Time + 100ms Jump Buffer, Hit-Stop (83-133ms) + knockback damping, Frame-1 I-Frames (300ms), 2-Token Melee/1-Token Ranged Enemy Director, Boss Phase HP Clamp, 4-Bus WebAudio (-8.5dB ducking, maxPolyphony=4).
+- 3D Asset Pipeline: Prioritize real CC0/GLB models (real-world meter scale, grounded y=0, DRACOLoader, SkeletonUtils.clone, AnimationMixer blending) separated from rendering, with procedural PBR fallback on load failure.
 - Hardware Adaptive Profile (${hw.tier}): target ${hw.targetFps}fps, drawCalls <= ${hw.maxDrawCalls}, DPR <= ${hw.maxDpr}, InstancedMesh & frustum culling, fallback software WebGL/WebGL1.
 - Anti-Broken Rule: ZERO missing imports, ZERO external 404 assets, ZERO unfinished TODO/stubs, wire engine cleanly into src/App.tsx.${openWorldLine}${antiRobloxLine}`;
   }
 
-  return `GAME ENGINEERING ENGINE CONTRACT (ASTRA-GAMES INTEGRATION + 5 ENGINEERING PILLARS):
+  return `GAME ENGINEERING ENGINE CONTRACT (ASTRA-GAMES + MINT THREE.JS REALISTIC ENGINE + 5 PILLARS):
 - 3-Pass Architecture (Never Mesh-First):
   1. ${blueprint.threePassWorkflow[0].title}: ${blueprint.threePassWorkflow[0].rule}
   2. ${blueprint.threePassWorkflow[1].title}: ${blueprint.threePassWorkflow[1].rule}
   3. ${blueprint.threePassWorkflow[2].title}: ${blueprint.threePassWorkflow[2].rule}
-- Pillar A (Game Design): Core loop jelas, progression, level/world landmarks, NPC behavior, quest/inventory/economy (jika relevan) & versioned localStorage Save/Load.
+- Pillar A (Game Design): Core loop jelas, progression, level/world landmarks, NPC/pedestrian AI & traffic simulation, quest/inventory/economy (jika relevan) & versioned localStorage Save/Load.
 - Pillar B (${blueprint.dimension === '2d' ? '2D Engineering' : '3D Engineering'}): ${blueprint.engineering3dCapabilities.join(' | ')}.
-- Pillar C (Gameplay Engineering): Responsive controller, deterministic physics/collision, combat/vehicle mechanics, AttackTokenPool AI, pathfinding/navigation & 4-Bus WebAudio mixer (Combat 0dB, UI -2dB, Ambience -9dB, BGM -11dB, DynamicsCompressorNode, -8.5dB ducking, maxPolyphony=4).
+- Pillar C (Gameplay Engineering): Responsive third-person/vehicle controller, deterministic physics/collision, combat/interaction mechanics, AttackTokenPool AI, pathfinding/navigation & 4-Bus WebAudio mixer (Combat 0dB, UI -2dB, Ambience -9dB, BGM -11dB, DynamicsCompressorNode, -8.5dB ducking, maxPolyphony=4).
 - Pillar D (60fps Game-Feel Invariants): 110ms Coyote Time + 100ms Jump Buffer + 0.45x jump cut (platformer/traversal), 83-133ms Hit-Stop + 2f-white/4f-accent flash + damped knockback spring (combat), Frame-1 300ms Dodge I-Frames, Sifu 2-Melee/1-Ranged Token Pool & Boss Phase HP Hard-Clamp.
 - Pillar E (Hardware-Adaptive Performance): Jangan memaksakan batas tunggal semua perangkat! Gunakan profil dinamis (${hw.tier} target ${hw.targetFps}fps, maxDrawCalls=${hw.maxDrawCalls}, DPR<=${hw.maxDpr}; otomatis turunkan ke software-fallback jika terdeteksi SwiftShader/llvmpipe), zero per-frame GC Vector3 allocations, InstancedMesh batching, LOD, frustum culling, dan clean dispose().${openWorldLine}${antiRobloxLine}
-- Anti-Broken Project Invariant: Validasi entry point, semua import lokal & asset path zero-404, zero TODO/stub, dan selalu jalankan Game QA + regression check sebelum selesai.`;
+- Anti-Broken Project Invariant: Validasi entry point, semua import lokal & referensi GLB/asset zero-404, zero TODO/stub, pisahkan asset generation/fetching dari render loop, dan selalu jalankan Game QA + regression check sebelum selesai.`;
 }

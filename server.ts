@@ -55,6 +55,40 @@ import {
   getAssetGeneratorStatus,
   type GameAssetKind,
 } from './server/gameAssetGenerator.ts';
+import {
+  downloadGlbToProjectDir,
+  fetchAndValidateGlbAsset,
+  generateGltfRuntimeModule,
+  generateOpenWorldRuntimeModule,
+  generateWebsiteShowcaseModule,
+  getMintAssetEngineStatus,
+  listRealCc0Categories,
+  parseAndValidateGlbBuffer,
+  searchCc0Models,
+  type ModelStyle,
+} from './server/mintAssetEngine.ts';
+import {
+  generateMixamoCharacterModule,
+  validateMixamoSkeleton,
+} from './server/mixamoCharacterEngine.ts';
+import {
+  buildPbrMaterialSpec,
+  generatePbrPipelineModule,
+  listPbrPresets,
+  type PbrSurfacePresetId,
+} from './server/pbrMaterialEngine.ts';
+import {
+  GSPLAT_REPO_META,
+  generateGaussianSplatModule,
+  planGaussianSplatStreaming,
+  validateGaussianSplatBuffer,
+  type SplatZoneSpec,
+} from './server/gaussianSplatEngine.ts';
+import {
+  INDONESIAN_NPC_PERSONAS,
+  converseWithNpc,
+  generateNpcConversationRuntimeModule,
+} from './server/npcConversationEngine.ts';
 import { buildGameDirectorPlan, type GameDirectorPlan } from './server/gameDirector.ts';
 import type { EvidenceBuildReport } from './server/engineeringContracts.ts';
 import { buildContextAwareSuggestions } from './server/postBuildAdvisor.ts';
@@ -951,6 +985,309 @@ async function startServer() {
 
   app.get('/api/game/assets/status', (_req, res) => {
     res.json(getAssetGeneratorStatus());
+  });
+
+  app.get('/api/game/assets/cc0/status', (_req, res) => {
+    res.json({ ok: true, ...getMintAssetEngineStatus() });
+  });
+
+  app.get('/api/game/assets/cc0/categories', (_req, res) => {
+    res.json({ ok: true, ...listRealCc0Categories() });
+  });
+
+  app.get('/api/game/assets/cc0/search', async (req, res) => {
+    const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
+    const rl = checkRateLimit(`cc0-search:${clientIp}`, 30);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Terlalu banyak pencarian model 3D. Tunggu ${rl.retryAfterSec} detik.` });
+      return;
+    }
+    const query = String(req.query?.q || '').trim().slice(0, 120);
+    const rawStyle = String(req.query?.style || 'realistic');
+    const style: ModelStyle | 'any' =
+      rawStyle === 'low-poly' || rawStyle === 'stylized' || rawStyle === 'any'
+        ? rawStyle
+        : 'realistic';
+    const rawCategory = String(req.query?.category || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-]/g, '')
+      .slice(0, 48);
+    const category = rawCategory || undefined;
+    const rawLimit = Number(req.query?.limit || 8);
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.floor(rawLimit), 1), 40) : 8;
+    const preferLiveMcp = String(req.query?.live || '').toLowerCase() === 'true';
+
+    const maxBytesNum = req.query?.maxBytes !== undefined ? Number(req.query.maxBytes) : undefined;
+    const maxTrisNum = req.query?.maxTriangles !== undefined ? Number(req.query.maxTriangles) : undefined;
+    const minHNum = req.query?.minHeight !== undefined ? Number(req.query.minHeight) : undefined;
+    const maxHNum = req.query?.maxHeight !== undefined ? Number(req.query.maxHeight) : undefined;
+    const hasTextures =
+      String(req.query?.hasTextures || '').toLowerCase() === 'true' ? true : undefined;
+
+    const result = await searchCc0Models({
+      query,
+      style,
+      category,
+      maxBytes: Number.isFinite(maxBytesNum) ? maxBytesNum : undefined,
+      maxTriangles: Number.isFinite(maxTrisNum) ? maxTrisNum : undefined,
+      minHeightMeters: Number.isFinite(minHNum) ? minHNum : undefined,
+      maxHeightMeters: Number.isFinite(maxHNum) ? maxHNum : undefined,
+      hasTextures,
+      limit,
+      preferLiveMcp,
+    });
+    res.json(result);
+  });
+
+  app.post('/api/game/assets/cc0/download', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu untuk mengunduh aset CC0.' });
+      return;
+    }
+    const rl = checkRateLimit(`cc0-download:${decoded.uid}`, 12);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Terlalu banyak unduhan aset. Tunggu ${rl.retryAfterSec} detik.` });
+      return;
+    }
+    const slug = String(req.body?.slug || '').trim().toLowerCase();
+    const rawProjectId = String(req.body?.projectId || 'default').trim().toLowerCase();
+    const safeProjectId = rawProjectId.replace(/[^a-z0-9_-]/g, '').slice(0, 48) || 'default';
+    const assetsRoot = path.resolve(process.cwd(), '.ngeevibe-assets');
+    const projectAssetsDir = path.resolve(assetsRoot, decoded.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'user', safeProjectId);
+    if (!projectAssetsDir.startsWith(assetsRoot + path.sep)) {
+      res.status(400).json({ error: 'ID proyek tidak valid.' });
+      return;
+    }
+
+    const result = await downloadGlbToProjectDir({
+      slug,
+      url: typeof req.body?.url === 'string' ? req.body.url.trim() : undefined,
+      projectAssetsDir,
+    });
+    if (!result.ok) {
+      res.status(400).json({ ok: false, error: result.error, validation: result.validation });
+      return;
+    }
+    res.json({
+      ok: true,
+      manifestEntry: result.manifestEntry,
+      validation: result.validation,
+    });
+  });
+
+  app.post('/api/game/assets/glb/validate', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu untuk memvalidasi aset GLB.' });
+      return;
+    }
+    const rl = checkRateLimit(`glb-validate:${decoded.uid}`, 15);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Terlalu banyak permintaan validasi GLB. Tunggu ${rl.retryAfterSec} detik.` });
+      return;
+    }
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    const rawBase64 = typeof req.body?.base64 === 'string' ? req.body.base64.trim() : '';
+
+    if (rawBase64) {
+      if (rawBase64.length > 20 * 1024 * 1024) {
+        res.status(413).json({ error: 'Ukuran payload GLB base64 melebihi batas maksimum.' });
+        return;
+      }
+      const cleanB64 = rawBase64.replace(/^data:[^;]+;base64,/, '');
+      const buf = Buffer.from(cleanB64, 'base64');
+      const report = parseAndValidateGlbBuffer(buf);
+      res.json({ ok: report.valid, source: 'inline-base64', validation: report });
+      return;
+    }
+
+    if (!rawUrl) {
+      res.status(400).json({ error: 'Sertakan URL HTTPS model GLB tepercaya atau payload base64.' });
+      return;
+    }
+
+    const result = await fetchAndValidateGlbAsset({
+      url: rawUrl,
+      assetName: typeof req.body?.assetName === 'string' ? req.body.assetName : undefined,
+      fallbackPrompt: typeof req.body?.fallbackPrompt === 'string' ? req.body.fallbackPrompt : undefined,
+      allowProceduralFallback: req.body?.allowProceduralFallback !== false,
+    });
+    res.json(result);
+  });
+
+  app.get('/api/game/assets/runtime-kit', (_req, res) => {
+    res.json({
+      ok: true,
+      gltfRuntime: generateGltfRuntimeModule(),
+      websiteShowcase: generateWebsiteShowcaseModule(),
+      openWorldRuntime: generateOpenWorldRuntimeModule(),
+      mixamoController: generateMixamoCharacterModule(),
+      pbrPipeline: generatePbrPipelineModule(),
+      gaussianSplat: generateGaussianSplatModule(),
+      npcVoice: generateNpcConversationRuntimeModule(),
+    });
+  });
+
+  app.post('/api/game/character/validate', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu untuk memvalidasi rig karakter.' });
+      return;
+    }
+    const rl = checkRateLimit(`char-validate:${decoded.uid}`, 20);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Terlalu banyak permintaan validasi rig. Tunggu ${rl.retryAfterSec} detik.` });
+      return;
+    }
+    const boneNames = Array.isArray(req.body?.boneNames)
+      ? req.body.boneNames.filter((x: unknown): x is string => typeof x === 'string').slice(0, 256)
+      : [];
+    const clipNames = Array.isArray(req.body?.clipNames)
+      ? req.body.clipNames.filter((x: unknown): x is string => typeof x === 'string').slice(0, 128)
+      : [];
+    const hasRootMotion = typeof req.body?.hasRootMotion === 'boolean' ? req.body.hasRootMotion : undefined;
+    const report = validateMixamoSkeleton({ boneNames, clipNames, hasRootMotion });
+    res.json({ ok: true, report });
+  });
+
+  app.get('/api/game/materials/pbr/presets', (_req, res) => {
+    res.json({ ok: true, presets: listPbrPresets() });
+  });
+
+  app.post('/api/game/materials/pbr/generate', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu untuk membuat material PBR.' });
+      return;
+    }
+    const rl = checkRateLimit(`pbr-gen:${decoded.uid}`, 20);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Terlalu banyak permintaan material PBR. Tunggu ${rl.retryAfterSec} detik.` });
+      return;
+    }
+    const prompt = String(req.body?.prompt || 'concrete building').trim().slice(0, 200);
+    const presetList = new Set<string>(listPbrPresets());
+    const rawPreset = typeof req.body?.preset === 'string' ? req.body.preset.trim() : '';
+    const preset = presetList.has(rawPreset) ? (rawPreset as PbrSurfacePresetId) : undefined;
+    const rawRes = Number(req.body?.resolution);
+    const resolution: 512 | 1024 | 2048 | undefined =
+      rawRes === 512 || rawRes === 1024 || rawRes === 2048 ? rawRes : undefined;
+    const platform = req.body?.platform === 'mobile' ? 'mobile' : 'desktop';
+    const spec = buildPbrMaterialSpec({ prompt, preset, resolution, platform });
+    res.json({ ok: true, material: spec });
+  });
+
+  app.post('/api/game/splat/validate', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu untuk memvalidasi aset 3DGS.' });
+      return;
+    }
+    const rl = checkRateLimit(`splat-validate:${decoded.uid}`, 15);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Terlalu banyak permintaan validasi 3DGS. Tunggu ${rl.retryAfterSec} detik.` });
+      return;
+    }
+    const rawBase64 = typeof req.body?.base64 === 'string' ? req.body.base64.trim() : '';
+    if (!rawBase64) {
+      res.status(400).json({ error: 'Sertakan data base64 file PLY/SPZ/SOG/RAD untuk divalidasi.' });
+      return;
+    }
+    if (rawBase64.length > 20 * 1024 * 1024) {
+      res.status(413).json({ error: 'Ukuran payload 3DGS melebihi batas maksimum.' });
+      return;
+    }
+    const rawFormat = String(req.body?.format || '').toLowerCase();
+    const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName.slice(0, 120) : 'scene.' + (rawFormat || 'ply');
+    const cleanB64 = rawBase64.replace(/^data:[^;]+;base64,/, '');
+    const buf = Buffer.from(cleanB64, 'base64');
+    const report = validateGaussianSplatBuffer(buf, fileName);
+    res.json({ ok: report.valid, repo: GSPLAT_REPO_META, report });
+  });
+
+  app.post('/api/game/splat/stream-plan', (req, res) => {
+    const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
+    const rl = checkRateLimit(`splat-plan:${clientIp}`, 30);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Terlalu banyak permintaan streaming plan. Tunggu ${rl.retryAfterSec} detik.` });
+      return;
+    }
+    const rawZones = Array.isArray(req.body?.zones) ? req.body.zones.slice(0, 64) : [];
+    const zones: SplatZoneSpec[] = rawZones
+      .filter((z: unknown) => z && typeof z === 'object')
+      .map((z: Record<string, unknown>, idx: number) => ({
+        zoneId: String(z.zoneId || `zone_${idx}`).slice(0, 48),
+        label: String(z.label || z.zoneId || `Zone ${idx}`).slice(0, 80),
+        theme:
+          z.theme === 'highway' ||
+          z.theme === 'residential' ||
+          z.theme === 'rural' ||
+          z.theme === 'nature' ||
+          z.theme === 'real-scan'
+            ? z.theme
+            : 'city',
+        format:
+          z.format === 'spz' || z.format === 'sog' || z.format === 'rad' ? z.format : 'ply',
+        center:
+          Array.isArray(z.center) && z.center.length === 3
+            ? [Number(z.center[0]) || 0, Number(z.center[1]) || 0, Number(z.center[2]) || 0]
+            : [0, 0, 0],
+        radiusMeters: Math.max(10, Math.min(2000, Number(z.radiusMeters) || 100)),
+        lodDistancesMeters:
+          Array.isArray(z.lodDistancesMeters) && z.lodDistancesMeters.length === 3
+            ? [
+                Math.max(10, Number(z.lodDistancesMeters[0]) || 60),
+                Math.max(20, Number(z.lodDistancesMeters[1]) || 150),
+                Math.max(40, Number(z.lodDistancesMeters[2]) || 300),
+              ]
+            : [60, 150, 300],
+        colliderProxyType:
+          z.colliderProxyType === 'heightfield' || z.colliderProxyType === 'trimesh-proxy'
+            ? z.colliderProxyType
+            : 'box-grid',
+      }));
+    const cam = Array.isArray(req.body?.cameraPosition) && req.body.cameraPosition.length === 3
+      ? ([
+          Number(req.body.cameraPosition[0]) || 0,
+          Number(req.body.cameraPosition[1]) || 0,
+          Number(req.body.cameraPosition[2]) || 0,
+        ] as [number, number, number])
+      : ([0, 0, 0] as [number, number, number]);
+    const profile = req.body?.profile === 'mobile' ? 'mobile' : 'desktop';
+    const plan = planGaussianSplatStreaming({ zones, cameraPosition: cam, profile });
+    res.json({ ok: true, plan });
+  });
+
+  app.get('/api/game/npc/personas', (_req, res) => {
+    res.json({ ok: true, personas: INDONESIAN_NPC_PERSONAS });
+  });
+
+  app.post('/api/game/npc/converse', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu untuk bercakap dengan NPC AI.' });
+      return;
+    }
+    const rl = checkRateLimit(`npc-converse:${decoded.uid}`, 30);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Terlalu banyak pesan ke NPC. Tunggu ${rl.retryAfterSec} detik.` });
+      return;
+    }
+    const npcId = String(req.body?.npcId || INDONESIAN_NPC_PERSONAS[0].id).trim().slice(0, 48);
+    const playerText = String(req.body?.playerText || '').trim().slice(0, 300);
+    if (!playerText) {
+      res.status(400).json({ error: 'Pesan untuk NPC tidak boleh kosong.' });
+      return;
+    }
+    const result = converseWithNpc({
+      playerId: decoded.uid,
+      npcId,
+      playerText,
+      useCache: req.body?.useCache !== false,
+    });
+    res.json({ ok: true, conversation: result });
   });
 
   app.post('/api/game/assets/generate', async (req, res) => {

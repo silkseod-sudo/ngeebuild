@@ -60,6 +60,30 @@ export const WORLD_TASTE_PACK_NAME = 'StarKnightt/world-taste';
 export const WORLD_TASTE_PACK_VERSION = '1.2.0-d135c01';
 export const WORLD_TASTE_SOURCE_COMMIT = 'd135c01a4473f4c97d7e41be03204b9cba41eed0';
 
+export const MINT_THREEJS_ROOT = path.resolve(
+  __dirname,
+  '../game-skills/mint-threejs-skills'
+);
+export const MINT_THREEJS_PLUGIN_SKILLS_ROOT = path.join(
+  MINT_THREEJS_ROOT,
+  'plugins',
+  'mint-threejs',
+  'skills'
+);
+export const MINT_THREEJS_DIRECTOR_DIR = path.join(
+  MINT_THREEJS_ROOT,
+  'skills',
+  'mint-threejs-skills'
+);
+export const MINT_THREEJS_SUBSKILLS_ROOT = path.join(
+  MINT_THREEJS_DIRECTOR_DIR,
+  'skills'
+);
+export const MINT_THREEJS_PACK_NAME = 'mintdotgg/mint-threejs-skills';
+export const MINT_THREEJS_PACK_VERSION = '1.0.0-567a405';
+export const MINT_THREEJS_SOURCE_COMMIT = '567a405bbbe2a063898ed8f199e49618639cb7b8';
+export const MINT_THREEJS_LICENSE = 'MIT';
+
 export const EXPECTED_GAME_SKILL_IDS = [
   'threejs-game-director',
   'threejs-gameplay-systems',
@@ -81,7 +105,8 @@ export type GameSkillPackId =
   | 'cloudai-threejs-skills'
   | 'fullstack-threejs-skills'
   | 'alton47-threejs-skills'
-  | 'world-taste-skills';
+  | 'world-taste-skills'
+  | 'mint-threejs-skills';
 
 export interface SkillSecurityFinding {
   severity: 'info' | 'warning' | 'critical';
@@ -151,6 +176,7 @@ const CATEGORY_PHASE_LABELS: Record<string, string> = {
   'threejs-api-fullstack': 'Three.js API · Full-Stack',
   'threejs-pro-alton47': 'Three.js Shaders/Physics · Alton47',
   'world-taste-3d': '3D World Building · World-Taste',
+  'mint-threejs-engine': 'Realistic Three.js & GLB · Mint',
 };
 
 const SECURITY_RULES: Array<{
@@ -202,6 +228,7 @@ const cloudaiSkillRegistry = new Map<string, GameSkillRecord>();
 const fullstackSkillRegistry = new Map<string, GameSkillRecord>();
 const alton47SkillRegistry = new Map<string, GameSkillRecord>();
 const worldTasteSkillRegistry = new Map<string, GameSkillRecord>();
+const mintThreejsSkillRegistry = new Map<string, GameSkillRecord>();
 const skillDirIndex = new Map<string, string>();
 let threejsInitialized = false;
 let awesomeInitialized = false;
@@ -209,6 +236,7 @@ let cloudaiInitialized = false;
 let fullstackInitialized = false;
 let alton47Initialized = false;
 let worldTasteInitialized = false;
+let mintThreejsInitialized = false;
 
 export function parseSkillFrontmatter(markdown: string): {
   name: string;
@@ -381,7 +409,11 @@ function inferSkillEnginesAndDimensions(
   ) {
     dims.add('2d');
   }
-  if (skillId === 'world-taste' || /\b3d\b|threejs|webgpu|react-three-fiber|unreal|godot-3d|fps-shooter|roblox/.test(lower)) {
+  if (
+    skillId === 'world-taste' ||
+    category === 'mint-threejs-engine' ||
+    /\b3d\b|threejs|glb|gltf|webgpu|react-three-fiber|unreal|godot-3d|fps-shooter|roblox/.test(lower)
+  ) {
     dims.add('3d');
   }
   if (dims.size === 0 || category === 'disciplines' || category === 'workflows') {
@@ -770,6 +802,91 @@ export function discoverWorldTasteSkills(forceRescan = false): GameSkillRecord[]
   return Array.from(worldTasteSkillRegistry.values());
 }
 
+export function discoverMintThreejsSkills(forceRescan = false): GameSkillRecord[] {
+  if (mintThreejsInitialized && !forceRescan) {
+    return Array.from(mintThreejsSkillRegistry.values());
+  }
+  if (!worldTasteInitialized || forceRescan) discoverWorldTasteSkills(forceRescan);
+
+  const previousStatus = new Map<string, GameSkillRecord['status']>();
+  for (const [id, rec] of mintThreejsSkillRegistry.entries()) {
+    previousStatus.set(id, rec.status);
+  }
+  mintThreejsSkillRegistry.clear();
+
+  const hasExistingId = (rawId: string) =>
+    threejsSkillRegistry.has(rawId) ||
+    awesomeSkillRegistry.has(rawId) ||
+    cloudaiSkillRegistry.has(rawId) ||
+    fullstackSkillRegistry.has(rawId) ||
+    alton47SkillRegistry.has(rawId) ||
+    worldTasteSkillRegistry.has(rawId) ||
+    mintThreejsSkillRegistry.has(rawId);
+
+  // 1. Primary plugin skills: threejs-game, threejs-website, free-3d-models
+  for (const item of collectPackSkillDirs(MINT_THREEJS_PLUGIN_SKILLS_ROOT)) {
+    const skillId = hasExistingId(item.rawId) ? `mint-${item.rawId}` : item.rawId;
+    const rec = buildSkillRecord({
+      skillId,
+      skillDir: item.skillDir,
+      relativeDir: `mint-threejs-skills/plugins/mint-threejs/skills/${item.rawId}`,
+      packId: 'mint-threejs-skills',
+      packVersion: MINT_THREEJS_PACK_VERSION,
+      category: 'mint-threejs-engine',
+      license: MINT_THREEJS_LICENSE,
+      priority: 99,
+      previousStatus: previousStatus.get(skillId),
+    });
+    if (!rec) continue;
+    mintThreejsSkillRegistry.set(skillId, rec);
+    skillDirIndex.set(skillId, item.skillDir);
+  }
+
+  // 2. Director skill: mint-threejs-skills
+  if (fs.existsSync(path.join(MINT_THREEJS_DIRECTOR_DIR, 'SKILL.md'))) {
+    const directorId = hasExistingId('mint-threejs-skills')
+      ? 'mint-threejs-director'
+      : 'mint-threejs-skills';
+    const rec = buildSkillRecord({
+      skillId: directorId,
+      skillDir: MINT_THREEJS_DIRECTOR_DIR,
+      relativeDir: 'mint-threejs-skills/skills/mint-threejs-skills',
+      packId: 'mint-threejs-skills',
+      packVersion: MINT_THREEJS_PACK_VERSION,
+      category: 'mint-threejs-engine',
+      license: MINT_THREEJS_LICENSE,
+      priority: 97,
+      previousStatus: previousStatus.get(directorId),
+    });
+    if (rec) {
+      mintThreejsSkillRegistry.set(directorId, rec);
+      skillDirIndex.set(directorId, MINT_THREEJS_DIRECTOR_DIR);
+    }
+  }
+
+  // 3. Nested specialist skills (auto-prefixed with mint- on collision)
+  for (const item of collectPackSkillDirs(MINT_THREEJS_SUBSKILLS_ROOT)) {
+    const skillId = hasExistingId(item.rawId) ? `mint-${item.rawId}` : item.rawId;
+    const rec = buildSkillRecord({
+      skillId,
+      skillDir: item.skillDir,
+      relativeDir: `mint-threejs-skills/skills/mint-threejs-skills/skills/${item.rawId}`,
+      packId: 'mint-threejs-skills',
+      packVersion: MINT_THREEJS_PACK_VERSION,
+      category: 'mint-threejs-engine',
+      license: MINT_THREEJS_LICENSE,
+      priority: 95,
+      previousStatus: previousStatus.get(skillId),
+    });
+    if (!rec) continue;
+    mintThreejsSkillRegistry.set(skillId, rec);
+    skillDirIndex.set(skillId, item.skillDir);
+  }
+
+  mintThreejsInitialized = true;
+  return Array.from(mintThreejsSkillRegistry.values());
+}
+
 export function discoverUnifiedGameSkills(forceRescan = false): GameSkillRecord[] {
   const primary = discoverGameSkills(forceRescan);
   const awesome = discoverAwesomeGameSkills(forceRescan);
@@ -777,7 +894,8 @@ export function discoverUnifiedGameSkills(forceRescan = false): GameSkillRecord[
   const fullstack = discoverFullstackThreejsSkills(forceRescan);
   const alton47 = discoverAlton47ThreejsSkills(forceRescan);
   const worldTaste = discoverWorldTasteSkills(forceRescan);
-  return [...primary, ...awesome, ...cloudai, ...fullstack, ...alton47, ...worldTaste];
+  const mintThreejs = discoverMintThreejsSkills(forceRescan);
+  return [...primary, ...awesome, ...cloudai, ...fullstack, ...alton47, ...worldTaste, ...mintThreejs];
 }
 
 export function getGameSkill(skillId: string): GameSkillRecord | null {
@@ -787,8 +905,10 @@ export function getGameSkill(skillId: string): GameSkillRecord | null {
   if (!fullstackInitialized) discoverFullstackThreejsSkills();
   if (!alton47Initialized) discoverAlton47ThreejsSkills();
   if (!worldTasteInitialized) discoverWorldTasteSkills();
+  if (!mintThreejsInitialized) discoverMintThreejsSkills();
   return (
     threejsSkillRegistry.get(skillId) ??
+    mintThreejsSkillRegistry.get(skillId) ??
     worldTasteSkillRegistry.get(skillId) ??
     cloudaiSkillRegistry.get(skillId) ??
     fullstackSkillRegistry.get(skillId) ??
@@ -818,7 +938,7 @@ export function setGameSkillEnabled(
 
 export function readGameSkillFile(skillId: string, relativePath = 'SKILL.md'): string | null {
   if (!/^[a-z0-9-]+$/i.test(skillId)) return null;
-  if (!worldTasteInitialized) discoverUnifiedGameSkills();
+  if (!mintThreejsInitialized) discoverUnifiedGameSkills();
 
   const skillDir =
     skillDirIndex.get(skillId) ?? ensureSafeChildPath(GAME_SKILLS_ROOT, skillId);
@@ -832,6 +952,14 @@ export function readGameSkillFile(skillId: string, relativePath = 'SKILL.md'): s
 
 export function readWorldTasteReference(relativePath: string): string | null {
   return readGameSkillFile('world-taste', relativePath);
+}
+
+export function readMintThreejsKitFile(relativePath: string): string | null {
+  const safePath = ensureSafeChildPath(MINT_THREEJS_ROOT, relativePath);
+  if (!safePath || !fs.existsSync(safePath)) return null;
+  const stat = fs.statSync(safePath);
+  if (!stat.isFile() || stat.size > 250_000) return null;
+  return fs.readFileSync(safePath, 'utf-8');
 }
 
 export function readGameDevRouterDoc(relativePath = 'SKILL.md'): string | null {
@@ -888,7 +1016,16 @@ export function getUnifiedGameSkillPackSummary() {
   const fullstack = discoverFullstackThreejsSkills();
   const alton47 = discoverAlton47ThreejsSkills();
   const worldTaste = discoverWorldTasteSkills();
-  const combined = [...primary, ...awesome, ...cloudai, ...fullstack, ...alton47, ...worldTaste];
+  const mintThreejs = discoverMintThreejsSkills();
+  const combined = [
+    ...primary,
+    ...awesome,
+    ...cloudai,
+    ...fullstack,
+    ...alton47,
+    ...worldTaste,
+    ...mintThreejs,
+  ];
   const categories: Record<string, number> = {};
   for (const s of combined) {
     categories[s.category] = (categories[s.category] || 0) + 1;
@@ -903,6 +1040,7 @@ export function getUnifiedGameSkillPackSummary() {
     fullstackThreejsCount: fullstack.length,
     alton47ThreejsCount: alton47.length,
     worldTasteCount: worldTaste.length,
+    mintThreejsCount: mintThreejs.length,
     routerReady: fs.existsSync(path.join(AWESOME_GAMEDEV_ROUTER_ROOT, 'SKILL.md')),
     licensePresent: fs.existsSync(path.join(AWESOME_GAMEDEV_ROOT, 'LICENSE')),
     categories,
@@ -917,7 +1055,16 @@ export function getGameSkillPackSummary() {
   const fullstack = discoverFullstackThreejsSkills();
   const alton47 = discoverAlton47ThreejsSkills();
   const worldTaste = discoverWorldTasteSkills();
-  const combined = [...skills, ...awesome.skills, ...cloudai, ...fullstack, ...alton47, ...worldTaste];
+  const mintThreejs = discoverMintThreejsSkills();
+  const combined = [
+    ...skills,
+    ...awesome.skills,
+    ...cloudai,
+    ...fullstack,
+    ...alton47,
+    ...worldTaste,
+    ...mintThreejs,
+  ];
   return {
     packName: 'majidmanzarpour/threejs-game-skills',
     packVersion: GAME_SKILLS_PACK_VERSION,
@@ -976,6 +1123,14 @@ export function getGameSkillPackSummary() {
         license: 'MIT',
         totalSkills: worldTaste.length,
         activeSkills: worldTaste.filter((s) => s.status === 'active').length,
+      },
+      {
+        packId: 'mint-threejs-skills',
+        packName: MINT_THREEJS_PACK_NAME,
+        sourceCommit: MINT_THREEJS_SOURCE_COMMIT,
+        license: MINT_THREEJS_LICENSE,
+        totalSkills: mintThreejs.length,
+        activeSkills: mintThreejs.filter((s) => s.status === 'active').length,
       },
     ],
   };

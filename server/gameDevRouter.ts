@@ -312,12 +312,12 @@ export function routeGameDevelopmentRequest(params: {
       ? params.preferredRuntime
       : undefined;
 
-  // Ensure unified registry (10 Three.js core + 82 Awesome GameDev + 18 CloudAI-X + 18 Full-Stack + 14 Alton47 = 142 skills) is loaded and security-scanned
+  // Ensure unified registry (7 verified packs including mintdotgg/mint-threejs-skills) is loaded and security-scanned
   const unifiedList = discoverUnifiedGameSkills();
   const activeUnified = new Map<string, GameSkillRecord>(
     unifiedList.filter((s) => s.status === 'active').map((s) => [s.id, s])
   );
-  const maximizeSkills = /\b(maksimalkan|maximize|semua\s*skill|seluruh\s*skill|full\s*skill|all\s*skills?|aaa|92\s*skill|142\s*skill)\b/i.test(
+  const maximizeSkills = /\b(maksimalkan|maximize|semua\s*skill|seluruh\s*skill|full\s*skill|all\s*skills?|aaa|92\s*skill|142\s*skill|143\s*skill|155\s*skill)\b/i.test(
     lower
   );
 
@@ -532,6 +532,16 @@ export function routeGameDevelopmentRequest(params: {
       addSkill('shader-programming', 'Shader visual dinamis, glow & visual flair');
       addSkill('camera-systems', 'Kamera 3D follow, orbit, damping, shake & batas arena');
       addSkill('game-visuals', 'Komposisi grafis 3D, kedalaman fog, kontras & atmosfer');
+      addSkill('threejs-game', 'Mint Three.js game kit: PBR lighting, meter scale, grounding y=0, walker/car/cameras, touch & audio');
+      addSkill('free-3d-models', 'Mint CC0 3D asset engine: GLB/GLTF search, real-world sizing, style cohesion & DRACO/fallback pipeline');
+      addSkill('mint-threejs-skills', 'Mint Three.js director workflow: asset manifests, GLTF compatibility & realism verification');
+      if (
+        /\b(website|web\s*page|landing|product|produk|viewer|showcase|configurator|konfigurator|gallery|galeri|katalog|toko|shop|e-?commerce|hero\s*3d|scroll\s*scene)\b/i.test(
+          lower
+        )
+      ) {
+        addSkill('threejs-website', 'Mint Three.js website viewer: lazy load, poster fallback, frameloop demand, pan-y scroll & recolor');
+      }
       if (
         shouldActivateWorldTaste({
           prompt,
@@ -734,8 +744,8 @@ export function routeGameDevelopmentRequest(params: {
     bindingGaps.push('Unity 2D memakai unity-physics + unity-tilemap-2d (tidak ada skill unity-2d-movement terpisah).');
   }
 
-  // Keep bounded selection (up to 48 skills when maximizing Three.js/full-skill builds, 16 otherwise)
-  const selectionCap = engine === 'threejs' || maximizeSkills ? 48 : 16;
+  // Keep bounded selection (up to 54 skills when maximizing Three.js/full-skill builds, 16 otherwise)
+  const selectionCap = engine === 'threejs' || maximizeSkills ? 54 : 16;
   const boundedAwesome = selectedAwesomeSkills.slice(0, selectionCap);
   const toolchain = checkNativeGameToolchainAvailability(engine);
 
@@ -792,7 +802,7 @@ export function buildAwesomeSkillsPromptSection(route: SmartGameRouteResult, max
 
   return `SMART GAMEDEV ROUTER DECISION:
 - Dimension: ${route.dimension.toUpperCase()} | Engine: ${route.engineLabel} (via ${route.engineSource}) | Language: ${route.language} | Platform: ${route.platform}${multiLine}
-- Total Unified GameDev Skills: ${route.totalSkillsAvailable}/${route.activeSkillsAvailable} active (10 Three.js Sandbox + 82 Awesome Gamedev + 18 CloudAI-X + 18 Full-Stack + 14 Alton47)
+- Total Unified GameDev Skills: ${route.totalSkillsAvailable}/${route.activeSkillsAvailable} active (7 verified packs incl. Mint Three.js realistic GLB/CC0 engine)
 - Runtime Truth: ${runtimeTruth}${gapNote}
 - 11-Stage Game Loop: ${route.gameLoopStages.map((s) => `${s.step}.${s.id}`).join(' -> ')}
 
