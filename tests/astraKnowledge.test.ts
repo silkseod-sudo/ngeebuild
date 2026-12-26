@@ -7,8 +7,13 @@ import {
   searchAstraGameReferences,
   synthesizeAstraGameKnowledge,
 } from '../server/astraGameKnowledge.ts';
-import { planGameDirection } from '../server/gameDirector.ts';
+import {
+  buildGameDirectorPlan,
+  buildGameDirectorSystemInstruction,
+  buildStaticGameDirectorAddendum,
+} from '../server/gameDirector.ts';
 import { orchestrateBuildRequest } from '../server/aiOrchestrator.ts';
+import { getAvailableMcpCapabilities } from '../server/builderEngine.ts';
 
 test('Astra catalog loads all 475 game cases and 29 creator-prompted entries', () => {
   const cases = loadAstraCases();
@@ -32,7 +37,7 @@ test('searchAstraGameReferences returns 3-6 matching entries and prioritizes cre
 
   const horrorRefs = searchAstraGameReferences({
     query: 'Buat game horror 3D bertahan hidup di stasiun luar angkasa gelap dengan monster AI',
-    genre: 'horror',
+    genre: 'horror-3d',
     limit: 4,
   });
   assert.equal(horrorRefs.length, 4);
@@ -66,28 +71,37 @@ test('detectAstraDomainFocus and synthesizeAstraGameKnowledge cover all 8 requir
   }
 });
 
-test('Game Director and Master Orchestrator seamlessly layer Astra knowledge onto game prompts without affecting non-game apps', () => {
-  const gamePlan = planGameDirection({
+test('Game Director, Builder Engine, and Master Orchestrator seamlessly layer Astra knowledge onto game prompts without affecting non-game apps', () => {
+  const gamePlan = buildGameDirectorPlan({
     prompt: 'Buat game simulasi kapal penangkap ikan di badai malam 3D realistis',
     currentFiles: {},
   });
   assert.ok(gamePlan);
   assert.ok(gamePlan.astraKnowledge);
   assert.equal(gamePlan.astraKnowledge.domainFocus, 'simulation');
-  assert.ok(gamePlan.skillGuidancePrompt.includes('ASTRA GAME KNOWLEDGE INTELLIGENCE'));
+
+  const sysInstruction = buildGameDirectorSystemInstruction(gamePlan, false);
+  assert.ok(sysInstruction.includes('ASTRA GAME KNOWLEDGE INTELLIGENCE'));
+  assert.ok(sysInstruction.includes('PRODUCTION BLUEPRINT FOR THIS GAME'));
+
+  const staticAddendum = buildStaticGameDirectorAddendum(gamePlan);
+  assert.ok(staticAddendum.includes('Astra Game Knowledge'));
 
   const orchGame = orchestrateBuildRequest({
     prompt: 'Buat game RPG dungeon 3D realistis dengan ksatria beranimasi dan NPC quest',
     currentFiles: {},
   });
   assert.ok(orchGame.gamePlan?.astraKnowledge);
-  assert.ok(orchGame.planSteps.some((s) => s.includes('Astra Knowledge')));
+  assert.ok(orchGame.planSteps.some((s) => s.includes('[astra-knowledge]')));
   assert.ok(orchGame.systemInstruction.includes('PRODUCTION BLUEPRINT FOR THIS GAME'));
 
   const nonGameOrch = orchestrateBuildRequest({
     prompt: 'Buat dashboard manajemen keuangan UMKM dengan ekspor CSV',
     currentFiles: {},
   });
-  assert.equal(nonGameOrch.gamePlan, null);
-  assert.equal(nonGameOrch.planSteps.some((s) => s.includes('Astra Knowledge')), false);
+  assert.equal(nonGameOrch.gamePlan, undefined);
+  assert.equal(nonGameOrch.planSteps.some((s) => s.includes('astra-knowledge')), false);
+
+  const caps = getAvailableMcpCapabilities();
+  assert.ok(caps.some((c) => c.id === 'astra_game_knowledge' && c.available));
 });

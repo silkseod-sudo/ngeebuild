@@ -1,6 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { GameGenreId } from './gameDirector.ts';
+import type { GameGenre } from './gameDirector.ts';
+
+export type AstraGenreInput =
+  | GameGenre
+  | '2d-platformer'
+  | '3d-adventure'
+  | 'fps-tps'
+  | 'horror'
+  | string;
 
 export type AstraCaseType =
   | 'action'
@@ -195,7 +203,7 @@ const BILINGUAL_SYNONYMS: Array<[RegExp, string[]]> = [
   [/platformer|lompat|2d|arcade|puzzle|teka[- ]?teki|strategi|tower\s*defense/i, ['platformer', 'puzzle', 'strategy', 'arcade', 'rotating']],
 ];
 
-export function detectAstraDomainFocus(prompt: string, genre?: GameGenreId): AstraDomainFocus {
+export function detectAstraDomainFocus(prompt: string, genre?: AstraGenreInput): AstraDomainFocus {
   const text = (prompt || '').toLowerCase();
   if (/destru|hancur|ledak|gempa|aftershock|demolition|physics\s*sandbox|ragdoll|meriam|cannon/i.test(text)) {
     return 'physics-destruction';
@@ -203,10 +211,20 @@ export function detectAstraDomainFocus(prompt: string, genre?: GameGenreId): Ast
   if (genre === 'multiplayer' || /multiplayer|pvp|co[- ]?op|mabar|online\s*(?:race|arena|fps)|lobby/i.test(text)) {
     return 'multiplayer-env';
   }
-  if (genre === 'fps-tps' || /\b(fps|tps|shooter|first[- ]?person|third[- ]?person|sniper)\b/i.test(text) && !/survival\s+horror|rumah\s+kosong|horor/i.test(text)) {
+  if (
+    genre === 'fps' ||
+    genre === 'tps' ||
+    genre === 'fps-tps' ||
+    (/\b(fps|tps|shooter|first[- ]?person|third[- ]?person|sniper)\b/i.test(text) && !/survival\s+horror|rumah\s+kosong|horor/i.test(text))
+  ) {
     return 'fps-tps';
   }
-  if (genre === 'horror' || genre === 'survival' || /horor|horror|hantu|seram|zombie|survival|bertahan\s*hidup|rumah\s*kosong/i.test(text)) {
+  if (
+    genre === 'horror-3d' ||
+    genre === 'horror' ||
+    genre === 'survival' ||
+    /horor|horror|hantu|seram|zombie|survival|bertahan\s*hidup|rumah\s*kosong/i.test(text)
+  ) {
     return 'survival-horror';
   }
   if (genre === 'racing' || /racing|balap|mobil|car|drift|track|sirkuit|driving|offroad/i.test(text)) {
@@ -218,7 +236,12 @@ export function detectAstraDomainFocus(prompt: string, genre?: GameGenreId): Ast
   if (genre === 'open-world' || /open[- ]?world|dunia\s*terbuka|pulau|island|sunflower|cathedral|kota\s*luas/i.test(text)) {
     return 'open-world';
   }
-  if (genre === 'rpg' || genre === '3d-adventure' || /rpg|quest|dungeon|knight|petualangan|adventure/i.test(text)) {
+  if (
+    genre === 'rpg' ||
+    genre === 'adventure-3d' ||
+    genre === '3d-adventure' ||
+    /rpg|quest|dungeon|knight|petualangan|adventure/i.test(text)
+  ) {
     return 'rpg-adventure';
   }
   if (genre === 'simulation' || /simulasi|simulation|flight|pesawat|kapal|boat|tycoon/i.test(text)) {
@@ -227,7 +250,7 @@ export function detectAstraDomainFocus(prompt: string, genre?: GameGenreId): Ast
   return 'open-world';
 }
 
-function preferredTypesForDomain(domain: AstraDomainFocus, genre?: GameGenreId): Set<AstraCaseType> {
+function preferredTypesForDomain(domain: AstraDomainFocus, genre?: AstraGenreInput): Set<AstraCaseType> {
   const set = new Set<AstraCaseType>();
   switch (domain) {
     case 'open-world':
@@ -272,7 +295,7 @@ function preferredTypesForDomain(domain: AstraDomainFocus, genre?: GameGenreId):
       break;
   }
   if (genre === 'puzzle') set.add('puzzle');
-  if (genre === '2d-platformer') set.add('platformer');
+  if (genre === 'platformer-2d' || genre === '2d-platformer') set.add('platformer');
   if (genre === 'strategy') set.add('strategy');
   return set;
 }
@@ -309,7 +332,7 @@ function extractSearchTerms(query: string, domain: AstraDomainFocus): string[] {
 
 export function searchAstraGameReferences(options: {
   query?: string;
-  genre?: GameGenreId;
+  genre?: AstraGenreInput;
   stack?: string;
   limit?: number;
   casesPath?: string;
@@ -669,7 +692,7 @@ function buildDomainBlueprint(domain: AstraDomainFocus): {
  */
 export function synthesizeAstraGameKnowledge(params: {
   prompt: string;
-  genre?: GameGenreId;
+  genre?: AstraGenreInput;
   is3D?: boolean;
   limit?: number;
   casesPath?: string;

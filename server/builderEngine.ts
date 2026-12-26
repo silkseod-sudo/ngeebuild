@@ -86,6 +86,12 @@ export function getAvailableMcpCapabilities(): McpToolCapability[] {
       purpose: '3-Pass gameplay-first architecture, 60fps game-feel invariants, Open-World streaming, Anti-Roblox PBR & hardware-adaptive profiling.',
       available: true,
     },
+    {
+      id: 'astra_game_knowledge',
+      name: 'GPT-6.3 Astra Games Knowledge Catalog (475 cases)',
+      purpose: 'Katalog referensi game AI berbasis cases.jsonl & creator prompts untuk memperkaya arsitektur, visual PBR, fisika, AI NPC, dan kejujuran aset.',
+      available: true,
+    },
   ];
 }
 

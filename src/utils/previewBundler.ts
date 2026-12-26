@@ -625,6 +625,20 @@ export function isReactTsProject(files: ProjectFileMap): boolean {
   return keys.some((k) => /\.ts$/i.test(k) && !/\.d\.ts$/i.test(k));
 }
 
+export function needsVirtualModuleBundler(files: ProjectFileMap): boolean {
+  if (isReactTsProject(files)) return true;
+  const html =
+    Object.entries(files).find(([k]) => normalizePath(k).toLowerCase() === 'index.html')?.[1] || '';
+  if (!html) return false;
+  return Array.from(html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)).some((m) => {
+    const attrs = m[1] || '';
+    const body = m[2] || '';
+    if (!/\btype=["']module["']/i.test(attrs)) return false;
+    if (/\bsrc=["'][^"']+["']/i.test(attrs)) return true;
+    return /^\s*import\s+/m.test(body);
+  });
+}
+
 export function buildPreviewBridgeScript(): string {
   return buildBridgeScript();
 }

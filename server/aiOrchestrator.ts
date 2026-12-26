@@ -628,6 +628,9 @@ export function orchestrateBuildRequest(params: {
       ...(gamePlan.worldTaste?.enabled
         ? [`[world-taste] Visual Quality Engineering 3D aktif (${gamePlan.worldTaste.directionName})`]
         : []),
+      ...(gamePlan.astraKnowledge
+        ? [`[astra-knowledge] Layer Game Intelligence aktif (${gamePlan.astraKnowledge.references.length} referensi · domain ${gamePlan.astraKnowledge.domainFocus} · prioritas creator prompt)`]
+        : []),
       `[unified-gamedev-suite] Track Game Dev aktif (${totalSkillsCount} skill game dev · web builder terpisah)`,
       '[three-layer] Layer 1 Builder -> Layer 2 Runtime -> Layer 3 QA/Judge/Auto-Repair aktif otomatis',
     ];

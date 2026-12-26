@@ -23,6 +23,10 @@ import {
   planWorldTasteBuild,
   type WorldTasteTechMode,
 } from './worldTasteEngine.ts';
+import {
+  synthesizeAstraGameKnowledge,
+  type AstraKnowledgeSynthesis,
+} from './astraGameKnowledge.ts';
 
 export type GameGenre =
   | 'horror-3d'
@@ -108,6 +112,7 @@ export interface GameDirectorPlan {
   designDisciplineNotes?: Record<string, string>;
   workflowStages?: GameWorkflowStage[];
   gameEngineering?: import('./gameEngineeringEngine.ts').GameEngineeringBlueprint;
+  astraKnowledge?: AstraKnowledgeSynthesis | null;
   designBrief: {
     playerPromise: string;
     coreLoop: string;
@@ -736,6 +741,13 @@ export function buildGameDirectorPlan(params: {
     engine: smartRoute.engine,
   });
 
+  const astraKnowledge = synthesizeAstraGameKnowledge({
+    prompt: params.prompt,
+    genre: info.genre,
+    is3D: effectiveRuntimeMode === 'threejs-3d' || effectiveRuntimeMode === 'multi-runtime',
+    limit: 5,
+  });
+
   const now = Date.now();
 
   return {
@@ -756,6 +768,7 @@ export function buildGameDirectorPlan(params: {
       techMode: wtPlan.techMode,
       dials: wtPlan.artDirection.dials,
     },
+    astraKnowledge,
     designDisciplines: disciplines.ids,
     designDisciplineNotes: disciplines.notes,
     workflowStages,
@@ -774,10 +787,10 @@ export function buildGameDirectorPlan(params: {
         label: 'Rencana Game Director, Smart GameDev Router & 11-Tahap Game Loop dibuat',
         timestamp: now,
         fileCount: Object.keys(existing).length,
-        summary: `${info.label} (${smartRoute.engineLabel}, ${info.complexity}) · Seluruh ${unified.totalSkills} skill game dev aktif (${unified.threejsPackCount} Three.js + ${unified.awesomePackCount} specialist${wtPlan.enabled ? ` · World-Taste: ${wtPlan.artDirection.name}` : ''}) · ${disciplines.ids.length} disiplin desain`,
+        summary: `${info.label} (${smartRoute.engineLabel}, ${info.complexity}) · Seluruh ${unified.totalSkills} skill game dev aktif (${unified.threejsPackCount} Three.js + ${unified.awesomePackCount} specialist${wtPlan.enabled ? ` · World-Taste: ${wtPlan.artDirection.name}` : ''}${astraKnowledge ? ` · Astra Refs: ${astraKnowledge.references.length} (${astraKnowledge.domainFocus})` : ''}) · ${disciplines.ids.length} disiplin desain`,
       },
     ],
-    contextSummary: `Genre: ${info.label} | Engine: ${smartRoute.engineLabel} | Runtime: ${effectiveRuntimeMode} | SandboxExecutable: ${smartRoute.sandboxExecutable} | UnifiedSkills: ${unified.activeSkills}/${unified.totalSkills} Active${wtPlan.enabled ? ` | WorldTaste: ${wtPlan.artDirection.id}` : ''} | Sistem: ${info.systems.join(', ')}`,
+    contextSummary: `Genre: ${info.label} | Engine: ${smartRoute.engineLabel} | Runtime: ${effectiveRuntimeMode} | SandboxExecutable: ${smartRoute.sandboxExecutable} | UnifiedSkills: ${unified.activeSkills}/${unified.totalSkills} Active${wtPlan.enabled ? ` | WorldTaste: ${wtPlan.artDirection.id}` : ''}${astraKnowledge ? ` | Astra: ${astraKnowledge.domainFocus} (${astraKnowledge.references.length} refs)` : ''} | Sistem: ${info.systems.join(', ')}`,
     createdAt: now,
     updatedAt: now,
   };
@@ -897,6 +910,10 @@ export function buildGameDirectorSystemInstruction(
       )
     : '';
 
+  const astraBlock = plan.astraKnowledge?.guidancePrompt
+    ? `\n\n${plan.astraKnowledge.guidancePrompt}`
+    : '';
+
   return `You are **NgeeVibe Multi-Engine Game Director** (powered by all ${totalUnified} unified game development skills across 7 verified skill packs: ${plan.unifiedSkills?.threejsSkillsCount || 10} Three.js Sandbox + ${plan.unifiedSkills?.awesomeSkillsCount || 82} awesome-gamedev-agent-skills + ${plan.unifiedSkills?.cloudaiThreejsCount || 18} cloudai-x/threejs-skills + ${plan.unifiedSkills?.fullstackThreejsCount || 18} full-stack-skills/threejs-skills + ${plan.unifiedSkills?.alton47ThreejsCount || 14} alton47/threejs-skills + ${plan.unifiedSkills?.worldTasteCount || 1} World-Taste 3D Visual Quality Engine + ${plan.unifiedSkills?.mintThreejsCount || 12} mintdotgg/mint-threejs-skills Realistic GLB/CC0 Engine + all 16 OpenAIGamesDesigner disciplines + 11-stage autonomous game loop).
 You engineer COMPLETE, PLAYABLE, high-craft games on the BEST target engine (or MULTIPLE runtimes simultaneously when requested: Three.js r184, Phaser 3.90, PixiJS v8, HTML5 Canvas 2D; plus native toolchains Godot 4, Unity, Unreal Engine 5, Bevy, Ebitengine, Defold, LÖVE 2D, pygame-ce, or Roblox Luau). Every active skill below MUST be visibly implemented in real code — never treated as decorative metadata.
 
@@ -932,7 +949,7 @@ ${skillExcerpts}
 MODE:
 ${modeNote}
 
-${engineRules}${worldTasteAddendum}
+${engineRules}${worldTasteAddendum}${astraBlock}
 
 OUTPUT FORMAT (STRICT — ENTRY-FIRST ORDER, NO markdown code fences around tags):
 ALWAYS emit the core entry files FIRST in this exact order so the project is ALWAYS runnable even on tight output budgets:
@@ -996,12 +1013,15 @@ export function buildStaticGameDirectorAddendum(plan: GameDirectorPlan): string 
   const routerSection = plan.smartRoute
     ? buildAwesomeSkillsPromptSection(plan.smartRoute, 4)
     : '';
+  const astraSection = plan.astraKnowledge
+    ? `\n- Astra Game Knowledge (${plan.astraKnowledge.domainFocus}, ${plan.astraKnowledge.references.length} refs): ${plan.astraKnowledge.references.map((r) => r.entry.title).join(', ')}. Never leave placeholders or claim unverified assets.`
+    : '';
   return `\n\nGAME DIRECTOR BRIEF (STATIC HTML/CSS/JS):
 - Genre: ${plan.genreLabel} (${plan.genre}) | Complexity: ${plan.complexity}
 - Active Skills: ${skillsLine}
 - Core Loop: ${plan.designBrief.coreLoop}
 - Controls: ${plan.designBrief.controls}
-- Required Systems: ${plan.designBrief.targetSystems.join(', ')}
+- Required Systems: ${plan.designBrief.targetSystems.join(', ')}${astraSection}
 ${designSection ? `\n${designSection}\n` : ''}${routerSection ? `\n${routerSection}\n` : ''}- Mandatory Runtime Standards:
   1. High-DPI responsive HTML5 Canvas with clamped dt (Math.min(dt, 0.05)).
   2. Full state machine: title -> playing -> paused / gameover / victory with instant Restart.

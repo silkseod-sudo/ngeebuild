@@ -6,6 +6,8 @@ export interface StarterTemplate {
   category: string;
   summary: string;
   prompt: string;
+  gameGenre?: string;
+  astraRef?: string;
   files: ProjectFileMap;
 }
 

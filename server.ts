@@ -102,6 +102,11 @@ import {
   searchGltfSampleAssets,
 } from './server/gltfSampleAssetsEngine.ts';
 import { buildGameDirectorPlan, type GameDirectorPlan } from './server/gameDirector.ts';
+import {
+  getAstraKnowledgeStats,
+  searchAstraGameReferences,
+  synthesizeAstraGameKnowledge,
+} from './server/astraGameKnowledge.ts';
 import type { EvidenceBuildReport } from './server/engineeringContracts.ts';
 import { buildContextAwareSuggestions } from './server/postBuildAdvisor.ts';
 import {
@@ -1418,6 +1423,21 @@ async function startServer() {
     }
     const plan = buildGameDirectorPlan({ prompt, currentFiles });
     res.json({ ok: true, plan });
+  });
+
+  app.get('/api/game/knowledge/stats', (_req, res) => {
+    res.json({ ok: true, stats: getAstraKnowledgeStats() });
+  });
+
+  app.get('/api/game/knowledge/search', (req, res) => {
+    const q = String(req.query?.q || req.query?.prompt || '').trim();
+    const genre = req.query?.genre ? String(req.query.genre).trim() : undefined;
+    const stack = req.query?.stack ? String(req.query.stack).trim() : undefined;
+    const limitRaw = Number(req.query?.limit);
+    const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(10, limitRaw)) : 5;
+    const references = searchAstraGameReferences({ query: q, genre, stack, limit });
+    const synthesis = q ? synthesizeAstraGameKnowledge({ prompt: q, genre, limit }) : null;
+    res.json({ ok: true, count: references.length, references, synthesis });
   });
 
   app.post('/api/game/qa', async (req, res) => {
