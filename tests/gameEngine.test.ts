@@ -8,10 +8,15 @@ import {
   readGameSkillFile,
   scanSkillSecurity,
 } from '../server/gameSkillsRegistry.ts';
-import { buildGameDirectorPlan, classifyGameRequest } from '../server/gameDirector.ts';
+import {
+  buildGameDirectorPlan,
+  buildGameDirectorSystemInstruction,
+  classifyGameRequest,
+} from '../server/gameDirector.ts';
 import { bundleVirtualReactProject } from '../server/reactBundler.ts';
 import { generateGameAsset, getAssetGeneratorStatus } from '../server/gameAssetGenerator.ts';
 import { runGameQaSuite } from '../server/gameQaEngine.ts';
+import { orchestrateBuildRequest, validateGeneratedOutput } from '../server/aiOrchestrator.ts';
 import { GAME_STARTER_TEMPLATES } from '../src/gameTemplates.ts';
 
 test('getGameSkillPackSummary discovers all 10 verified Three.js skills with clean security', () => {
@@ -186,3 +191,146 @@ test('runGameQaSuite passes starter game templates and flags broken/unsafe files
   assert.equal(badReport.ok, false);
   assert.ok(badReport.failCount >= 1);
 });
+
+test('static HTML/JS game prompts route to static-web and validate without react entry error', async () => {
+  const plan = orchestrateBuildRequest({
+    prompt: 'Buat game snake sederhana dengan HTML CSS JS murni',
+    currentFiles: {},
+  });
+  assert.equal(plan.targetStack, 'static-web');
+  assert.ok(plan.gamePlan);
+
+  const validation = await validateGeneratedOutput({
+    mergedFiles: {
+      'index.html': '<!doctype html><html><body><canvas id="c"></canvas><script src="app.js"></script></body></html>',
+      'app.js': 'const c = document.getElementById("c"); console.log(c);',
+    },
+    changedFiles: ['index.html', 'app.js'],
+    previousFiles: {},
+    targetStack: plan.targetStack,
+  });
+  assert.equal(validation.ok, true, validation.errors.map((e) => e.message).join('; '));
+});
+
+test('bundleVirtualReactProject preserves #app mount container and bundles common game libraries', async () => {
+  const appMountRes = await bundleVirtualReactProject({
+    'index.html': '<!doctype html><html><body><div id="app"></div><script type="module" src="/src/main.ts"></script></body></html>',
+    'src/main.ts': `
+      import * as THREE from 'three';
+      import * as CANNON from 'cannon-es';
+      import { createNoise2D } from 'simplex-noise';
+      import gsap from 'gsap';
+      import { Howl } from 'howler';
+      import Stats from 'stats.js';
+      const el = document.getElementById('app');
+      console.log(el, THREE.REVISION, CANNON.World, createNoise2D, gsap, Howl, Stats);
+    `,
+  });
+  assert.equal(appMountRes.ok, true, appMountRes.diagnostics.join('\n'));
+  assert.ok(appMountRes.html && appMountRes.html.includes('<div id="app"></div>'));
+  assert.ok(appMountRes.html && appMountRes.html.includes('cannon-es'));
+  assert.ok(appMountRes.html && appMountRes.html.includes('simplex-noise'));
+  assert.ok(appMountRes.html && appMountRes.html.includes('howler'));
+});
+
+function readSkillDirFiles(dir: string, base = dir, out: Record<string, string> = {}) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === 'node_modules' || entry.name === 'package-lock.json' || entry.name === '.gitignore') {
+      continue;
+    }
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      readSkillDirFiles(full, base, out);
+    } else if (/\.(ts|tsx|js|mjs|css|html|json)$/.test(entry.name)) {
+      out[path.relative(base, full).replace(/\\/g, '/')] = fs.readFileSync(full, 'utf8');
+    }
+  }
+  return out;
+}
+
+test('all 10 game dev skills are included in director prompt and reachable', () => {
+  const aaaPlan = buildGameDirectorPlan({
+    prompt:
+      'Buat game horror 3D di rumah kosong dengan suasana gelap, monster AI, inventory, tekstur dinding kayu, suara langkah kaki, efek partikel kabut, 5 level lengkap',
+  });
+  assert.equal(aaaPlan.selectedSkills.length, 9);
+  const sys = buildGameDirectorSystemInstruction(aaaPlan, false);
+  for (const skillId of aaaPlan.selectedSkills) {
+    assert.ok(
+      sys.includes(`### Skill: ${skillId}`),
+      `Skill excerpt missing from system prompt: ${skillId}`
+    );
+  }
+  assert.ok(aaaPlan.tasks.some((t) => t.skillId === 'threejs-aaa-vfx-builder'));
+  assert.ok(aaaPlan.tasks.some((t) => t.skillId === 'threejs-image-generator'));
+  assert.ok(aaaPlan.tasks.some((t) => t.skillId === 'threejs-audio-generator'));
+
+  // Perf/debug prompt must activate threejs-debug-profiler and NOT misclassify as FPS shooter
+  const debugPlan = buildGameDirectorPlan({
+    prompt: 'Perbaiki layar hitam WebGL dan optimasi FPS game 3D',
+  });
+  assert.notEqual(debugPlan.genre, 'fps');
+  assert.ok(debugPlan.selectedSkills.includes('threejs-debug-profiler'));
+  assert.ok(debugPlan.tasks.some((t) => t.skillId === 'threejs-debug-profiler'));
+  const debugSys = buildGameDirectorSystemInstruction(debugPlan, true);
+  assert.ok(debugSys.includes('### Skill: threejs-debug-profiler'));
+
+  // Static HTML/JS game prompt must still include Game Director brief
+  const staticOrch = orchestrateBuildRequest({
+    prompt: 'Buat game arcade snake 2D dengan HTML CSS JS murni',
+    currentFiles: {},
+  });
+  assert.equal(staticOrch.targetStack, 'static-web');
+  assert.ok(staticOrch.systemInstruction.includes('GAME DIRECTOR BRIEF (STATIC HTML/CSS/JS)'));
+  assert.ok(staticOrch.systemInstruction.includes('window.__nvGame'));
+});
+
+test('threejs-gameplay-systems starter kit bundles and passes QA cleanly', async () => {
+  const kitDir = path.resolve(
+    'game-skills/threejs-game-skills/skills/threejs-gameplay-systems/assets/threejs-vite-game'
+  );
+  const kitFiles = readSkillDirFiles(kitDir);
+  const bundle = await bundleVirtualReactProject(kitFiles);
+  assert.equal(bundle.ok, true, bundle.diagnostics.join('\n'));
+
+  const qa = await runGameQaSuite({ files: kitFiles });
+  assert.equal(qa.ok, true, qa.checks.filter((c) => c.status === 'fail').map((c) => `${c.id}: ${c.details}`).join('\n'));
+  const lifecycle = qa.checks.find((c) => c.id === 'runtime_lifecycle');
+  assert.equal(lifecycle?.status, 'pass', lifecycle?.details);
+});
+
+test('threejs-aaa-vfx-builder vfx-kit and all procedural asset generators bundle cleanly', async () => {
+  const vfxDir = path.resolve(
+    'game-skills/threejs-game-skills/skills/threejs-aaa-vfx-builder/assets/vfx-kit'
+  );
+  const vfxFiles = readSkillDirFiles(vfxDir);
+  const vfxProject: Record<string, string> = {
+    'index.html': '<!doctype html><html><body><div id="root"></div></body></html>',
+    'src/main.ts': 'import * as VFX from "./vfx/index"; console.log(Object.keys(VFX));',
+  };
+  for (const [k, v] of Object.entries(vfxFiles)) {
+    vfxProject[`src/vfx/${k}`] = v;
+  }
+  const vfxBundle = await bundleVirtualReactProject(vfxProject);
+  assert.equal(vfxBundle.ok, true, vfxBundle.diagnostics.join('\n'));
+  assert.ok(vfxBundle.html && vfxBundle.html.includes('ShaderPass.js'));
+
+  const model = await generateGameAsset({ kind: 'model_3d', name: 'BossMonster', prompt: 'monster horror' });
+  const tex = await generateGameAsset({ kind: 'texture_2d', name: 'WoodPlank', prompt: 'wood floor' });
+  const sfx = await generateGameAsset({ kind: 'audio_sfx', name: 'DarkSteps', prompt: 'horror footstep' });
+  const assetBundle = await bundleVirtualReactProject({
+    'index.html': '<!doctype html><html><body><div id="root"></div></body></html>',
+    [model.filePath]: model.code,
+    [tex.filePath]: tex.code,
+    [sfx.filePath]: sfx.code,
+    'src/main.ts': `
+      import './${model.filePath.replace(/^src\//, '').replace(/\.ts$/, '')}';
+      import './${tex.filePath.replace(/^src\//, '').replace(/\.ts$/, '')}';
+      import './${sfx.filePath.replace(/^src\//, '').replace(/\.ts$/, '')}';
+      console.log('ok');
+    `,
+  });
+  assert.equal(assetBundle.ok, true, assetBundle.diagnostics.join('\n'));
+});
+
+

@@ -8,6 +8,7 @@ import {
 import {
   buildGameDirectorPlan,
   buildGameDirectorSystemInstruction,
+  buildStaticGameDirectorAddendum,
   isGameDevelopmentPrompt,
   type GameDirectorPlan,
 } from './gameDirector.ts';
@@ -525,7 +526,19 @@ export function orchestrateBuildRequest(params: {
       currentFiles: params.currentFiles,
       errorContext: params.errorContext,
     });
-    const targetStack: TargetStack = 'react-ts';
+    const wantsStaticHtml =
+      /\b(html\s*murni|html\s*biasa|html\s*statis|tanpa\s*react|vanilla\s*js|single\s*file|satu\s*file\s*html|html\s*css\s*js)\b/i.test(
+        params.prompt || ''
+      );
+    const preserveStatic =
+      context.stack === 'static-web' &&
+      !/\b(migra\w*|convert|konversi|ubah ke react|pakai react|three\.?js|webgl|3d)\b/i.test(
+        params.prompt || ''
+      );
+    const targetStack: TargetStack =
+      (wantsStaticHtml && gamePlan.runtimeMode === 'canvas-2d') || preserveStatic
+        ? 'static-web'
+        : 'react-ts';
     const specialists = selectSpecialists({
       prompt: `${params.prompt} game canvas performance security`,
       errorContext: params.errorContext,
@@ -535,10 +548,10 @@ export function orchestrateBuildRequest(params: {
     });
     const stackReason = `Game Director mengaktifkan mode ${gamePlan.genreLabel} (${gamePlan.runtimeMode}, ${gamePlan.complexity}) dengan ${gamePlan.selectedSkills.length} skill Three.js terverifikasi.`;
     const planSteps = gamePlan.tasks.map((t) => `[${t.skillId}] ${t.title}`);
-    const systemInstruction = buildGameDirectorSystemInstruction(
-      gamePlan,
-      context.stack !== 'empty'
-    );
+    const systemInstruction =
+      targetStack === 'static-web'
+        ? `${buildStaticWebSystemInstruction(specialists, context)}${buildStaticGameDirectorAddendum(gamePlan)}`
+        : buildGameDirectorSystemInstruction(gamePlan, context.stack !== 'empty');
     return {
       targetStack,
       stackReason,
@@ -663,7 +676,10 @@ export async function validateGeneratedOutput(params: {
   }
 
   // 4. Stack-specific structural validation
-  const usesReact = params.targetStack === 'react-ts' || isReactProjectFiles(params.mergedFiles);
+  const hasReactSrc = isReactProjectFiles(params.mergedFiles);
+  const usesReact =
+    hasReactSrc ||
+    (params.targetStack === 'react-ts' && !('index.html' in params.mergedFiles));
   if (usesReact) {
     const entryCandidate = ['src/main.tsx', 'src/main.jsx', 'src/index.tsx', 'src/index.jsx'].find(
       (f) => f in params.mergedFiles

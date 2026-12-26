@@ -229,10 +229,16 @@ export async function fetchWithRetry(
   const maxAttempts = Math.min(Math.max(0, retryAttempts), 3) + 1;
 
   while (attempt < maxAttempts) {
+    if (init.signal?.aborted) {
+      throw init.signal.reason ?? new DOMException('Aborted', 'AbortError');
+    }
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    const combinedSignal = init.signal
+      ? AbortSignal.any([init.signal, controller.signal])
+      : controller.signal;
     try {
-      const response = await fetch(url, { ...init, signal: controller.signal });
+      const response = await fetch(url, { ...init, signal: combinedSignal });
       clearTimeout(timeout);
       if ([429, 502, 503, 504].includes(response.status) && attempt < maxAttempts - 1) {
         attempt += 1;
@@ -242,6 +248,9 @@ export async function fetchWithRetry(
       return response;
     } catch (err) {
       clearTimeout(timeout);
+      if (init.signal?.aborted) {
+        throw err;
+      }
       lastError = err;
       if (attempt < maxAttempts - 1) {
         attempt += 1;

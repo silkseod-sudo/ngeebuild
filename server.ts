@@ -96,7 +96,7 @@ function extractTag(raw: string, tag: string): string {
 
 function parseGeneratedFiles(raw: string): Record<string, string> {
   const files: Record<string, string> = {};
-  const fileRegex = /<file\s+path=["']([^"']+)["']\s*>([\s\S]*?)<\/file>/gi;
+  const fileRegex = /<file\b[^>]*\bpath=["']([^"']+)["'][^>]*>([\s\S]*?)<\/file>/gi;
   let match: RegExpExecArray | null;
   while ((match = fileRegex.exec(raw)) !== null) {
     const filePath = match[1].trim().replace(/^\/+/, '');
@@ -105,6 +105,11 @@ function parseGeneratedFiles(raw: string): Record<string, string> {
     if (content.startsWith('\r\n')) content = content.slice(2);
     else if (content.startsWith('\n')) content = content.slice(1);
     content = content.replace(/\s+$/, '');
+    // Strip accidental markdown code fences wrapped around a single file's body
+    const fenceMatch = content.match(/^```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)\r?\n```$/);
+    if (fenceMatch) {
+      content = fenceMatch[1];
+    }
     files[filePath] = content;
   }
   return files;
@@ -849,13 +854,23 @@ async function startServer() {
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
     let clientClosed = false;
     const upstreamAbort = new AbortController();
-    req.on('close', () => {
-      clientClosed = true;
-      upstreamAbort.abort();
+    const keepaliveTimer = setInterval(() => {
+      if (!clientClosed && !res.writableEnded) {
+        res.write(': keepalive\n\n');
+      }
+    }, 15_000);
+    // Use res.on('close') instead of req.on('close') because in Node 18+/22 req 'close' fires after the POST body finishes reading
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+        upstreamAbort.abort();
+      }
+      clearInterval(keepaliveTimer);
     });
 
     const startedAt = Date.now();
@@ -1043,10 +1058,17 @@ async function startServer() {
         entryAutoRepaired = true;
       }
 
+      const hasReactFiles =
+        Object.keys(mergedFiles).some((k) => /^src\/.*\.(tsx|ts|jsx)$/.test(k.replace(/^\/+/, '')));
+      const effectiveStack =
+        plan.targetStack === 'react-ts' && !hasReactFiles && 'index.html' in mergedFiles
+          ? 'static-web'
+          : plan.targetStack;
+
       writeSse(res, {
         type: 'status',
         message:
-          plan.targetStack === 'react-ts'
+          effectiveStack === 'react-ts'
             ? 'Memvalidasi sintaks, import, dan bundle React + TS...'
             : 'Memvalidasi struktur dan keamanan file...',
       });
@@ -1055,7 +1077,7 @@ async function startServer() {
         mergedFiles,
         changedFiles,
         previousFiles: currentFiles,
-        targetStack: plan.targetStack,
+        targetStack: effectiveStack,
       });
 
       // Automatic single self-repair pass with Debugging Specialist if compile/syntax/secret errors occur
@@ -1097,11 +1119,17 @@ async function startServer() {
               entryAutoRepaired = true;
             }
             changedFiles = Array.from(new Set([...changedFiles, ...repairedKeys]));
+            const postRepairReact =
+              Object.keys(mergedFiles).some((k) => /^src\/.*\.(tsx|ts|jsx)$/.test(k.replace(/^\/+/, '')));
+            const postRepairStack =
+              plan.targetStack === 'react-ts' && !postRepairReact && 'index.html' in mergedFiles
+                ? 'static-web'
+                : plan.targetStack;
             validation = await validateGeneratedOutput({
               mergedFiles,
               changedFiles,
               previousFiles: currentFiles,
-              targetStack: plan.targetStack,
+              targetStack: postRepairStack,
             });
             autoRepaired = true;
           }
@@ -1130,9 +1158,14 @@ async function startServer() {
         files: mergedFiles,
       });
 
-      const qaReport = plan.gamePlan
-        ? await runGameQaSuite({ files: mergedFiles })
-        : undefined;
+      let qaReport: Awaited<ReturnType<typeof runGameQaSuite>> | undefined = undefined;
+      if (plan.gamePlan) {
+        try {
+          qaReport = await runGameQaSuite({ files: mergedFiles });
+        } catch (qaErr) {
+          console.warn('Game QA check warning:', sanitizeErrorMessage(qaErr));
+        }
+      }
 
       if (qaReport && plan.gamePlan) {
         plan.gamePlan.tasks = plan.gamePlan.tasks.map((t) => ({
@@ -1159,7 +1192,7 @@ async function startServer() {
         files: mergedFiles,
         changedFiles,
         suggestions,
-        targetStack: plan.targetStack,
+        targetStack: effectiveStack,
         stackReason: plan.stackReason,
         specialists: specialistBadges,
         ...(plan.gamePlan ? { gamePlan: plan.gamePlan } : {}),
@@ -1191,6 +1224,8 @@ async function startServer() {
         });
         res.end();
       }
+    } finally {
+      clearInterval(keepaliveTimer);
     }
   });
 
@@ -1243,13 +1278,17 @@ async function startServer() {
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
     let clientClosed = false;
     const upstreamAbort = new AbortController();
-    req.on('close', () => {
-      clientClosed = true;
-      upstreamAbort.abort();
+    // Use res.on('close') instead of req.on('close') because in Node 18+/22 req 'close' fires after the POST body finishes reading
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+        upstreamAbort.abort();
+      }
     });
 
     const startedAt = Date.now();

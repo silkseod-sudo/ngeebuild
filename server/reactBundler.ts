@@ -35,6 +35,11 @@ const ALLOWED_EXTERNAL_PACKAGES: Record<string, string> = {
   'three/addons/': 'https://esm.sh/three@0.184.0/examples/jsm/',
   'three/examples/jsm/': 'https://esm.sh/three@0.184.0/examples/jsm/',
   'lil-gui': 'https://esm.sh/lil-gui@0.21.0',
+  'cannon-es': 'https://esm.sh/cannon-es@0.20.0',
+  'simplex-noise': 'https://esm.sh/simplex-noise@4.0.3',
+  gsap: 'https://esm.sh/gsap@3.12.5',
+  howler: 'https://esm.sh/howler@2.2.4',
+  'stats.js': 'https://esm.sh/stats.js@0.17.0',
 };
 
 const ALLOWED_EXTERNAL_META: Record<string, { version: string; external?: string }> = {
@@ -49,6 +54,11 @@ const ALLOWED_EXTERNAL_META: Record<string, { version: string; external?: string
   zod: { version: '3.24.2' },
   three: { version: '0.184.0' },
   'lil-gui': { version: '0.21.0' },
+  'cannon-es': { version: '0.20.0' },
+  'simplex-noise': { version: '4.0.3' },
+  gsap: { version: '3.12.5' },
+  howler: { version: '2.2.4' },
+  'stats.js': { version: '0.17.0' },
 };
 
 function resolveExternalImportMapUrl(spec: string): string | null {
@@ -652,6 +662,12 @@ export async function bundleVirtualReactProject(
       : '';
     const importMapJson = JSON.stringify({ imports: importMapObj }, null, 2).replace(/<\/script/gi, '<\\/script');
 
+    const usesAppMount =
+      !(/\bid=["']root["']/.test(indexHtml) || /getElementById\s*\(\s*["']root["']\s*\)/.test(jsOutput)) &&
+      (/\bid=["']app["']/.test(indexHtml) ||
+        /getElementById\s*\(\s*["']app["']\s*\)|querySelector\s*\(\s*["']#app["']\s*\)/.test(jsOutput));
+    const mountDiv = usesAppMount ? '<div id="app"></div>' : '<div id="root"></div>';
+
     const html = `<!doctype html>
 <html lang="id"${hasCustomHeadDark ? ' class="dark"' : ''}>
 <head>
@@ -666,7 +682,7 @@ ${importMapJson}
   </script>
 </head>
 <body>
-  <div id="root"></div>
+  ${mountDiv}
   <script type="module" data-source="virtual-bundle.js">
 ${safeJs}
   </script>

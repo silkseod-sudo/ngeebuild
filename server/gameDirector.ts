@@ -103,7 +103,7 @@ const GENRE_RULES: Array<{
     genre: 'fps',
     label: 'First-Person Shooter 3D',
     runtime: 'threejs-3d',
-    regex: /\b(fps|first[- ]person\s+shooter|shooter|tembak|senjata|gun|zombie\s+shoot|arena\s+shoot)\b/i,
+    regex: /\b(first[- ]person\s+shooter|shooter|tembak|senjata|gun|zombie\s+shoot|arena\s+shoot)\b|(?<!\b(?:optimasi|target|drop|rendah|low|high|naik|stabil|counter|cek|boost|monitor|fix|perbaiki|30|60|90|120|144)\s+)\bfps\b(?!\s*(?:drop|rendah|low|tinggi|counter|meter|cap|limit|lock|stabil|naik|turun|boost|optimasi|jelek|lag|patah))/i,
     camera: 'First-person camera with recoil kick, muzzle flash & crosshair HUD',
     controls: 'WASD move, Mouse look/aim, Click fire, R reload, Shift dash/sprint, Mobile fire/pad',
     systems: ['fps-controller', 'hitscan-or-projectile', 'enemy-waves-ai', 'health-ammo-hud', 'impact-vfx', 'weapon-audio'],
@@ -298,6 +298,14 @@ export function selectGameSkills(params: {
     return { skills: picked, reasons };
   }
 
+  const wantsDebugOrPerf =
+    /\b(debug|profil\w*|optimasi\s+fps|low\s+fps|fps\s+drop|fps\s+rendah|fps\s+turun|frame\s*rate|lag|stutter|patah|layar\s+hitam|blank\s+canvas|context\s+lost|memory\s+leak|draw\s+call|shader\s+error|perbaiki\s+(?:bug|error|webgl|game))\b/i.test(
+      params.prompt
+    );
+  if (wantsDebugOrPerf) {
+    add('threejs-debug-profiler', 'Audit performa WebGL, FPS, draw calls, memory leak & stabilitas loop');
+  }
+
   add('threejs-gameplay-systems', `Merancang core loop, input, AI, collision & level (${params.genre})`);
 
   if (params.runtimeMode === 'threejs-3d') {
@@ -306,7 +314,7 @@ export function selectGameSkills(params: {
 
   if (
     params.complexity === 'aaa' ||
-    /vfx|ledak|explosion|api|fire|particle|partikel|bloom|shader|magic|sihir|shoot|horror|drift|boost|smoke|asap|hujan|rain/i.test(
+    /vfx|ledak|explosion|api|fire|particle|partikel|bloom|shader|magic|sihir|shoot|horror|drift|boost|smoke|asap|hujan|rain|glow|trail|kabut|fog/i.test(
       params.prompt
     )
   ) {
@@ -411,29 +419,87 @@ export function createGameBuildTasks(params: {
       outputFiles: ['src/game/assets.ts', 'src/game/world.ts'],
       updatedAt: now,
     },
-    {
-      id: 'task_audio_ui',
-      title: 'Integrasi Web Audio SFX, HUD responsif & kontrol sentuh',
-      skillId: 'threejs-game-ui-designer',
+  ];
+
+  if (params.selectedSkills.includes('threejs-image-generator')) {
+    tasks.push({
+      id: 'task_textures',
+      title: 'Buat tekstur PBR prosedural CanvasTexture / albedo + bump',
+      skillId: 'threejs-image-generator',
+      dependsOn: ['task_brief'],
+      status: 'pending',
+      attempts: 0,
+      maxAttempts: 2,
+      outputFiles: ['src/game/assets.ts'],
+      updatedAt: now,
+    });
+  }
+
+  if (params.selectedSkills.includes('threejs-aaa-vfx-builder')) {
+    tasks.push({
+      id: 'task_vfx',
+      title: 'Bangun efek VFX berlapis, partikel, trail & atmosfer dinamis',
+      skillId: 'threejs-aaa-vfx-builder',
+      dependsOn: ['task_graphics'],
+      status: 'pending',
+      attempts: 0,
+      maxAttempts: 2,
+      outputFiles: ['src/game/vfx.ts'],
+      updatedAt: now,
+    });
+  }
+
+  if (params.selectedSkills.includes('threejs-audio-generator')) {
+    tasks.push({
+      id: 'task_audio',
+      title: 'Sintesis audio SFX & ambience Web Audio API bebas 404',
+      skillId: 'threejs-audio-generator',
+      dependsOn: ['task_brief'],
+      status: 'pending',
+      attempts: 0,
+      maxAttempts: 2,
+      outputFiles: ['src/game/audio.ts'],
+      updatedAt: now,
+    });
+  }
+
+  if (params.selectedSkills.includes('threejs-debug-profiler')) {
+    tasks.push({
+      id: 'task_profile',
+      title: 'Optimasi FPS, draw calls, guard WebGL & pencegahan memory leak',
+      skillId: 'threejs-debug-profiler',
       dependsOn: ['task_gameplay'],
       status: 'pending',
       attempts: 0,
       maxAttempts: 2,
-      outputFiles: ['src/game/audio.ts', 'src/App.tsx'],
+      outputFiles: ['src/game/engine.ts'],
       updatedAt: now,
-    },
-    {
-      id: 'task_qa',
-      title: 'Jalankan 12-step QA, cek sintaks, bundle & visual scorecard',
-      skillId: 'threejs-qa-release',
-      dependsOn: ['task_gameplay', 'task_graphics', 'task_audio_ui'],
-      status: 'pending',
-      attempts: 0,
-      maxAttempts: 2,
-      outputFiles: [],
-      updatedAt: now,
-    },
-  ];
+    });
+  }
+
+  tasks.push({
+    id: 'task_audio_ui',
+    title: 'Integrasi HUD responsif, overlay status & kontrol sentuh',
+    skillId: 'threejs-game-ui-designer',
+    dependsOn: ['task_gameplay'],
+    status: 'pending',
+    attempts: 0,
+    maxAttempts: 2,
+    outputFiles: ['src/App.tsx'],
+    updatedAt: now,
+  });
+
+  tasks.push({
+    id: 'task_qa',
+    title: 'Jalankan 12-step QA, cek sintaks, bundle & visual scorecard',
+    skillId: 'threejs-qa-release',
+    dependsOn: tasks.map((t) => t.id),
+    status: 'pending',
+    attempts: 0,
+    maxAttempts: 2,
+    outputFiles: [],
+    updatedAt: now,
+  });
 
   return tasks;
 }
@@ -495,10 +561,10 @@ export function buildGameDirectorSystemInstruction(
   plan: GameDirectorPlan,
   hasExistingFiles: boolean
 ): string {
+  const perSkillBudget = plan.selectedSkills.length > 6 ? 260 : 380;
   const skillExcerpts = plan.selectedSkills
-    .slice(0, 5)
     .map((id) => {
-      const excerpt = getSkillPromptExcerpt(id, 420);
+      const excerpt = getSkillPromptExcerpt(id, perSkillBudget);
       return excerpt ? `### Skill: ${id}\n${excerpt}` : `- ${id}: ${plan.skillReasons[id] || ''}`;
     })
     .join('\n\n');
@@ -601,14 +667,31 @@ if (container) {
 ALLOWED EXTERNAL PACKAGES (ONLY these may be imported):
 - react, react-dom/client
 - three, three/addons/* (e.g., three/addons/environments/RoomEnvironment.js, three/addons/controls/OrbitControls.js, three/addons/loaders/GLTFLoader.js)
-- lil-gui, lucide-react, clsx, tailwind-merge
+- lil-gui, cannon-es, simplex-noise, gsap, howler, stats.js, lucide-react, clsx, tailwind-merge
 
 CRITICAL RULES:
 1. Emit 100% complete file contents. NEVER write placeholders like "// ... rest of code".
 2. Ensure full playable state machine: 'title' -> 'playing' -> 'paused' / 'gameover' / 'victory', with instant Retry / Next Level.
-3. Keep the center viewport unobstructed during play; place compact translucent/solid HUD corners and mobile touch buttons only when playing. Never use CSS backdrop-blur over WebGL canvas.
-4. Default ALL visible UI copy, title, instructions, and <summary> to Bahasa Indonesia.
-5. Security: NEVER use eval(), new Function(), document.write(), or hardcoded API keys.
-6. Wrap all localStorage calls in try/catch for high scores / save-load.
-7. Output raw XML tags directly without \`\`\` fences. End with exactly 3 concise Bahasa Indonesia suggestions.`;
+3. Always set html, body, #root { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; } in src/index.css so WebGL canvas never collapses to 0px height.
+4. Keep the center viewport unobstructed during play; place compact translucent/solid HUD corners and mobile touch buttons only when playing. Never use CSS backdrop-blur over WebGL canvas.
+5. Default ALL visible UI copy, title, instructions, and <summary> to Bahasa Indonesia.
+6. Security: NEVER use eval(), new Function(), document.write(), or hardcoded API keys.
+7. Wrap all localStorage calls in try/catch for high scores / save-load.
+8. Output raw XML tags directly without \`\`\` fences. End with exactly 3 concise Bahasa Indonesia suggestions.`;
+}
+
+export function buildStaticGameDirectorAddendum(plan: GameDirectorPlan): string {
+  const skillsLine = plan.selectedSkills.join(', ');
+  return `\n\nGAME DIRECTOR BRIEF (STATIC HTML/CSS/JS):
+- Genre: ${plan.genreLabel} (${plan.genre}) | Complexity: ${plan.complexity}
+- Active Skills: ${skillsLine}
+- Core Loop: ${plan.designBrief.coreLoop}
+- Controls: ${plan.designBrief.controls}
+- Required Systems: ${plan.designBrief.targetSystems.join(', ')}
+- Mandatory Runtime Standards:
+  1. High-DPI responsive HTML5 Canvas with clamped dt (Math.min(dt, 0.05)).
+  2. Full state machine: title -> playing -> paused / gameover / victory with instant Restart.
+  3. Procedural Web Audio API SFX unlocked on first user gesture with mute toggle, plus try/catch localStorage high score.
+  4. Touch/mobile controls alongside keyboard controls.
+  5. Expose deterministic hook window.__nvGame = { getState: () => ({ mode, level, score, health, maxHealth, fps, objects, seed }), pause: () => ..., resume: () => ..., restart: () => ... }.`;
 }

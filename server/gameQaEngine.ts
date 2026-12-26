@@ -77,10 +77,25 @@ export async function runGameQaSuite(params: {
   const checks: QaCheckItem[] = [];
   const recommendations: string[] = [];
 
+  // Exclude non-browser dev/tooling files (scripts/, tests/, config files) from sandbox runtime checks
+  const isDevToolFile = (filePath: string) =>
+    /^(?:scripts|tests|__tests__)\/|(?:\.|^)(?:config|test|spec)\.[cm]?[jt]s$|^package\.json$|^tsconfig\.json$/i.test(
+      filePath.replace(/\\/g, '/')
+    );
+  const runtimeCombined = keys
+    .filter((k) => !isDevToolFile(k))
+    .map((k) => files[k] || '')
+    .join('\n');
+
   // 1. Structure check
   const hasHtml = 'index.html' in files;
   const hasEntry =
-    'src/main.tsx' in files || 'src/main.ts' in files || 'src/App.tsx' in files || 'app.js' in files;
+    'src/main.tsx' in files ||
+    'src/main.ts' in files ||
+    'src/main.js' in files ||
+    'src/App.tsx' in files ||
+    'app.js' in files ||
+    'script.js' in files;
   checks.push({
     id: 'structure',
     step: 1,
@@ -92,10 +107,10 @@ export async function runGameQaSuite(params: {
     fixHint: !hasHtml || !hasEntry ? 'Pastikan index.html dan src/main.tsx / src/App.tsx tersedia.' : undefined,
   });
 
-  // 2. Dependency & security check
-  const hasBadImport = /from\s+['"](?:node:)?(?:fs|child_process|net|os|crypto)['"]/.test(combined);
+  // 2. Dependency & security check (secrets checked across all files; Node built-ins/eval checked on browser runtime files)
+  const hasBadImport = /from\s+['"](?:node:)?(?:fs|child_process|net|os|crypto)['"]/.test(runtimeCombined);
   const hasSecret = /AIza[a-zA-Z0-9_-]{20,}|sk-[a-zA-Z0-9_-]{20,}|np_live_[a-zA-Z0-9_-]{12,}/.test(combined);
-  const hasEval = /\beval\s*\(|new\s+Function\s*\(/.test(combined);
+  const hasEval = /\beval\s*\(|new\s+Function\s*\(/.test(runtimeCombined);
   checks.push({
     id: 'dependencies',
     step: 2,
@@ -168,9 +183,12 @@ export async function runGameQaSuite(params: {
 
   // 6. Browser Runtime & WebGL Safety
   const hasDispose = !isThree || /dispose\s*\(/.test(combined);
-  const hasDeltaClamp = !isThree && !isCanvas2d
-    ? true
-    : /Math\.min\s*\([^)]*0\.0[3-8]|Math\.min\s*\([^)]*dt|Math\.min\s*\([^)]*delta/i.test(combined);
+  const hasDeltaClamp =
+    !isThree && !isCanvas2d
+      ? true
+      : /Math\.min\s*\([^;\n]{1,80}\b0\.0[3-8]\b|Math\.min\s*\([^;\n]{1,80}\b(?:dt|delta|deltaSeconds)\b/i.test(
+          runtimeCombined
+        );
   checks.push({
     id: 'runtime_lifecycle',
     step: 6,
