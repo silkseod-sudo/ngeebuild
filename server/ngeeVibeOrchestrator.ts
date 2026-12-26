@@ -33,6 +33,8 @@ import {
 } from './engineeringEngine.ts';
 import { verifyProjectRuntime } from './runtimeEngine.ts';
 
+import type { GameRuntimePreference } from './gameDevRouter.ts';
+
 export interface OrchestratedBuildInput {
   ownerId: string;
   projectId: string;
@@ -41,6 +43,7 @@ export interface OrchestratedBuildInput {
   errorContext?: string;
   selectedElement?: { selector: string } | null;
   forceGameMode?: boolean;
+  preferredGameRuntime?: GameRuntimePreference;
   resumeFromCheckpoint?: boolean;
 }
 
@@ -74,6 +77,7 @@ export function prepareAutonomousBuild(input: OrchestratedBuildInput): Orchestra
     errorContext: input.errorContext,
     selectedElement: input.selectedElement,
     forceGameMode: input.forceGameMode,
+    preferredGameRuntime: input.preferredGameRuntime,
   });
 
   const requirements = analyzeRequirements({

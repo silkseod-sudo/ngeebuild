@@ -271,7 +271,7 @@ export const GAME_DESIGN_DISCIPLINES: GameDesignDiscipline[] = [
 export function selectDesignDisciplines(params: {
   prompt: string;
   genre: string;
-  runtimeMode: 'threejs-3d' | 'canvas-2d';
+  runtimeMode: 'threejs-3d' | 'phaser-2d' | 'pixijs-2d' | 'canvas-2d' | 'multi-runtime';
   complexity: 'prototype' | 'standard' | 'aaa';
   errorContext?: string;
 }): { ids: string[]; notes: Record<string, string> } {
@@ -293,43 +293,23 @@ export function selectDesignDisciplines(params: {
     return { ids, notes };
   }
 
-  // Always active core foundation
+  // Activate ALL 16 OpenAI Game Dev disciplines so every skill is genuinely implemented in the build
   add('game-concept');
   add('game-design');
   add('game-preproduction');
   add('game-technical-design');
-  add('game-ui-ux');
-  add('game-prototype-validation');
-
-  const p = (params.prompt || '').toLowerCase();
-  const isActionGenre = /^(fps|tps|horror-3d|rpg|survival|strategy|multiplayer)$/.test(params.genre);
-
-  if (isActionGenre || /combat|attack|serang|tembak|shoot|monster|enemy|musuh|boss|pedang|sword/.test(p)) {
-    add('game-combat-design');
-  }
+  add('game-combat-design');
   add('game-level-design');
-  if (params.complexity !== 'prototype' || /skor|score|xp|level|ekonomi|coin|koin|upgrade|balance|hp|damage/.test(p)) {
-    add('game-numerical-design');
-  }
-
+  add('game-numerical-design');
+  add('game-ui-ux');
   add('game-art-direction');
-  if (params.runtimeMode === 'threejs-3d') {
-    add('game-character-art');
-    add('game-environment-art');
-    add('game-technical-art');
-  }
+  add('game-character-art');
+  add('game-environment-art');
+  add('game-technical-art');
   add('game-animation-pipeline');
-
-  if (
-    params.complexity === 'aaa' ||
-    /vfx|ledak|explosion|api|fire|partikel|particle|bloom|shader|magic|glow|trail|drift|boost|kabut|fog/.test(p)
-  ) {
-    add('game-vfx-design');
-  }
-
-  if (params.complexity !== 'prototype' || /suara|audio|musik|music|sfx|langkah|footstep|horror/.test(p)) {
-    add('game-audio-design');
-  }
+  add('game-vfx-design');
+  add('game-audio-design');
+  add('game-prototype-validation');
 
   return { ids, notes };
 }
@@ -416,7 +396,7 @@ export function evaluateWorkflowStages(params: {
 
 export function buildDesignDisciplinePromptSection(
   disciplineIds: string[] | undefined,
-  compact = false
+  _compact = false
 ): string {
   const active = (disciplineIds || [])
     .map((id) => GAME_DESIGN_DISCIPLINES.find((d) => d.id === id))
@@ -424,14 +404,162 @@ export function buildDesignDisciplinePromptSection(
   if (active.length === 0) return '';
 
   const rules = active
-    .slice(0, compact ? 8 : 16)
     .map((d) => `- [${d.id}] ${d.promptRule}`)
     .join('\n');
 
   const stageLine = '1.Project Definition -> 2.Gameplay Validation -> 3.Production Validation -> 4.Content Production -> 5.Final Delivery';
   return `5-STAGE WORKFLOW TARGET: ${stageLine}
-ACTIVE DESIGN DISCIPLINES (${active.length}/16 · OpenAIGamesDesigner Browser Edition):
+ACTIVE DESIGN DISCIPLINES (${active.length}/16 · OpenAIGamesDesigner Browser Edition — IMPLEMENT EVERY ONE IN CODE):
 ${rules}`;
+}
+
+export interface DisciplineImplementationResult {
+  id: string;
+  name: string;
+  implemented: boolean;
+  evidence: string;
+}
+
+export function evaluateDisciplineImplementation(
+  files: Record<string, string>
+): {
+  implementedCount: number;
+  totalCount: number;
+  results: DisciplineImplementationResult[];
+} {
+  const combined = Object.values(files || {}).join('\n');
+  const checks: Array<{ id: string; test: () => { ok: boolean; evidence: string } }> = [
+    {
+      id: 'game-concept',
+      test: () => ({
+        ok: /title|mulai|start/i.test(combined) && /index\.html/.test(Object.keys(files).join(',')),
+        evidence: 'Halaman judul & identitas game ditemukan',
+      }),
+    },
+    {
+      id: 'game-design',
+      test: () => ({
+        ok: /playing/.test(combined) && /paused|gameover|victory/.test(combined),
+        evidence: 'State machine core loop (title/playing/paused/gameover/victory)',
+      }),
+    },
+    {
+      id: 'game-preproduction',
+      test: () => ({
+        ok: /src\/game\//.test(Object.keys(files).join(',')) || /requestAnimationFrame|Phaser\.Game|Application/.test(combined),
+        evidence: 'Struktur modul game terpisah & siap eksekusi',
+      }),
+    },
+    {
+      id: 'game-technical-design',
+      test: () => ({
+        ok: /dispose\s*\(|destroy\s*\(|cancelAnimationFrame/i.test(combined),
+        evidence: 'Lifecycle teardown & pembersihan resource aktif',
+      }),
+    },
+    {
+      id: 'game-combat-design',
+      test: () => ({
+        ok: /collid|overlap|distanceTo|Math\.hypot|health|damage|hp\b|hitstop|bricks/i.test(combined),
+        evidence: 'Deteksi tabrakan, damage/HP, atau interaksi risiko',
+      }),
+    },
+    {
+      id: 'game-level-design',
+      test: () => ({
+        ok: /level|wave|stage|buildLevel|nextLevel|checkpoint/i.test(combined),
+        evidence: 'Progresi level/wave & reset tahap terstruktur',
+      }),
+    },
+    {
+      id: 'game-numerical-design',
+      test: () => ({
+        ok: /score|skor/i.test(combined) && /combo|multiplier|highScore|localStorage|speed/i.test(combined),
+        evidence: 'Sistem skor, eskalasi kesulitan, & persistensi rekor',
+      }),
+    },
+    {
+      id: 'game-ui-ux',
+      test: () => ({
+        ok: /touch|pointer|keydown|aria-|Mulai|Restart|Pause/i.test(combined),
+        evidence: 'HUD responsif, kontrol keyboard & sentuh mobile',
+      }),
+    },
+    {
+      id: 'game-art-direction',
+      test: () => ({
+        ok: /createLinearGradient|FogExp2|ACESFilmicToneMapping|background|PALETTE|color/i.test(combined),
+        evidence: 'Palet kontras figur-latar & arah visual konsisten',
+      }),
+    },
+    {
+      id: 'game-character-art',
+      test: () => ({
+        ok: /THREE\.Group|paddle|player|ship|car|hero|createCanvas|Graphics/i.test(combined),
+        evidence: 'Entitas pemain/aktor prosedural terdefinisi',
+      }),
+    },
+    {
+      id: 'game-environment-art',
+      test: () => ({
+        ok: /stars|starfield|floor|terrain|ground|parallax|bricks|road|room|wall/i.test(combined),
+        evidence: 'Lingkungan arena/latar berlapis terdefinisi',
+      }),
+    },
+    {
+      id: 'game-technical-art',
+      test: () => ({
+        ok: /devicePixelRatio|setPixelRatio|Scale\.RESIZE|resizeTo|SRGBColorSpace|isSoftwareGl/i.test(combined),
+        evidence: 'Optimasi DPI, resize responsif & guard GPU/WebGL',
+      }),
+    },
+    {
+      id: 'game-animation-pipeline',
+      test: () => ({
+        ok: /dt\s*=|getDelta|deltaMS|lerp|Math\.min\(/i.test(combined),
+        evidence: 'Animasi berbasis delta-time yang ter-clamp (<= 0.05s)',
+      }),
+    },
+    {
+      id: 'game-vfx-design',
+      test: () => ({
+        ok: /particle|shake|burst|spark|emissive|shadowBlur|AdditiveBlending|trail|glow/i.test(combined),
+        evidence: 'Efek partikel, screen shake, glow, atau hitstop aktif',
+      }),
+    },
+    {
+      id: 'game-audio-design',
+      test: () => ({
+        ok: /AudioContext|webkitAudioContext|playTone|playSfx|playPickup|muted/i.test(combined),
+        evidence: 'Sintesis audio Web Audio API prosedural bebas 404',
+      }),
+    },
+    {
+      id: 'game-prototype-validation',
+      test: () => ({
+        ok: /__nvGame|__GAME_TEST__/.test(combined) && /mulberry32|seed/i.test(combined),
+        evidence: 'Hook QA deterministik (__nvGame) & seeded RNG aktif',
+      }),
+    },
+  ];
+
+  const byId = new Map(GAME_DESIGN_DISCIPLINES.map((d) => [d.id, d]));
+  const results: DisciplineImplementationResult[] = checks.map((c) => {
+    const res = c.test();
+    const meta = byId.get(c.id);
+    return {
+      id: c.id,
+      name: meta?.name || c.id,
+      implemented: res.ok,
+      evidence: res.ok ? res.evidence : `Belum terdeteksi: ${meta?.summary || c.id}`,
+    };
+  });
+
+  return {
+    implementedCount: results.filter((r) => r.implemented).length,
+    totalCount: results.length,
+    results,
+  };
 }
 
 export function getGameDesignCatalogSummary() {

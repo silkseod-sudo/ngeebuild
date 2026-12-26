@@ -529,7 +529,12 @@ export class HorrorGameEngine {
       return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
     })();
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: !this.isSoftwareGl, powerPreference: 'high-performance' });
+    try {
+      this.renderer = new THREE.WebGLRenderer({ antialias: !this.isSoftwareGl, powerPreference: 'high-performance' });
+    } catch {
+      container.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;width:100%;height:100%;background:#07090f;color:#e2e8f0;font-family:sans-serif;padding:24px;text-align:center;font-size:13px;">WebGL tidak tersedia di perangkat atau browser ini. Aktifkan akselerasi perangkat keras untuk memainkan game 3D.</div>';
+      throw new Error('WebGLRenderer tidak dapat diinisialisasi.');
+    }
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.25;
@@ -537,6 +542,7 @@ export class HorrorGameEngine {
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.setSize(container.clientWidth || 800, container.clientHeight || 500);
+    while (container.firstChild) container.firstChild.remove();
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
@@ -1385,10 +1391,34 @@ export class RacingGameEngine {
   private health = 100;
   private boost = 100;
   private lap = 1;
+  private level = 1;
+  private audioCtx: AudioContext | null = null;
+  private muted = false;
   private fps = 60;
   private fpsCount = 0;
   private fpsTime = 0;
   private disposed = false;
+
+  private playTone(freq: number, dur = 0.09, type: OscillatorType = 'triangle') {
+    if (this.muted) return;
+    try {
+      const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AC) return;
+      if (!this.audioCtx) this.audioCtx = new AC();
+      if (this.audioCtx.state === 'suspended') void this.audioCtx.resume();
+      const o = this.audioCtx.createOscillator();
+      const g = this.audioCtx.createGain();
+      o.type = type;
+      o.frequency.setValueAtTime(freq, this.audioCtx.currentTime);
+      g.gain.setValueAtTime(0.07, this.audioCtx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.001, this.audioCtx.currentTime + dur);
+      o.connect(g).connect(this.audioCtx.destination);
+      o.start();
+      o.stop(this.audioCtx.currentTime + dur);
+    } catch {
+      // Safe audio fallback
+    }
+  }
 
   constructor(container: HTMLElement, onState: (s: RaceState) => void) {
     this.container = container;
@@ -1403,11 +1433,17 @@ export class RacingGameEngine {
       return /SwiftShader|llvmpipe|softpipe|Software/i.test(gpu);
     })();
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: !isSw, powerPreference: 'high-performance' });
+    try {
+      this.renderer = new THREE.WebGLRenderer({ antialias: !isSw, powerPreference: 'high-performance' });
+    } catch {
+      container.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;width:100%;height:100%;background:#070b1a;color:#e2e8f0;font-family:sans-serif;padding:24px;text-align:center;font-size:13px;">WebGL tidak tersedia di perangkat atau browser ini.</div>';
+      throw new Error('WebGLRenderer tidak dapat diinisialisasi.');
+    }
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.setPixelRatio(isSw ? 1 : Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(container.clientWidth || 800, container.clientHeight || 500);
+    while (container.firstChild) container.firstChild.remove();
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
@@ -1602,6 +1638,8 @@ export class RacingGameEngine {
     this.health = 100;
     this.boost = 100;
     this.lap = 1;
+    this.level = 1;
+    this.playTone(460, 0.14, 'sine');
     this.obstacles.forEach((o, i) => {
       o.position.set(((i % 3) - 1) * 4.2, 0.55, -26 - i * 24);
     });
@@ -1740,6 +1778,7 @@ export class RacingGameEngine {
         o.position.z += this.speed * dt;
         if (Math.abs(o.position.z) < 2.3 && Math.abs(o.position.x - this.car.position.x) < 1.75) {
           this.health = Math.max(0, this.health - 34);
+          this.playTone(150, 0.22, 'sawtooth');
           o.position.z = -120 - i * 10;
           if (this.health <= 0) {
             this.setMode('gameover');
@@ -1785,6 +1824,14 @@ export class RacingGameEngine {
     (this.headlightL.material as THREE.Material).dispose();
     this.headlightR.geometry.dispose();
     (this.headlightR.material as THREE.Material).dispose();
+    if (this.audioCtx) { void this.audioCtx.close().catch(() => {}); this.audioCtx = null; }
+    if (this.scene.environment) { this.scene.environment.dispose(); this.scene.environment = null; }
+    this.scene.traverse((obj) => {
+      const m = obj as THREE.Mesh;
+      if (m.geometry) m.geometry.dispose();
+      if (Array.isArray(m.material)) m.material.forEach((mat) => mat.dispose());
+      else if (m.material) m.material.dispose();
+    });
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) this.container.removeChild(this.renderer.domElement);
   }
@@ -1810,19 +1857,19 @@ export default function App() {
       <div ref={ref} className="w-full h-full" />
       {st?.mode === 'playing' && (
         <>
-          <div className="fixed top-3 left-3 flex gap-2 text-xs font-mono">
+          <div className="absolute top-3 left-3 flex flex-wrap gap-2 text-xs font-mono">
             <div className="px-3 py-1.5 rounded-lg bg-[#0b1224]/90 border border-cyan-500/40">{st.speedKmh} km/j</div>
             <div className="px-3 py-1.5 rounded-lg bg-[#0b1224]/90 border border-slate-700">Lap {st.lap} · {st.score} pts</div>
             <div className="px-3 py-1.5 rounded-lg bg-[#0b1224]/90 border border-slate-700">HP {st.health} · Nitro {st.boost}%</div>
           </div>
-          <div className="fixed bottom-4 inset-x-4 flex justify-between sm:hidden">
-            <button type="button" onPointerDown={() => eng.current?.steerInput(-1)} onPointerUp={() => eng.current?.steerInput(0)} className="px-6 py-3 rounded-xl bg-slate-900/85 border border-cyan-500/40 text-sm font-bold">◀</button>
-            <button type="button" onPointerDown={() => eng.current?.steerInput(1)} onPointerUp={() => eng.current?.steerInput(0)} className="px-6 py-3 rounded-xl bg-slate-900/85 border border-cyan-500/40 text-sm font-bold">▶</button>
+          <div className="absolute bottom-4 inset-x-4 flex justify-between sm:hidden">
+            <button type="button" onPointerDown={() => eng.current?.steerInput(-1)} onPointerUp={() => eng.current?.steerInput(0)} onPointerLeave={() => eng.current?.steerInput(0)} className="px-6 py-3 rounded-xl bg-slate-900/85 border border-cyan-500/40 text-sm font-bold">◀</button>
+            <button type="button" onPointerDown={() => eng.current?.steerInput(1)} onPointerUp={() => eng.current?.steerInput(0)} onPointerLeave={() => eng.current?.steerInput(0)} className="px-6 py-3 rounded-xl bg-slate-900/85 border border-cyan-500/40 text-sm font-bold">▶</button>
           </div>
         </>
       )}
       {st?.mode === 'title' && (
-        <div className="fixed inset-0 flex items-center justify-center bg-[#050814]/65 p-4">
+        <div className="absolute inset-0 flex items-center justify-center bg-[#050814]/65 p-4">
           <div className="max-w-sm w-full rounded-2xl bg-[#0b1224] border border-cyan-500/40 p-6 text-center space-y-4">
             <h1 className="text-3xl font-bold">Neon Ridge Drift</h1>
             <p className="text-xs text-slate-300 font-mono">A/D atau Panah belok · Shift/Space Nitro</p>
@@ -1833,7 +1880,7 @@ export default function App() {
         </div>
       )}
       {st?.mode === 'gameover' && (
-        <div className="fixed inset-0 flex items-center justify-center bg-[#050814]/75 p-4">
+        <div className="absolute inset-0 flex items-center justify-center bg-[#050814]/75 p-4">
           <div className="max-w-sm w-full rounded-2xl bg-[#0b1224] border border-slate-700 p-6 text-center space-y-4">
             <h2 className="text-2xl font-bold">Balapan Selesai</h2>
             <p className="font-mono text-sm text-cyan-300">Skor {st.score} · Lap {st.lap}</p>
@@ -2056,7 +2103,14 @@ class SkyRunnerScene extends Phaser.Scene {
     }
 
     this.scale.on('resize', (size: Phaser.Structs.Size) => {
-      this.physics.world.setBounds(0, 0, size.width, size.height);
+      const rw = Math.max(320, size.width || 960);
+      const rh = Math.max(240, size.height || 540);
+      this.physics.world.setBounds(0, 0, rw, rh);
+      this.buildPlatforms(rw, rh);
+      if (this.player && this.player.y > rh - 44) {
+        this.player.setY(rh - 64);
+        this.player.setVelocityY(0);
+      }
     });
   }
 
@@ -2068,11 +2122,11 @@ class SkyRunnerScene extends Phaser.Scene {
       p.refreshBody();
     }
     const ledges = [
-      [w * 0.26, h - 135],
-      [w * 0.52, h - 220],
-      [w * 0.78, h - 150],
-      [w * 0.62, h - 320],
-      [w * 0.36, h - 310],
+      [w * 0.26, Math.max(76, h - Math.min(135, h * 0.28))],
+      [w * 0.52, Math.max(76, h - Math.min(220, h * 0.44))],
+      [w * 0.78, Math.max(76, h - Math.min(150, h * 0.30))],
+      [w * 0.62, Math.max(76, h - Math.min(320, h * 0.62))],
+      [w * 0.36, Math.max(76, h - Math.min(310, h * 0.60))],
     ];
     for (const [lx, ly] of ledges) {
       const p = this.platforms.create(lx, ly, 'platform') as Phaser.Physics.Arcade.Sprite;
@@ -2429,18 +2483,25 @@ export class PixiArenaEngine {
 
   private async init() {
     const app = new Application();
-    await app.init({
-      resizeTo: this.container,
-      background: '#050814',
-      antialias: true,
-      preference: 'webgl',
-    });
+    try {
+      await app.init({
+        resizeTo: this.container,
+        background: '#050814',
+        antialias: true,
+        preference: 'webgl',
+      });
+    } catch {
+      if (!this.disposed) {
+        this.container.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;width:100%;height:100%;background:#050814;color:#e2e8f0;font-family:sans-serif;padding:24px;text-align:center;font-size:13px;">PixiJS WebGL tidak tersedia di perangkat ini.</div>';
+      }
+      return;
+    }
     if (this.disposed) {
       app.destroy(true, { children: true });
       return;
     }
     this.app = app;
-    this.container.innerHTML = '';
+    while (this.container.firstChild) this.container.firstChild.remove();
     this.container.appendChild(app.canvas);
 
     const w = app.screen.width || 960;
@@ -2655,7 +2716,7 @@ export class PixiArenaEngine {
     this.disposed = true;
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
-    if (this.ctx) { void this.ctx.close(); this.ctx = null; }
+    if (this.ctx) { void this.ctx.close().catch(() => {}); this.ctx = null; }
     if (this.app) {
       this.app.destroy(true, { children: true });
       this.app = null;
@@ -2743,6 +2804,719 @@ const root = document.getElementById('root');
 if (root) createRoot(root).render(<StrictMode><App /></StrictMode>);`,
 };
 
+const NEON_BREAKOUT_CANVAS_FILES: Record<string, string> = {
+  'index.html': `<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Neon Breakout Canvas 2D</title>
+</head>
+<body class="bg-slate-950 text-white overflow-hidden">
+  <div id="root"></div>
+</body>
+</html>`,
+  'src/index.css': `html, body, #root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #070b14;
+  touch-action: none;
+  user-select: none;
+}`,
+  'src/main.tsx': `import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import App from './App';
+import './index.css';
+const root = document.getElementById('root');
+if (root) createRoot(root).render(<StrictMode><App /></StrictMode>);`,
+  'src/game/engine.ts': `export type GameMode = 'title' | 'playing' | 'paused' | 'gameover' | 'victory';
+
+export interface HudSnapshot {
+  mode: GameMode;
+  level: number;
+  score: number;
+  combo: number;
+  health: number;
+  maxHealth: number;
+  bricksLeft: number;
+  fps: number;
+  muted: boolean;
+  highScore: number;
+}
+
+interface Brick {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  hp: number;
+  maxHp: number;
+  color: string;
+}
+
+interface Particle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  life: number;
+  maxLife: number;
+  size: number;
+  color: string;
+}
+
+function mulberry32(seed: number) {
+  let a = seed >>> 0;
+  return function () {
+    let t = (a += 0x6d2b79f5);
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const BRICK_PALETTE = ['#38bdf8', '#22d3ee', '#a78bfa', '#f472b6', '#facc15'];
+
+export class NeonBreakoutEngine {
+  private canvas: HTMLCanvasElement;
+  private ctx: CanvasRenderingContext2D | null;
+  private onHud: (hud: HudSnapshot) => void;
+  private raf = 0;
+  private disposed = false;
+  private lastTs = 0;
+  private width = 800;
+  private height = 560;
+  private dpr = 1;
+
+  private mode: GameMode = 'title';
+  private seed = 2026;
+  private rng = mulberry32(2026);
+  private level = 1;
+  private score = 0;
+  private highScore = 0;
+  private combo = 0;
+  private health = 3;
+  private maxHealth = 3;
+  private fps = 60;
+  private fpsFrames = 0;
+  private fpsTimer = 0;
+  private shakeTimer = 0;
+  private hitstopTimer = 0;
+  private muted = false;
+  private audioCtx: AudioContext | null = null;
+
+  private paddle = { x: 400, w: 120, h: 14, targetX: 400 };
+  private ball = { x: 400, y: 400, vx: 220, vy: -320, r: 8 };
+  private bricks: Brick[] = [];
+  private particles: Particle[] = [];
+  private stars: Array<{ x: number; y: number; r: number; s: number }> = [];
+  private keys = new Set<string>();
+
+  constructor(canvas: HTMLCanvasElement, onHud: (hud: HudSnapshot) => void) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
+    this.onHud = onHud;
+    try {
+      this.highScore = Number(window.localStorage.getItem('nv_breakout_hi') || '0') || 0;
+    } catch {
+      this.highScore = 0;
+    }
+    this.resize();
+    this.initStars();
+    this.buildLevel(1);
+    this.bindEvents();
+    this.exposeHook();
+    this.emitHud();
+    this.raf = requestAnimationFrame(this.loop);
+  }
+
+  private initStars() {
+    this.stars = [];
+    for (let i = 0; i < 60; i++) {
+      this.stars.push({
+        x: this.rng(),
+        y: this.rng(),
+        r: 0.7 + this.rng() * 1.5,
+        s: 0.02 + this.rng() * 0.08,
+      });
+    }
+  }
+
+  private buildLevel(lvl: number) {
+    this.level = lvl;
+    this.bricks = [];
+    const cols = Math.min(10, 6 + Math.floor((lvl - 1) * 1.2));
+    const rows = Math.min(6, 3 + Math.floor((lvl - 1) * 0.8));
+    const padX = Math.max(24, this.width * 0.07);
+    const gap = 8;
+    const brickW = (this.width - padX * 2 - gap * (cols - 1)) / cols;
+    const brickH = Math.max(18, Math.min(28, this.height * 0.042));
+    const topY = Math.max(70, this.height * 0.14);
+
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const tough = r === 0 && lvl >= 2 ? 2 : 1;
+        this.bricks.push({
+          x: padX + c * (brickW + gap),
+          y: topY + r * (brickH + gap),
+          w: brickW,
+          h: brickH,
+          hp: tough,
+          maxHp: tough,
+          color: BRICK_PALETTE[r % BRICK_PALETTE.length],
+        });
+      }
+    }
+    this.resetBall();
+  }
+
+  private resetBall() {
+    this.paddle.w = Math.max(88, Math.min(148, this.width * 0.18));
+    this.paddle.x = this.width / 2;
+    this.paddle.targetX = this.width / 2;
+    this.ball.x = this.width / 2;
+    this.ball.y = this.height - 86;
+    const speed = 320 + Math.min(160, (this.level - 1) * 35);
+    const angle = (this.rng() * 0.6 - 0.3) - Math.PI / 2;
+    this.ball.vx = Math.cos(angle) * speed;
+    this.ball.vy = Math.sin(angle) * speed;
+  }
+
+  private spawnBurst(x: number, y: number, color: string, count = 14) {
+    for (let i = 0; i < count; i++) {
+      const a = this.rng() * Math.PI * 2;
+      const spd = 60 + this.rng() * 190;
+      this.particles.push({
+        x,
+        y,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd,
+        life: 0.35 + this.rng() * 0.25,
+        maxLife: 0.6,
+        size: 2 + this.rng() * 3,
+        color,
+      });
+    }
+  }
+
+  private playTone(freq: number, dur = 0.08, type: OscillatorType = 'triangle') {
+    if (this.muted) return;
+    try {
+      const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AC) return;
+      if (!this.audioCtx) this.audioCtx = new AC();
+      if (this.audioCtx.state === 'suspended') void this.audioCtx.resume();
+      const osc = this.audioCtx.createOscillator();
+      const gain = this.audioCtx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, this.audioCtx.currentTime);
+      gain.gain.setValueAtTime(0.08, this.audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, this.audioCtx.currentTime + dur);
+      osc.connect(gain);
+      gain.connect(this.audioCtx.destination);
+      osc.start();
+      osc.stop(this.audioCtx.currentTime + dur);
+    } catch {
+      // Audio unavailable
+    }
+  }
+
+  private saveHighScore() {
+    if (this.score > this.highScore) {
+      this.highScore = this.score;
+      try {
+        window.localStorage.setItem('nv_breakout_hi', String(this.highScore));
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  }
+
+  public start() {
+    this.rng = mulberry32(this.seed);
+    this.score = 0;
+    this.combo = 0;
+    this.health = this.maxHealth;
+    this.particles = [];
+    this.buildLevel(1);
+    this.mode = 'playing';
+    this.playTone(440, 0.12, 'sine');
+    this.emitHud();
+  }
+
+  public nextLevel() {
+    this.combo = 0;
+    this.buildLevel(this.level + 1);
+    this.mode = 'playing';
+    this.playTone(620, 0.14, 'sine');
+    this.emitHud();
+  }
+
+  public pause() {
+    if (this.mode === 'playing') {
+      this.mode = 'paused';
+      this.emitHud();
+    }
+  }
+
+  public resume() {
+    if (this.mode === 'paused') {
+      this.mode = 'playing';
+      this.emitHud();
+    }
+  }
+
+  public restart() {
+    this.start();
+  }
+
+  public toggleMute() {
+    this.muted = !this.muted;
+    this.emitHud();
+  }
+
+  public setTouchMove(dir: -1 | 0 | 1) {
+    this.keys.delete('TouchL');
+    this.keys.delete('TouchR');
+    if (dir < 0) this.keys.add('TouchL');
+    if (dir > 0) this.keys.add('TouchR');
+  }
+
+  private handleResize = () => this.resize();
+
+  private resize() {
+    const parent = this.canvas.parentElement;
+    this.width = Math.max(320, parent?.clientWidth || window.innerWidth || 800);
+    this.height = Math.max(240, parent?.clientHeight || window.innerHeight || 560);
+    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.canvas.width = Math.floor(this.width * this.dpr);
+    this.canvas.height = Math.floor(this.height * this.dpr);
+    this.paddle.w = Math.max(88, Math.min(148, this.width * 0.18));
+    this.paddle.x = Math.max(this.paddle.w / 2, Math.min(this.width - this.paddle.w / 2, this.paddle.x));
+  }
+
+  private handleKeyDown = (e: KeyboardEvent) => {
+    this.keys.add(e.code);
+    if (e.code === 'KeyP' || e.code === 'Escape') {
+      if (this.mode === 'playing') this.pause();
+      else if (this.mode === 'paused') this.resume();
+    } else if (e.code === 'KeyR' && (this.mode === 'gameover' || this.mode === 'paused')) {
+      this.restart();
+    } else if (e.code === 'Space' && this.mode === 'title') {
+      this.start();
+    }
+  };
+
+  private handleKeyUp = (e: KeyboardEvent) => {
+    this.keys.delete(e.code);
+  };
+
+  private handlePointerMove = (e: PointerEvent) => {
+    if (this.mode !== 'playing') return;
+    const rect = this.canvas.getBoundingClientRect();
+    this.paddle.targetX = e.clientX - rect.left;
+  };
+
+  private bindEvents() {
+    window.addEventListener('resize', this.handleResize);
+    window.addEventListener('keydown', this.handleKeyDown);
+    window.addEventListener('keyup', this.handleKeyUp);
+    this.canvas.addEventListener('pointermove', this.handlePointerMove);
+    this.canvas.addEventListener('pointerdown', this.handlePointerMove);
+  }
+
+  private emitHud() {
+    this.onHud({
+      mode: this.mode,
+      level: this.level,
+      score: this.score,
+      combo: this.combo,
+      health: this.health,
+      maxHealth: this.maxHealth,
+      bricksLeft: this.bricks.length,
+      fps: this.fps,
+      muted: this.muted,
+      highScore: this.highScore,
+    });
+  }
+
+  private exposeHook() {
+    (window as unknown as { __nvGame?: unknown }).__nvGame = {
+      getState: () => ({
+        mode: this.mode,
+        level: this.level,
+        score: this.score,
+        health: this.health,
+        maxHealth: this.maxHealth,
+        fps: this.fps,
+        objects: this.bricks.length + this.particles.length + 2,
+        seed: this.seed,
+      }),
+      pause: () => this.pause(),
+      resume: () => this.resume(),
+      restart: () => this.restart(),
+    };
+  }
+
+  private update(dt: number) {
+    if (this.shakeTimer > 0) this.shakeTimer = Math.max(0, this.shakeTimer - dt);
+    if (this.hitstopTimer > 0) {
+      this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
+      return;
+    }
+
+    for (const st of this.stars) {
+      st.y += st.s * dt;
+      if (st.y > 1) st.y -= 1;
+    }
+
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
+      p.life -= dt;
+      if (p.life <= 0) {
+        this.particles.splice(i, 1);
+      } else {
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.vy += 120 * dt;
+      }
+    }
+
+    if (this.mode !== 'playing') return;
+
+    const moveSpeed = 520 * dt;
+    if (this.keys.has('ArrowLeft') || this.keys.has('KeyA') || this.keys.has('TouchL')) {
+      this.paddle.targetX = this.paddle.x - moveSpeed;
+    }
+    if (this.keys.has('ArrowRight') || this.keys.has('KeyD') || this.keys.has('TouchR')) {
+      this.paddle.targetX = this.paddle.x + moveSpeed;
+    }
+    const halfW = this.paddle.w / 2;
+    this.paddle.targetX = Math.max(halfW, Math.min(this.width - halfW, this.paddle.targetX));
+    this.paddle.x += (this.paddle.targetX - this.paddle.x) * Math.min(1, dt * 16);
+
+    const b = this.ball;
+    b.x += b.vx * dt;
+    b.y += b.vy * dt;
+
+    if (b.x - b.r < 0) {
+      b.x = b.r;
+      b.vx = Math.abs(b.vx);
+      this.playTone(260, 0.04);
+    } else if (b.x + b.r > this.width) {
+      b.x = this.width - b.r;
+      b.vx = -Math.abs(b.vx);
+      this.playTone(260, 0.04);
+    }
+    if (b.y - b.r < 0) {
+      b.y = b.r;
+      b.vy = Math.abs(b.vy);
+      this.playTone(300, 0.04);
+    }
+
+    const paddleTop = this.height - 46;
+    if (
+      b.vy > 0 &&
+      b.y + b.r >= paddleTop &&
+      b.y - b.r <= paddleTop + this.paddle.h &&
+      b.x >= this.paddle.x - halfW - 6 &&
+      b.x <= this.paddle.x + halfW + 6
+    ) {
+      const offset = (b.x - this.paddle.x) / halfW;
+      const spd = Math.min(620, Math.hypot(b.vx, b.vy) * 1.015);
+      const angle = offset * 1.05 - Math.PI / 2;
+      b.vx = Math.cos(angle) * spd;
+      b.vy = -Math.abs(Math.sin(angle) * spd);
+      b.y = paddleTop - b.r;
+      this.combo = 0;
+      this.spawnBurst(b.x, paddleTop, '#22d3ee', 6);
+      this.playTone(360, 0.06, 'sine');
+      this.emitHud();
+    }
+
+    for (let i = this.bricks.length - 1; i >= 0; i--) {
+      const br = this.bricks[i];
+      if (
+        b.x + b.r > br.x &&
+        b.x - b.r < br.x + br.w &&
+        b.y + b.r > br.y &&
+        b.y - b.r < br.y + br.h
+      ) {
+        const overlapLeft = b.x + b.r - br.x;
+        const overlapRight = br.x + br.w - (b.x - b.r);
+        const overlapTop = b.y + b.r - br.y;
+        const overlapBottom = br.y + br.h - (b.y - b.r);
+        const minOverlap = Math.min(overlapLeft, overlapRight, overlapTop, overlapBottom);
+        if (minOverlap === overlapLeft || minOverlap === overlapRight) b.vx = -b.vx;
+        else b.vy = -b.vy;
+
+        br.hp -= 1;
+        this.combo += 1;
+        this.score += 20 * Math.min(8, this.combo);
+        this.shakeTimer = 0.09;
+        this.hitstopTimer = 0.018;
+        this.spawnBurst(br.x + br.w / 2, br.y + br.h / 2, br.color, br.hp <= 0 ? 16 : 7);
+        this.playTone(420 + this.combo * 42, 0.08, 'triangle');
+        if (br.hp <= 0) this.bricks.splice(i, 1);
+        this.saveHighScore();
+        this.emitHud();
+        break;
+      }
+    }
+
+    if (this.bricks.length === 0) {
+      this.mode = 'victory';
+      this.playTone(760, 0.25, 'sine');
+      this.saveHighScore();
+      this.emitHud();
+    }
+
+    if (b.y - b.r > this.height) {
+      this.health -= 1;
+      this.combo = 0;
+      this.shakeTimer = 0.22;
+      this.playTone(150, 0.22, 'sawtooth');
+      if (this.health <= 0) {
+        this.mode = 'gameover';
+        this.saveHighScore();
+      } else {
+        this.resetBall();
+      }
+      this.emitHud();
+    }
+  }
+
+  private render() {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    ctx.save();
+    ctx.scale(this.dpr, this.dpr);
+
+    const sx = this.shakeTimer > 0 ? (this.rng() - 0.5) * 9 : 0;
+    const sy = this.shakeTimer > 0 ? (this.rng() - 0.5) * 9 : 0;
+    ctx.translate(sx, sy);
+
+    const bg = ctx.createLinearGradient(0, 0, 0, this.height);
+    bg.addColorStop(0, '#070b14');
+    bg.addColorStop(1, '#10182b');
+    ctx.fillStyle = bg;
+    ctx.fillRect(-16, -16, this.width + 32, this.height + 32);
+
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.35)';
+    for (const st of this.stars) {
+      ctx.beginPath();
+      ctx.arc(st.x * this.width, st.y * this.height, st.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    for (const br of this.bricks) {
+      ctx.fillStyle = br.color;
+      ctx.globalAlpha = br.hp > 1 ? 1 : 0.88;
+      ctx.beginPath();
+      ctx.roundRect(br.x, br.y, br.w, br.h, 5);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.22)';
+      ctx.fillRect(br.x + 4, br.y + 3, br.w - 8, 4);
+      if (br.hp > 1) {
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+    }
+    ctx.globalAlpha = 1;
+
+    const paddleTop = this.height - 46;
+    const pg = ctx.createLinearGradient(this.paddle.x - this.paddle.w / 2, paddleTop, this.paddle.x + this.paddle.w / 2, paddleTop);
+    pg.addColorStop(0, '#0ea5e9');
+    pg.addColorStop(0.5, '#67e8f9');
+    pg.addColorStop(1, '#0ea5e9');
+    ctx.fillStyle = pg;
+    ctx.beginPath();
+    ctx.roundRect(this.paddle.x - this.paddle.w / 2, paddleTop, this.paddle.w, this.paddle.h, 7);
+    ctx.fill();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.shadowColor = '#38bdf8';
+    ctx.shadowBlur = 14;
+    ctx.beginPath();
+    ctx.arc(this.ball.x, this.ball.y, this.ball.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    for (const p of this.particles) {
+      ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+      ctx.fillStyle = p.color;
+      ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+    }
+    ctx.globalAlpha = 1;
+    ctx.restore();
+  }
+
+  private loop = (ts: number) => {
+    if (this.disposed) return;
+    const rawDt = this.lastTs ? (ts - this.lastTs) / 1000 : 0.016;
+    this.lastTs = ts;
+    const dt = Math.min(rawDt, 0.05);
+
+    this.fpsFrames += 1;
+    this.fpsTimer += rawDt;
+    if (this.fpsTimer >= 0.5) {
+      this.fps = Math.round(this.fpsFrames / this.fpsTimer);
+      this.fpsFrames = 0;
+      this.fpsTimer = 0;
+    }
+
+    this.update(dt);
+    this.render();
+    this.raf = requestAnimationFrame(this.loop);
+  };
+
+  public dispose() {
+    this.disposed = true;
+    cancelAnimationFrame(this.raf);
+    window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('keydown', this.handleKeyDown);
+    window.removeEventListener('keyup', this.handleKeyUp);
+    this.canvas.removeEventListener('pointermove', this.handlePointerMove);
+    this.canvas.removeEventListener('pointerdown', this.handlePointerMove);
+  }
+}`,
+  'src/App.tsx': `import { useEffect, useRef, useState } from 'react';
+import { NeonBreakoutEngine, type HudSnapshot } from './game/engine';
+
+export default function App() {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const engineRef = useRef<NeonBreakoutEngine | null>(null);
+  const [hud, setHud] = useState<HudSnapshot>({
+    mode: 'title',
+    level: 1,
+    score: 0,
+    combo: 0,
+    health: 3,
+    maxHealth: 3,
+    bricksLeft: 18,
+    fps: 60,
+    muted: false,
+    highScore: 0,
+  });
+
+  useEffect(() => {
+    if (!canvasRef.current) return;
+    const engine = new NeonBreakoutEngine(canvasRef.current, setHud);
+    engineRef.current = engine;
+    return () => engine.dispose();
+  }, []);
+
+  return (
+    <div className="relative w-full h-full overflow-hidden bg-slate-950 text-white font-sans">
+      <canvas ref={canvasRef} className="block w-full h-full touch-none" />
+
+      <div className="pointer-events-none absolute top-3 inset-x-3 flex items-center justify-between gap-2 text-xs font-mono">
+        <div className="flex items-center gap-3 px-3 py-1.5 rounded-lg bg-slate-900/85 border border-slate-700/80">
+          <span>LVL {hud.level}</span>
+          <span className="text-cyan-300">SKOR {hud.score}</span>
+          {hud.combo > 1 && <span className="text-amber-300">x{hud.combo}</span>}
+          <span className="text-rose-400">HP {hud.health}/{hud.maxHealth}</span>
+        </div>
+        <div className="pointer-events-auto flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => engineRef.current?.toggleMute()}
+            className="px-2.5 py-1.5 rounded-lg bg-slate-900/85 border border-slate-700 text-[11px]"
+          >
+            {hud.muted ? 'Mute' : 'SFX'}
+          </button>
+          {hud.mode === 'playing' && (
+            <button
+              type="button"
+              onClick={() => engineRef.current?.pause()}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-900/85 border border-slate-700 text-[11px]"
+            >
+              Pause
+            </button>
+          )}
+        </div>
+      </div>
+
+      {hud.mode === 'title' && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/75 p-4 text-center gap-4">
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-mono uppercase tracking-[0.2em] text-cyan-400">HTML5 Canvas 2D</p>
+            <h1 className="text-3xl sm:text-4xl font-bold tracking-tight">Neon Breakout</h1>
+            <p className="text-xs text-slate-300 max-w-xs mx-auto">
+              Geser mouse, sentuh layar, atau pakai A/D &amp; Panah untuk menghancurkan semua blok neon.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => engineRef.current?.start()}
+            className="px-6 py-2.5 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 text-sm font-bold"
+          >
+            Mulai Game
+          </button>
+        </div>
+      )}
+
+      {hud.mode === 'paused' && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/75 gap-3">
+          <h2 className="text-xl font-bold">Jeda</h2>
+          <div className="flex gap-2">
+            <button type="button" onClick={() => engineRef.current?.resume()} className="px-5 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-bold">
+              Lanjut
+            </button>
+            <button type="button" onClick={() => engineRef.current?.restart()} className="px-5 py-2 rounded-lg bg-slate-700 text-white text-xs font-semibold">
+              Ulang
+            </button>
+          </div>
+        </div>
+      )}
+
+      {(hud.mode === 'gameover' || hud.mode === 'victory') && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/80 gap-3 text-center p-4">
+          <h2 className="text-2xl font-bold">{hud.mode === 'victory' ? 'Level Selesai!' : 'Game Over'}</h2>
+          <p className="text-xs font-mono text-slate-300">
+            Skor {hud.score} · Rekor {hud.highScore}
+          </p>
+          <button
+            type="button"
+            onClick={() => (hud.mode === 'victory' ? engineRef.current?.nextLevel() : engineRef.current?.restart())}
+            className="px-5 py-2.5 rounded-lg bg-cyan-400 text-slate-950 text-xs font-bold"
+          >
+            {hud.mode === 'victory' ? 'Level Berikutnya' : 'Main Lagi'}
+          </button>
+        </div>
+      )}
+
+      {hud.mode === 'playing' && (
+        <div className="sm:hidden absolute bottom-3 inset-x-3 flex justify-between gap-3">
+          <button
+            type="button"
+            onPointerDown={() => engineRef.current?.setTouchMove(-1)}
+            onPointerUp={() => engineRef.current?.setTouchMove(0)}
+            onPointerLeave={() => engineRef.current?.setTouchMove(0)}
+            className="flex-1 py-3 rounded-lg bg-slate-900/80 border border-slate-700 text-xs font-semibold"
+          >
+            Kiri
+          </button>
+          <button
+            type="button"
+            onPointerDown={() => engineRef.current?.setTouchMove(1)}
+            onPointerUp={() => engineRef.current?.setTouchMove(0)}
+            onPointerLeave={() => engineRef.current?.setTouchMove(0)}
+            className="flex-1 py-3 rounded-lg bg-slate-900/80 border border-slate-700 text-xs font-semibold"
+          >
+            Kanan
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}`,
+};
+
 export const GAME_STARTER_TEMPLATES: GameStarterTemplate[] = [
   {
     id: 'horror-3d-mansion',
@@ -2787,5 +3561,16 @@ export const GAME_STARTER_TEMPLATES: GameStarterTemplate[] = [
     prompt: 'Buat game arcade space shooter 2D menggunakan PixiJS v8 dengan ledakan partikel aditif, gelombang musuh, dan kontrol responsif.',
     skillsUsed: ['pixijs-rendering', 'game-visuals', 'game-feel', 'performance-optimization', 'audio-design', 'web-game-playtest'],
     files: STARLIGHT_ARENA_PIXI_FILES,
+  },
+  {
+    id: 'neon-breakout-canvas-2d',
+    name: 'Neon Breakout Canvas 2D',
+    category: 'Arcade 2D',
+    genreLabel: 'Arcade HTML5 Canvas 2D',
+    runtime: 'canvas-2d',
+    summary: 'Breakout arcade HTML5 Canvas 2D high-DPI dengan combo multiplier, screen shake, hitstop, partikel, Web Audio SFX, dan kontrol sentuh.',
+    prompt: 'Buat game arcade Breakout 2D menggunakan HTML5 Canvas 2D high-DPI dengan combo, screen shake, partikel, audio SFX, dan kontrol sentuh.',
+    skillsUsed: ['threejs-game-director', 'threejs-gameplay-systems', 'threejs-image-generator', 'threejs-aaa-vfx-builder', 'threejs-audio-generator', 'threejs-qa-release', 'game-feel', 'game-visuals', 'web-game-playtest'],
+    files: NEON_BREAKOUT_CANVAS_FILES,
   },
 ];

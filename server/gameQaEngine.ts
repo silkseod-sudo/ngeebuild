@@ -4,6 +4,11 @@ import {
   isReactProjectFiles,
   normalizeVirtualPath,
 } from './reactBundler.ts';
+import {
+  evaluateDisciplineImplementation,
+  evaluateWorkflowStages,
+  type GameWorkflowStage,
+} from './gameDesignStudio.ts';
 
 export type QaCheckStatus = 'pass' | 'warn' | 'fail';
 
@@ -50,6 +55,12 @@ export interface GameQaReport {
   scorecard: VisualScorecardCategory[];
   scorecardAverage: number;
   runtime: 'threejs-3d' | 'phaser-2d' | 'pixijs-2d' | 'canvas-2d' | 'web';
+  workflowStages?: GameWorkflowStage[];
+  disciplineAudit?: {
+    implementedCount: number;
+    totalCount: number;
+    results: Array<{ id: string; name: string; implemented: boolean; evidence: string }>;
+  };
   recommendations: string[];
   generatedAt: number;
 }
@@ -357,6 +368,13 @@ export async function runGameQaSuite(params: {
     if (c.fixHint) recommendations.push(`[${c.name}] ${c.fixHint}`);
   }
 
+  const workflowStages = evaluateWorkflowStages({
+    qaOk: failCount === 0,
+    qaScore: score,
+    checks: checks.map((c) => ({ id: c.id, status: c.status })),
+  });
+  const disciplineAudit = evaluateDisciplineImplementation(files);
+
   return {
     ok: failCount === 0,
     score,
@@ -369,6 +387,8 @@ export async function runGameQaSuite(params: {
     scorecard,
     scorecardAverage,
     runtime,
+    workflowStages,
+    disciplineAudit,
     recommendations: recommendations.slice(0, 6),
     generatedAt: Date.now(),
   };

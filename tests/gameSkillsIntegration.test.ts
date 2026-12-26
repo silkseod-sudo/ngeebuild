@@ -1025,4 +1025,70 @@ test('orchestrator and game director automatically engage all 92 game dev skills
   assert.ok(orch.systemInstruction.includes('Total Skills Active: 92 / 92'));
 });
 
+test('multi-runtime game director engages Three.js, Phaser, PixiJS, Canvas 2D and all 16 OpenAI Game Dev disciplines across templates', async () => {
+  const { GAME_STARTER_TEMPLATES } = await import('../src/gameTemplates.ts');
+  const { auditProjectStructure } = await import('../server/projectAudit.ts');
+  const { auditEngineCompatibility } = await import('../server/gameQaEngine.ts');
+
+  // 1. Multi-runtime prompt activates all 4 browser engines together
+  const multiPlan = buildGameDirectorPlan({
+    prompt: 'Gunakan threejs phaser pixijs canvas2d untuk membuild game jadi bukan hanya 1 runtime saja',
+  });
+  assert.equal(multiPlan.runtimeMode, 'multi-runtime');
+  assert.ok(multiPlan.smartRoute);
+  assert.deepEqual(
+    [...multiPlan.smartRoute.multiBrowserRuntimes].sort(),
+    ['canvas-2d', 'phaser', 'pixijs', 'threejs']
+  );
+  assert.equal(multiPlan.selectedSkills.length, 10);
+  assert.equal(multiPlan.designDisciplines?.length, 16);
+  const multiPrompt = buildGameDirectorSystemInstruction(multiPlan, false);
+  assert.ok(multiPrompt.includes('MULTI-RUNTIME BROWSER GAME ARCHITECTURE'));
+  assert.ok(multiPrompt.includes('16/16 · OpenAIGamesDesigner'));
+
+  // 2. Canvas 2D, Phaser, and PixiJS each activate all needed skills (not stripped down)
+  for (const [pref, expectedRuntime] of [
+    ['phaser-2d', 'phaser-2d'],
+    ['pixijs-2d', 'pixijs-2d'],
+    ['canvas-2d', 'canvas-2d'],
+    ['threejs-3d', 'threejs-3d'],
+  ] as const) {
+    const p = buildGameDirectorPlan({
+      prompt: 'Buat game arcade sederhana dengan skor dan restart',
+      preferredRuntime: pref,
+    });
+    assert.equal(p.runtimeMode, expectedRuntime);
+    assert.equal(p.designDisciplines?.length, 16);
+    assert.ok(p.selectedSkills.length >= 9, `Expected >=9 core skills for ${pref}, got ${p.selectedSkills.length}`);
+  }
+
+  // 3. All 5 starter templates pass audit, compatibility, bundle, QA (100/100) and 16/16 OpenAI disciplines
+  assert.equal(GAME_STARTER_TEMPLATES.length, 5);
+  const runtimes = new Set(GAME_STARTER_TEMPLATES.map((t) => t.runtime));
+  for (const rt of ['threejs-3d', 'phaser-2d', 'pixijs-2d', 'canvas-2d'] as const) {
+    assert.ok(runtimes.has(rt), `Missing starter template for runtime ${rt}`);
+  }
+
+  for (const tpl of GAME_STARTER_TEMPLATES) {
+    const struct = auditProjectStructure({ files: tpl.files, targetStack: 'react-ts' });
+    assert.equal(struct.ok, true, `${tpl.id} audit failed: ${struct.errors.map((e) => e.message).join('; ')}`);
+
+    const compat = auditEngineCompatibility(tpl.files);
+    assert.equal(compat.compatible, true, `${tpl.id} compat failed: ${compat.issues.join('; ')}`);
+
+    const qa = await runGameQaSuite({ files: tpl.files });
+    assert.equal(qa.ok, true, `${tpl.id} QA failed`);
+    assert.equal(qa.failCount, 0, `${tpl.id} has QA failures`);
+    assert.equal(qa.score, 100, `${tpl.id} QA score ${qa.score}`);
+    assert.equal(
+      qa.disciplineAudit?.implementedCount,
+      16,
+      `${tpl.id} missing disciplines: ${(qa.disciplineAudit?.results || [])
+        .filter((d) => !d.implemented)
+        .map((d) => d.id)
+        .join(', ')}`
+    );
+  }
+});
+
 

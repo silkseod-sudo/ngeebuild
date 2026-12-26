@@ -16,6 +16,7 @@ import {
   isGameDevelopmentPrompt,
   type GameDirectorPlan,
 } from './gameDirector.ts';
+import type { GameRuntimePreference } from './gameDevRouter.ts';
 
 export type TargetStack = 'react-ts' | 'static-web';
 
@@ -539,6 +540,7 @@ export function orchestrateBuildRequest(params: {
   errorContext?: string;
   selectedElement?: { selector: string } | null;
   forceGameMode?: boolean;
+  preferredGameRuntime?: GameRuntimePreference;
 }): OrchestrationPlan {
   const context = analyzeProjectContext(params.currentFiles);
   const shouldUseGameDirector =
@@ -550,6 +552,7 @@ export function orchestrateBuildRequest(params: {
       prompt: params.prompt,
       currentFiles: params.currentFiles,
       errorContext: params.errorContext,
+      preferredRuntime: params.preferredGameRuntime,
     });
     const wantsStaticHtml =
       /\b(html\s*murni|html\s*biasa|html\s*statis|tanpa\s*react|vanilla\s*js|single\s*file|satu\s*file\s*html|html\s*css\s*js)\b/i.test(

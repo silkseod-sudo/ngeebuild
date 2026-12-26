@@ -13,7 +13,9 @@ import {
 } from './gameDesignStudio.ts';
 import {
   buildAwesomeSkillsPromptSection,
+  detectMentionedBrowserRuntimes,
   routeGameDevelopmentRequest,
+  type GameRuntimePreference,
   type SmartGameRouteResult,
 } from './gameDevRouter.ts';
 
@@ -35,7 +37,12 @@ export type GameGenre =
   | 'multiplayer';
 
 export type GameComplexity = 'prototype' | 'standard' | 'aaa';
-export type GameRuntimeMode = 'threejs-3d' | 'canvas-2d';
+export type GameRuntimeMode =
+  | 'threejs-3d'
+  | 'phaser-2d'
+  | 'pixijs-2d'
+  | 'canvas-2d'
+  | 'multi-runtime';
 export type GameTaskStatus = 'pending' | 'in_progress' | 'done' | 'failed' | 'skipped';
 
 export interface GameBuildTask {
@@ -147,7 +154,7 @@ const GENRE_RULES: Array<{
   {
     genre: 'platformer-2d',
     label: '2D Platformer',
-    runtime: 'canvas-2d',
+    runtime: 'phaser-2d',
     regex: /\b(2d\s*platformer|platformer\s*2d|side[- ]scroll|mario|lompat\s+2d|pixel\s+platform)\b/i,
     camera: 'Smooth 2D scrolling camera with lookahead and vertical clamping',
     controls: 'A/D or Left/Right move, Space/W/Up jump (coyote time + jump buffer), P pause, Touch buttons',
@@ -254,7 +261,10 @@ export function isGameDevelopmentPrompt(prompt: string, existingFiles: Record<st
   return false;
 }
 
-export function classifyGameRequest(prompt: string): {
+export function classifyGameRequest(
+  prompt: string,
+  preferredRuntime?: GameRuntimePreference
+): {
   genre: GameGenre;
   label: string;
   runtimeMode: GameRuntimeMode;
@@ -268,16 +278,49 @@ export function classifyGameRequest(prompt: string): {
 
   let matched = GENRE_RULES.find((r) => r.regex.test(text));
   if (!matched) {
-    const wants2d = /\b(2d|canvas\s*2d|pixel)\b/i.test(text) && !/\b3d|three\.?js|webgl\b/i.test(text);
+    const wants2d = /\b(2d|canvas[- ]?2d|pixel|phaser|pixi\.?js)\b/i.test(text) && !/\b3d|three\.?js|webgl\b/i.test(text);
     matched = wants2d
       ? GENRE_RULES.find((r) => r.genre === 'arcade')!
       : GENRE_RULES.find((r) => r.genre === 'adventure-3d')!;
   }
 
-  // Respect explicit 2D or 3D request override
+  // Respect explicit user selector, multi-runtime requests, and individual engine names
+  const mentionedBrowser = detectMentionedBrowserRuntimes(text);
+  const asksMultiRuntime =
+    preferredRuntime === 'multi-runtime' ||
+    mentionedBrowser.length >= 2 ||
+    /\b(multi[- ]?(?:engine|runtime)|semua\s*(?:engine|runtime)\s*(?:game|web|browser)|bukan\s*hanya\s*1\s*runtime)\b/i.test(
+      lower
+    );
+
   let runtimeMode: GameRuntimeMode = matched.runtime;
-  if (/\b(three\.?js|webgl|3d|grafis\s*3d|3d\s*grafis)\b/i.test(text)) runtimeMode = 'threejs-3d';
-  else if (/\b2d\b/i.test(text) && !/\b(three\.?js|webgl|3d|grafis\s*3d|3d\s*grafis)\b/i.test(text)) runtimeMode = 'canvas-2d';
+  if (preferredRuntime && preferredRuntime !== 'auto') {
+    runtimeMode = preferredRuntime;
+  } else if (asksMultiRuntime) {
+    runtimeMode = 'multi-runtime';
+  } else if (/\bphaser\b/i.test(text)) {
+    runtimeMode = 'phaser-2d';
+  } else if (/\bpixi\.?js\b|\bpixi\b/i.test(text)) {
+    runtimeMode = 'pixijs-2d';
+  } else if (/\bcanvas[- ]?2d\b|\bhtml5\s*canvas\b/i.test(text)) {
+    runtimeMode = 'canvas-2d';
+  } else if (/\b(three\.?js|webgl|3d|grafis\s*3d|3d\s*grafis)\b/i.test(text)) {
+    runtimeMode = 'threejs-3d';
+  } else if (/\b2d\b/i.test(text) && !/\b(three\.?js|webgl|3d|grafis\s*3d|3d\s*grafis)\b/i.test(text)) {
+    if (/\b(bullet\s*hell|shmup|space\s*shooter|match[- ]?3|card\s*game|partikel|glow|arena\s*2d)\b/i.test(lower)) {
+      runtimeMode = 'pixijs-2d';
+    } else if (/\b(snake|pong|tetris|breakout|vanilla|html\s*css\s*js\s*murni|retro\s*ringan)\b/i.test(lower)) {
+      runtimeMode = 'canvas-2d';
+    } else {
+      runtimeMode = 'phaser-2d';
+    }
+  } else if (matched.genre === 'arcade') {
+    if (/\b(space\s*invader|shoot|bullet|glow|neon\s*arena)\b/i.test(lower)) {
+      runtimeMode = 'pixijs-2d';
+    } else {
+      runtimeMode = 'canvas-2d';
+    }
+  }
 
   const isAaa =
     /\b(aaa|premium|polis|polished|high[- ]fidelity|realistic|realistis|grafis\s+tinggi|kompleks|lengkap|5\s+level|multi[- ]?level|boss|shadow|bloom|vfx|shader|pbr)\b/i.test(
@@ -326,38 +369,21 @@ export function selectGameSkills(params: {
     return { skills: picked, reasons };
   }
 
-  // Otomatis aktifkan seluruh 10 skill game Three.js saat membangun game 3D
-  // agar menghasilkan grafis 3D berkualitas tinggi, model multi-part prosedural,
-  // pencahayaan PBR Studio RoomEnvironment, efek partikel/VFX, audio Web Audio & QA
-  if (params.runtimeMode === 'threejs-3d') {
-    add('threejs-gameplay-systems', `Merancang core loop, controller, kamera, fisika, kolisi & level state (${params.genre})`);
-    add('threejs-aaa-graphics-builder', 'Model PBR multi-part, pencahayaan Studio RoomEnvironment, shadows & tone mapping');
+  // Game Director otomatis mengaktifkan SEMUA skill yang dibutuhkan untuk setiap runtime
+  // (Three.js 3D, Phaser 2D, PixiJS v8, Canvas 2D, dan Multi-Runtime)
+  add('threejs-gameplay-systems', `Merancang core loop, controller, kamera, fisika, kolisi & level state (${params.genre})`);
+  add('threejs-aaa-graphics-builder', params.runtimeMode === 'threejs-3d' || params.runtimeMode === 'multi-runtime'
+    ? 'Model PBR multi-part, pencahayaan Studio RoomEnvironment, shadows & tone mapping'
+    : 'Arah seni, kontras figur-latar, hierarki visual & pencahayaan 2D');
+  if (params.runtimeMode === 'threejs-3d' || params.runtimeMode === 'multi-runtime') {
     add('threejs-3d-generator', 'Generasi model 3D prosedural multi-part THREE.Group dengan pivot bottom-center');
-    add('threejs-image-generator', 'Tekstur PBR prosedural CanvasTexture albedo/bump dengan SRGBColorSpace & anisotropy');
-    add('threejs-aaa-vfx-builder', 'Efek visual berlapis, partikel, trail & atmosfer dinamis');
-    add('threejs-game-ui-designer', 'HUD responsif, menu mulai/pause/gameover, inventori & kontrol sentuh');
-    add('threejs-audio-generator', 'Audio reaktif Web Audio API prosedural bebas 404 (SFX, ambient loop, gesture unlock)');
-    add('threejs-debug-profiler', 'Audit performa WebGL, FPS guard, draw calls, memory leak & stabilitas loop');
-    add('threejs-qa-release', 'QA otomatis 12-tahap: build check, WebGL safety, deterministic hooks & scorecard');
-    return { skills: picked, reasons };
   }
-
-  const wantsDebugOrPerf =
-    /\b(debug|profil\w*|optimasi\s+fps|low\s+fps|fps\s+drop|fps\s+rendah|fps\s+turun|frame\s*rate|lag|stutter|patah|layar\s+hitam|blank\s+canvas|context\s+lost|memory\s+leak|draw\s+call|shader\s+error|perbaiki\s+(?:bug|error|webgl|game))\b/i.test(
-      params.prompt
-    );
-  if (wantsDebugOrPerf) {
-    add('threejs-debug-profiler', 'Audit performa WebGL, FPS, draw calls, memory leak & stabilitas loop');
-  }
-
-  add('threejs-gameplay-systems', `Merancang core loop, input, AI, collision & level (${params.genre})`);
-  add('threejs-game-ui-designer', 'HUD responsif, menu mulai/pause/gameover, inventori & kontrol sentuh');
-
-  if (/suara|audio|musik|music|sfx|langkah|footstep|horn|shoot|horror|seram/i.test(params.prompt) || params.complexity !== 'prototype') {
-    add('threejs-audio-generator', 'Audio reaktif Web Audio API prosedural / ElevenLabs bila tersedia');
-  }
-
-  add('threejs-qa-release', 'QA otomatis: build check, WebGL safety, deterministic hooks & scorecard');
+  add('threejs-image-generator', 'Tekstur/sprite prosedural bebas 404 (CanvasTexture SRGBColorSpace / procedural sprites)');
+  add('threejs-aaa-vfx-builder', 'Efek visual berlapis, partikel aditif, screen shake, hitstop & atmosfer dinamis');
+  add('threejs-game-ui-designer', 'HUD responsif, menu mulai/pause/gameover, inventori & kontrol sentuh mobile');
+  add('threejs-audio-generator', 'Audio reaktif Web Audio API prosedural bebas 404 (SFX, ambient loop, gesture unlock)');
+  add('threejs-debug-profiler', 'Audit performa render, FPS guard, draw calls, memory leak & stabilitas loop');
+  add('threejs-qa-release', 'QA otomatis 12-tahap: build check, runtime safety, deterministic hooks & scorecard');
 
   return { skills: picked, reasons };
 }
@@ -544,14 +570,33 @@ export function buildGameDirectorPlan(params: {
   prompt: string;
   currentFiles?: Record<string, string>;
   errorContext?: string;
+  preferredRuntime?: GameRuntimePreference;
 }): GameDirectorPlan {
   const existing = params.currentFiles || {};
   const isGameRequest = isGameDevelopmentPrompt(params.prompt, existing);
-  const info = classifyGameRequest(params.prompt);
+  const info = classifyGameRequest(params.prompt, params.preferredRuntime);
+  const smartRoute = routeGameDevelopmentRequest({
+    prompt: params.prompt,
+    currentFiles: existing,
+    defaultRuntimeMode: info.runtimeMode,
+    preferredRuntime: params.preferredRuntime,
+    errorContext: params.errorContext,
+  });
+  const effectiveRuntimeMode: GameRuntimeMode =
+    smartRoute.multiBrowserRuntimes.length >= 2
+      ? 'multi-runtime'
+      : smartRoute.engine === 'phaser'
+        ? 'phaser-2d'
+        : smartRoute.engine === 'pixijs'
+          ? 'pixijs-2d'
+          : smartRoute.engine === 'canvas-2d'
+            ? 'canvas-2d'
+            : info.runtimeMode;
+
   const { skills, reasons } = selectGameSkills({
     prompt: params.prompt,
     genre: info.genre,
-    runtimeMode: info.runtimeMode,
+    runtimeMode: effectiveRuntimeMode,
     complexity: info.complexity,
     errorContext: params.errorContext,
   });
@@ -562,7 +607,7 @@ export function buildGameDirectorPlan(params: {
   const disciplines = selectDesignDisciplines({
     prompt: params.prompt,
     genre: info.genre,
-    runtimeMode: info.runtimeMode,
+    runtimeMode: effectiveRuntimeMode,
     complexity: info.complexity,
     errorContext: params.errorContext,
   });
@@ -589,19 +634,13 @@ export function buildGameDirectorPlan(params: {
     })),
   };
 
-  const smartRoute = routeGameDevelopmentRequest({
-    prompt: params.prompt,
-    currentFiles: existing,
-    defaultRuntimeMode: info.runtimeMode,
-    errorContext: params.errorContext,
-  });
   const now = Date.now();
 
   return {
     isGameRequest,
     genre: info.genre,
     genreLabel: info.label,
-    runtimeMode: info.runtimeMode,
+    runtimeMode: effectiveRuntimeMode,
     complexity: info.complexity,
     selectedSkills: skills,
     skillReasons: reasons,
@@ -628,7 +667,7 @@ export function buildGameDirectorPlan(params: {
         summary: `${info.label} (${smartRoute.engineLabel}, ${info.complexity}) · Seluruh ${unified.totalSkills} skill game dev aktif (${unified.threejsPackCount} Three.js + ${unified.awesomePackCount} specialist) · ${disciplines.ids.length} disiplin desain`,
       },
     ],
-    contextSummary: `Genre: ${info.label} | Engine: ${smartRoute.engineLabel} | Runtime: ${info.runtimeMode} | SandboxExecutable: ${smartRoute.sandboxExecutable} | UnifiedSkills: ${unified.activeSkills}/${unified.totalSkills} Active | Sistem: ${info.systems.join(', ')}`,
+    contextSummary: `Genre: ${info.label} | Engine: ${smartRoute.engineLabel} | Runtime: ${effectiveRuntimeMode} | SandboxExecutable: ${smartRoute.sandboxExecutable} | UnifiedSkills: ${unified.activeSkills}/${unified.totalSkills} Active | Sistem: ${info.systems.join(', ')}`,
     createdAt: now,
     updatedAt: now,
   };
@@ -660,9 +699,23 @@ export function buildGameDirectorSystemInstruction(
       ? `PROYEK GAME BARU (${plan.smartRoute?.engineLabel || targetEngine}): Hasilkan struktur proyek, manifest, dan source code yang 100% valid dan siap dibuka di ${plan.smartRoute?.engineLabel || targetEngine}.`
       : `PROYEK GAME BARU (${plan.smartRoute?.engineLabel || targetEngine}): Bangun game React 19 + TypeScript + ${plan.smartRoute?.engineLabel || 'engine target'} yang BENAR-BENAR LENGKAP, bisa dimainkan langsung, bukan demo statis!`;
 
-  const engineRules =
-    targetEngine === 'phaser'
-      ? `PHASER 3.90 MULTI-ENGINE 2D STANDARDS (MANDATORY — ALL RELEVANT 92 SKILLS ACTIVE):
+  const isMultiRuntime =
+    plan.runtimeMode === 'multi-runtime' ||
+    (plan.smartRoute?.multiBrowserRuntimes?.length ?? 0) >= 2;
+
+  const engineRules = isMultiRuntime
+    ? `MULTI-RUNTIME BROWSER GAME ARCHITECTURE (MANDATORY — THREE.JS + PHASER + PIXIJS + CANVAS 2D):
+- Build a modular, playable multi-runtime game supporting EVERY requested engine (${(plan.smartRoute?.multiBrowserRuntimes || ['threejs', 'phaser', 'pixijs', 'canvas-2d']).join(', ')}):
+  - Shared contract in src/game/types.ts (mode, score, health, maxHealth, level, seed, hud callback, engine id).
+  - Dedicated isolated runtime adapters (only create what is requested, clean dispose()/destroy() on switch/unmount):
+    * Three.js r184 (WebGL 3D): import * as THREE from 'three'; + RoomEnvironment + PMREMGenerator + ACESFilmicToneMapping + SRGBColorSpace + composite THREE.Group models + software WebGL guard + dispose().
+    * Phaser 3.90 (2D Physics): import * as Phaser from 'phaser'; with Phaser.AUTO, Scale.RESIZE, arcade physics, procedural textures (no 404), and game.destroy(true) on unmount.
+    * PixiJS v8 (2D WebGL VFX): import { Application, Container, Graphics, Text } from 'pixi.js'; with async await app.init({ resizeTo: container }), additive particles, clamped dt <= 0.05, and app.destroy(true, { children: true }).
+    * HTML5 Canvas 2D (High-DPI Retro/Arcade): DPR-scaled crisp canvas, fixed/clamped dt <= 0.05, parallax, particles, screen shake, procedural visuals, and listener cleanup.
+  - Provide a clean runtime switcher bar in src/App.tsx so players can seamlessly switch between runtimes with clean lifecycle teardown (zero duplicate canvases, zero memory leaks, zero backdrop-blur over WebGL).
+  - Implement shared seeded mulberry32 RNG, Web Audio API procedural SFX unlocked on first gesture with mute toggle, keyboard + mouse + mobile touch controls, and window.__nvGame = { getState, pause, resume, restart, switchRuntime }!`
+    : targetEngine === 'phaser'
+      ? `PHASER 3.90 MULTI-ENGINE 2D STANDARDS (MANDATORY — ALL NEEDED SKILLS ACTIVE):
 - Use Phaser 3.90 cleanly: import * as Phaser from 'phaser'; with config type: Phaser.AUTO, responsive Scale.RESIZE (never hard-lock small dimensions), physics: { default: 'arcade', arcade: { gravity: ..., debug: false } }.
 - Build modular Scene lifecycle (preload/create/update) inside src/game/engine.ts wrapping Phaser.Game cleanly in React 19 StrictMode: clear container before mount, handle resize, guard with disposed flag, and ALWAYS call game.destroy(true) on unmount!
 - Zero external 404 assets: generate crisp sprites, tiles, backgrounds, and particle textures procedurally via this.textures.createCanvas() or Graphics.generateTexture() with layered parallax and particle emitters (sparks, dust, trails, explosions).
@@ -670,7 +723,7 @@ export function buildGameDirectorSystemInstruction(
 - Implement full game state machine ('title' -> 'playing' -> 'paused' / 'gameover' / 'victory'), keyboard + mouse + mobile touch controls, coyote time & jump buffer (for platformers), screen shake, and seeded mulberry32 RNG.
 - Expose deterministic test hook on window.__nvGame = { getState: () => ({ mode, level, score, health, maxHealth, fps, objects, seed }), pause: () => ..., resume: () => ..., restart: () => ... };`
       : targetEngine === 'pixijs'
-        ? `PIXIJS v8 MULTI-ENGINE 2D RENDERER STANDARDS (MANDATORY — ALL RELEVANT 92 SKILLS ACTIVE):
+        ? `PIXIJS v8 MULTI-ENGINE 2D RENDERER STANDARDS (MANDATORY — ALL NEEDED SKILLS ACTIVE):
 - Use PixiJS v8 async initialization ONLY: import { Application, Container, Graphics, Text } from 'pixi.js'; and ALWAYS call const app = new Application(); await app.init({ resizeTo: container, background: ..., antialias: true, preference: 'webgl' }); (NEVER legacy v7 new Application({ view })).
 - React 19 StrictMode safe mount: handle async init cancellation with a disposed flag so unmounting during init cleans up properly, and ALWAYS call app.destroy(true, { children: true }) on unmount.
 - Leverage high-throughput Container layers (background starfield/parallax, gameplay entities, additive VFX particle pool, floating damage/score feedback), Graphics/CanvasTexture procedural sprites (zero 404), and clamped dt (Math.min(ticker.deltaMS / 1000, 0.05)).
@@ -704,17 +757,20 @@ export function buildGameDirectorSystemInstruction(
 - Zero external 404 assets: generate all textures procedurally via HTML5 CanvasTexture (SRGBColorSpace + anisotropy) and ALL audio via Web Audio API (footsteps, ambience, impacts, pickups, win/lose) unlocked on first user gesture with mute button.
 - Always mount WebGL canvas inside an isolated <div ref={mountRef} className="w-full h-full" /> outside HUD overlays. Clamp frame delta: const dt = Math.min(clock.getDelta(), 0.05); so tab switches never tunnel through walls.
 - Expose deterministic test & inspector hook on window.__nvGame = { getState: () => ({ mode, level, score, health, maxHealth, inventory, fps, drawCalls, triangles, geometries, textures, objects, seed }), pause: () => ..., resume: () => ..., restart: () => ..., toggleDebug: () => ... }; AND use seeded mulberry32 RNG instead of raw Math.random() for gameplay randomness.`
-            : `2D GAME QUALITY & RUNTIME STANDARDS (MANDATORY):
-- High-DPI crisp responsive HTML5 Canvas 2D with fixed-timestep/clamped dt (<=0.05s), coyote time & jump buffer (for platformers), screen shake, particles, parallax layers, and Web Audio API procedural SFX unlocked on first gesture.
-- Expose deterministic hook on window.__nvGame = { getState: () => ({ mode, level, score, health, maxHealth, fps, objects, seed }), pause: () => ..., resume: () => ..., restart: () => ... }; with seeded RNG.`;
+            : `HTML5 CANVAS 2D HIGH-CRAFT STANDARDS (MANDATORY — ALL NEEDED SKILLS ACTIVE):
+- High-DPI crisp responsive HTML5 Canvas 2D scaled by Math.min(window.devicePixelRatio || 1, 2) with ResizeObserver/resize handler.
+- Clamped delta timestep (const dt = Math.min(rawDt, 0.05);), smooth game feel (coyote time, jump buffer, screen shake, hitstop, combo feedback, layered parallax, particle bursts, procedural gradients/patterns — zero external 404 assets).
+- React 19 StrictMode safe mount with disposed flag, cancelAnimationFrame, and complete event listener cleanup on unmount.
+- Full game state machine ('title' -> 'playing' -> 'paused' / 'gameover' / 'victory'), keyboard + pointer/touch controls, Web Audio API procedural SFX unlocked on first gesture with mute toggle, and try/catch localStorage high score.
+- Expose deterministic hook on window.__nvGame = { getState: () => ({ mode, level, score, health, maxHealth, fps, objects, seed }), pause: () => ..., resume: () => ..., restart: () => ... }; with seeded mulberry32 RNG.`;
 
-  const designSection = buildDesignDisciplinePromptSection(plan.designDisciplines, hasExistingFiles);
+  const designSection = buildDesignDisciplinePromptSection(plan.designDisciplines, false);
   const routerSection = plan.smartRoute
-    ? buildAwesomeSkillsPromptSection(plan.smartRoute, hasExistingFiles ? 4 : 8)
+    ? buildAwesomeSkillsPromptSection(plan.smartRoute, hasExistingFiles ? 8 : 16)
     : '';
 
-  return `You are **NgeeVibe Multi-Engine Game Director** (powered by all 92 unified game development skills: 10 Three.js core skills + 82 awesome-gamedev-agent-skills across web engines, native engines, disciplines, genres & workflows + 11-stage autonomous game loop).
-You engineer COMPLETE, PLAYABLE, high-craft games on the BEST target engine for the user's brief (Three.js r184, Phaser 3.90, PixiJS v8, HTML5 Canvas 2D, Godot 4, Unity, Unreal Engine 5, Bevy, Ebitengine, Defold, LÖVE 2D, pygame-ce, or Roblox Luau) so every relevant skill is utilized to its full potential.
+  return `You are **NgeeVibe Multi-Engine Game Director** (powered by all 92 unified game development skills: 10 Three.js core skills + 82 awesome-gamedev-agent-skills + all 16 OpenAIGamesDesigner disciplines across web engines, native engines, disciplines, genres & workflows + 11-stage autonomous game loop).
+You engineer COMPLETE, PLAYABLE, high-craft games on the BEST target engine (or MULTIPLE runtimes simultaneously when requested: Three.js r184, Phaser 3.90, PixiJS v8, HTML5 Canvas 2D; plus native toolchains Godot 4, Unity, Unreal Engine 5, Bevy, Ebitengine, Defold, LÖVE 2D, pygame-ce, or Roblox Luau). Every active skill below MUST be visibly implemented in real code — never treated as decorative metadata.
 
 92-SKILL UNIFIED GAMEDEV SUITE STATUS:
 - Total Skills Active: 92 / 92 (100% verified, zero security blocks)

@@ -225,6 +225,9 @@ function BuilderApp() {
 
   // Game Studio live state
   const [gameMode, setGameMode] = useState(false);
+  const [preferredGameRuntime, setPreferredGameRuntime] = useState<
+    'auto' | 'threejs-3d' | 'phaser-2d' | 'pixijs-2d' | 'canvas-2d' | 'multi-runtime'
+  >('auto');
   const [gameTelemetry, setGameTelemetry] = useState<GameTelemetrySnapshot | null>(null);
   const [gameCommand, setGameCommand] = useState<PreviewGameCommand | null>(null);
   const gameCmdCounterRef = useRef(1);
@@ -521,6 +524,7 @@ function BuilderApp() {
             attachment,
             history,
             gameMode: Boolean(gameMode || targetProject.isGame),
+            preferredGameRuntime,
           }),
         });
 
@@ -1927,7 +1931,7 @@ function BuilderApp() {
               <div
                 className={
                   workspaceTab === 'game_studio'
-                    ? 'h-[40%] xl:h-full xl:w-1/2 min-h-0 min-w-0 border-b xl:border-b-0 xl:border-r border-slate-200 dark:border-slate-800'
+                    ? 'h-[38%] sm:h-[44%] xl:h-full xl:w-1/2 min-h-0 min-w-0 border-b xl:border-b-0 xl:border-r border-slate-200 dark:border-slate-800 transition-all duration-200'
                     : 'flex-1 min-h-0 min-w-0'
                 }
               >
@@ -1963,6 +1967,8 @@ function BuilderApp() {
                       isAdmin={isAdmin}
                       telemetry={gameTelemetry}
                       runtimeLogs={logs}
+                      preferredGameRuntime={preferredGameRuntime}
+                      onPreferredGameRuntimeChange={setPreferredGameRuntime}
                       onSendGameCommand={sendGameCommand}
                       onInsertAssetFile={(filePath, code) => handleUpdateFile(filePath, code)}
                       onInsertAssetFiles={handleUpdateFilesBatch}

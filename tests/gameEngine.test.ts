@@ -101,7 +101,7 @@ test('buildGameDirectorPlan classifies genres and constructs task DAG + checkpoi
 
   const platCls = classifyGameRequest('Buat game 2D platformer pixel dengan koin dan musuh');
   assert.equal(platCls.genre, 'platformer-2d');
-  assert.equal(platCls.runtimeMode, 'canvas-2d');
+  assert.equal(platCls.runtimeMode, 'phaser-2d');
 
   const plan = buildGameDirectorPlan({
     prompt: 'Buat game horror 3D 5 level dengan monster AI, inventory, dan kualitas AAA',
@@ -137,11 +137,12 @@ test('bundleVirtualReactProject bundles pure Three.js src/main.ts entry with add
 });
 
 test('bundleVirtualReactProject bundles all multi-engine Game Starter Templates cleanly', async () => {
-  assert.equal(GAME_STARTER_TEMPLATES.length, 4);
+  assert.equal(GAME_STARTER_TEMPLATES.length, 5);
   const runtimes = new Set(GAME_STARTER_TEMPLATES.map((t) => t.runtime));
   assert.ok(runtimes.has('threejs-3d'));
   assert.ok(runtimes.has('phaser-2d'));
   assert.ok(runtimes.has('pixijs-2d'));
+  assert.ok(runtimes.has('canvas-2d'));
   for (const tpl of GAME_STARTER_TEMPLATES) {
     const res = await bundleVirtualReactProject(tpl.files);
     assert.equal(res.ok, true, `${tpl.id} bundle failed: ${(res.diagnostics || []).join('; ')}`);

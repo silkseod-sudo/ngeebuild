@@ -224,14 +224,31 @@ export interface GameDesignCatalogResponse {
   disciplines: GameDesignDiscipline[];
 }
 
+export type GameRuntimePreference =
+  | 'auto'
+  | 'threejs-3d'
+  | 'phaser-2d'
+  | 'pixijs-2d'
+  | 'canvas-2d'
+  | 'multi-runtime';
+
 export interface GameDirectorPlan {
   isGameRequest: boolean;
   genre: string;
   genreLabel: string;
-  runtimeMode: 'threejs-3d' | 'canvas-2d';
+  runtimeMode: 'threejs-3d' | 'phaser-2d' | 'pixijs-2d' | 'canvas-2d' | 'multi-runtime';
   complexity: 'prototype' | 'standard' | 'aaa';
   selectedSkills: string[];
   skillReasons: Record<string, string>;
+  smartRoute?: {
+    engine: string;
+    engineLabel: string;
+    engineSource: string;
+    multiBrowserRuntimes?: string[];
+    selectedAwesomeSkills?: string[];
+    totalSkillsAvailable?: number;
+    activeSkillsAvailable?: number;
+  };
   designDisciplines?: string[];
   designDisciplineNotes?: Record<string, string>;
   workflowStages?: GameWorkflowStage[];
@@ -274,7 +291,13 @@ export interface GameQaReport {
     note: string;
   }>;
   scorecardAverage: number;
-  runtime: 'threejs-3d' | 'canvas-2d' | 'web';
+  runtime: 'threejs-3d' | 'phaser-2d' | 'pixijs-2d' | 'canvas-2d' | 'web';
+  workflowStages?: GameWorkflowStage[];
+  disciplineAudit?: {
+    implementedCount: number;
+    totalCount: number;
+    results: Array<{ id: string; name: string; implemented: boolean; evidence: string }>;
+  };
   recommendations: string[];
   generatedAt: number;
 }

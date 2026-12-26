@@ -35,6 +35,7 @@ import type {
   BuilderProject,
   GameDesignCatalogResponse,
   GameQaReport,
+  GameRuntimePreference,
   GameSkillPackResponse,
   GameSkillRecord,
   GameTelemetrySnapshot,
@@ -60,6 +61,8 @@ interface GameStudioPanelProps {
   isAdmin: boolean;
   telemetry: GameTelemetrySnapshot | null;
   runtimeLogs: RuntimeLogEntry[];
+  preferredGameRuntime?: GameRuntimePreference;
+  onPreferredGameRuntimeChange?: (runtime: GameRuntimePreference) => void;
   onSendGameCommand: (cmd: GameStudioCommand) => void;
   onInsertAssetFile: (filePath: string, code: string) => void;
   onInsertAssetFiles?: (files: Record<string, string>) => void;
@@ -134,6 +137,8 @@ export function GameStudioPanel({
   isAdmin,
   telemetry,
   runtimeLogs,
+  preferredGameRuntime = 'auto',
+  onPreferredGameRuntimeChange,
   onSendGameCommand,
   onInsertAssetFile,
   onInsertAssetFiles,
@@ -262,14 +267,14 @@ export function GameStudioPanel({
           },
           body: JSON.stringify({
             files: project.files,
-            runtimes: ['react-vite', 'phaser-2d', 'threejs-3d'],
+            runtimes: ['react-vite', 'threejs-3d', 'phaser-2d', 'pixijs-2d', 'canvas-2d'],
           }),
         }
       );
       const data = (await res.json()) as { instances?: RuntimeInstanceSummary[]; error?: string };
       if (!res.ok) throw new Error(data.error || 'Gagal menjalankan multi-engine runtime.');
       await loadRuntimeInstances();
-      onToast(`3 runtime aktif bersamaan: Web App + Game 2D + Game 3D (${data.instances?.length ?? 3} proses).`);
+      onToast(`5 runtime aktif bersamaan: Web App + Three.js + Phaser + PixiJS + Canvas 2D (${data.instances?.length ?? 5} proses).`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Gagal menjalankan multi-engine runtime.');
     } finally {
@@ -811,7 +816,7 @@ export function GameStudioPanel({
     <div className="flex flex-col h-full bg-[#fafafb] dark:bg-[#0b0d11] text-slate-900 dark:text-slate-100 min-w-0">
       {/* Studio Header & Sub-Tabs */}
       <div className="border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] shrink-0">
-        <div className="px-4 py-2.5 flex items-center justify-between gap-3">
+        <div className="px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2.5 sm:gap-3">
           <div className="flex items-center gap-2 min-w-0">
             <Gamepad2 className="w-4 h-4 text-blue-600 dark:text-cyan-400 shrink-0" />
             <span className="text-xs font-bold tracking-tight truncate">Game Dev Studio</span>
@@ -825,36 +830,44 @@ export function GameStudioPanel({
             <button
               type="button"
               onClick={onSwitchToPreview}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] sm:min-h-[30px] rounded-lg text-[11px] font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 active:scale-[0.98] transition-all duration-150 cursor-pointer"
             >
-              <Eye className="w-3 h-3" />
+              <Eye className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
               <span>Layar Penuh</span>
             </button>
           </div>
         </div>
 
-        <div className="px-2 flex items-center gap-1 overflow-x-auto">
+        <div
+          role="tablist"
+          aria-label="Panel Game Studio"
+          className="px-2 sm:px-3 flex items-center gap-1 overflow-x-auto no-scrollbar snap-x snap-mandatory scroll-smooth"
+        >
           {TAB_ITEMS.map(({ id, label, icon: Icon }) => {
             const active = activeTab === id;
             return (
               <button
                 key={id}
+                role="tab"
+                aria-selected={active}
                 type="button"
                 onClick={() => setActiveTab(id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-3.5 sm:px-3 py-2.5 sm:py-2 min-h-[42px] sm:min-h-[36px] text-xs font-medium border-b-2 transition-all duration-200 whitespace-nowrap snap-start shrink-0 active:opacity-80 cursor-pointer ${
                   active
                     ? 'border-blue-600 dark:border-cyan-400 text-blue-600 dark:text-cyan-300'
                     : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" />
+                <Icon className="w-3.5 h-3.5 shrink-0" />
                 <span>{label}</span>
                 {id === 'skills' && skillPack && (
-                  <span className="font-mono text-[10px] opacity-70">{skillPack.activeSkills}</span>
+                  <span className="font-mono text-[10px] opacity-70 tabular-nums">
+                    {skillPack.activeSkills}
+                  </span>
                 )}
                 {id === 'qa' && qaReport && (
                   <span
-                    className={`font-mono text-[10px] ${
+                    className={`font-mono text-[10px] tabular-nums ${
                       qaReport.failCount > 0
                         ? 'text-red-500'
                         : qaReport.warnCount > 0
@@ -872,7 +885,8 @@ export function GameStudioPanel({
       </div>
 
       {/* Scrollable Body */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+      <div className="flex-1 overflow-y-auto overscroll-contain p-3 sm:p-4">
+        <div key={activeTab} className="studio-panel-enter space-y-4 pb-2">
         {/* TAB 1: SKILLS REGISTRY */}
         {activeTab === 'skills' && (
           <div className="space-y-4">
@@ -1138,6 +1152,63 @@ export function GameStudioPanel({
                     </button>
                   </div>
 
+                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                        Target Runtime Game (Multi-Engine)
+                      </span>
+                      <span className="text-[10px] font-mono text-blue-600 dark:text-cyan-400">
+                        {project.gamePlan.smartRoute?.engineLabel || project.gamePlan.runtimeMode}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          { id: 'auto', label: 'Otomatis' },
+                          { id: 'multi-runtime', label: 'Semua 4 Runtime' },
+                          { id: 'threejs-3d', label: 'Three.js 3D' },
+                          { id: 'phaser-2d', label: 'Phaser 2D' },
+                          { id: 'pixijs-2d', label: 'PixiJS v8' },
+                          { id: 'canvas-2d', label: 'Canvas 2D' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            onPreferredGameRuntimeChange?.(opt.id);
+                            onToast(`Target runtime game diatur ke: ${opt.label}.`);
+                          }}
+                          className={`px-2.5 py-2 min-h-[36px] rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                            preferredGameRuntime === opt.id
+                              ? 'bg-slate-900 dark:bg-cyan-500 text-white dark:text-[#07090d] border-slate-900 dark:border-cyan-500'
+                              : 'bg-slate-50 dark:bg-[#161b25] text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    {project.gamePlan.smartRoute?.selectedAwesomeSkills &&
+                      project.gamePlan.smartRoute.selectedAwesomeSkills.length > 0 && (
+                        <div className="pt-1 space-y-1">
+                          <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                            Skill Spesialis Aktif ({project.gamePlan.smartRoute.selectedAwesomeSkills.length})
+                          </span>
+                          <div className="flex flex-wrap gap-1">
+                            {project.gamePlan.smartRoute.selectedAwesomeSkills.map((sk) => (
+                              <span
+                                key={sk}
+                                className="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-cyan-500/10 text-blue-700 dark:text-cyan-300 text-[10px] font-mono"
+                              >
+                                {sk}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                  </div>
+
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs pt-2 border-t border-slate-100 dark:border-slate-800">
                     <div>
                       <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
@@ -1313,18 +1384,18 @@ export function GameStudioPanel({
 
             {/* Safe Command Runner */}
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-[#0c1018] text-slate-200 overflow-hidden">
-              <div className="px-3.5 py-2 border-b border-slate-800 flex items-center justify-between text-[11px] font-mono">
-                <div className="flex items-center gap-1.5 text-cyan-400">
+              <div className="px-3 sm:px-3.5 py-2.5 sm:py-2 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] font-mono">
+                <div className="flex items-center gap-1.5 text-cyan-400 shrink-0">
                   <Terminal className="w-3.5 h-3.5" />
-                  <span>Command Runner Aman (Whitelist)</span>
+                  <span>Command Runner Aman</span>
                 </div>
-                <div className="flex items-center gap-1.5">
-                  {(['skills', 'qa', 'bundle', 'inspect'] as const).map((preset) => (
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                  {(['skills', 'qa', 'bundle', 'inspect', 'webgl', 'auto-assets'] as const).map((preset) => (
                     <button
                       key={preset}
                       type="button"
                       onClick={() => void handleRunSafeCommand(preset)}
-                      className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-200 cursor-pointer"
+                      className="px-2.5 py-1.5 sm:px-2 sm:py-0.5 min-h-[34px] sm:min-h-[24px] rounded-md bg-slate-800 hover:bg-slate-700 active:scale-[0.97] transition-all duration-150 text-[10px] text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       {preset}
                     </button>
@@ -1363,12 +1434,12 @@ export function GameStudioPanel({
                   type="text"
                   value={cmdInput}
                   onChange={(e) => setCmdInput(e.target.value)}
-                  placeholder="help, skills, assets, qa, bundle, status, inspect, restart"
-                  className="flex-1 bg-transparent font-mono text-xs text-white placeholder:text-slate-500 focus:outline-none"
+                  placeholder="webgl, auto-assets, qa, bundle, inspect..."
+                  className="flex-1 min-w-0 bg-transparent font-mono text-xs text-white placeholder:text-slate-500 focus:outline-none min-h-[36px] sm:min-h-[28px]"
                 />
                 <button
                   type="submit"
-                  className="px-2.5 py-1 rounded bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 font-mono text-[11px] cursor-pointer"
+                  className="px-3 py-1.5 sm:px-2.5 sm:py-1 min-h-[36px] sm:min-h-[28px] rounded-md bg-cyan-500/20 hover:bg-cyan-500/30 active:scale-[0.97] transition-all duration-150 text-cyan-300 font-mono text-[11px] cursor-pointer shrink-0"
                 >
                   Run
                 </button>
@@ -1380,16 +1451,16 @@ export function GameStudioPanel({
         {/* TAB 3: SCENE INSPECTOR & STARTERS */}
         {activeTab === 'inspector' && (
           <div className="space-y-4">
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] p-3.5 sm:p-4 space-y-3.5 transition-colors duration-200">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="min-w-0">
                   <h3 className="text-sm font-semibold">Live Scene Inspector</h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     Telemetri WebGL real-time dari pratinjau terisolasi ({fileCount} file)
                   </p>
                 </div>
                 <span
-                  className={`text-[11px] font-mono ${
+                  className={`text-[11px] font-mono shrink-0 transition-colors duration-200 ${
                     telemetry?.canvasFound
                       ? 'text-emerald-600 dark:text-emerald-400'
                       : 'text-slate-400'
@@ -1399,7 +1470,7 @@ export function GameStudioPanel({
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 sm:gap-2.5 text-xs">
                 {[
                   ['Resolusi', telemetry?.canvasFound ? `${telemetry.width}×${telemetry.height}` : '—'],
                   [
@@ -1424,28 +1495,40 @@ export function GameStudioPanel({
                   ['Geometries', telemetry?.geometries ?? '—'],
                   ['Textures', telemetry?.textures ?? '—'],
                   ['Objects', telemetry?.objects ?? '—'],
-                ].map(([label, val]) => (
-                  <div
-                    key={String(label)}
-                    className="rounded-lg bg-slate-50 dark:bg-[#161b25] border border-slate-200/70 dark:border-slate-800 px-3 py-2"
-                  >
-                    <div className="text-[10px] text-slate-500 dark:text-slate-400">{label}</div>
-                    <div className="font-mono font-semibold text-xs mt-0.5 tabular-nums">
-                      {String(val)}
+                ].map(([label, val]) => {
+                  const isWebglTile = label === 'WebGL';
+                  const tileTone = isWebglTile
+                    ? telemetry?.webglContextLost
+                      ? 'border-red-300 dark:border-red-800/80 bg-red-50/70 dark:bg-red-950/30'
+                      : telemetry?.hasWebgl
+                        ? 'border-emerald-300 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30'
+                        : browserWebglInfo?.supported || telemetry?.webglSupported
+                          ? 'border-blue-200 dark:border-cyan-800/70 bg-blue-50/60 dark:bg-cyan-950/20'
+                          : 'bg-slate-50 dark:bg-[#161b25] border-slate-200/70 dark:border-slate-800'
+                    : 'bg-slate-50 dark:bg-[#161b25] border-slate-200/70 dark:border-slate-800';
+                  return (
+                    <div
+                      key={String(label)}
+                      className={`rounded-lg border px-3 py-2.5 sm:py-2 transition-colors duration-200 ${tileTone}`}
+                    >
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400">{label}</div>
+                      <div className="font-mono font-semibold text-xs mt-0.5 tabular-nums truncate">
+                        {String(val)}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
 
               {(telemetry?.webglRenderer || browserWebglInfo?.renderer) && (
-                <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 break-words sm:truncate">
                   GPU / Renderer: {telemetry?.webglRenderer || browserWebglInfo?.renderer}
                 </p>
               )}
 
               {telemetry?.pixelVariance !== undefined && (
                 <div
-                  className={`text-xs px-3 py-2 rounded-lg border ${
+                  className={`text-xs px-3 py-2.5 rounded-lg border transition-colors duration-200 ${
                     telemetry.isBlank
                       ? 'bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-900 text-red-700 dark:text-red-300'
                       : 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300'
@@ -1458,56 +1541,92 @@ export function GameStudioPanel({
                 </div>
               )}
 
-              <div className="flex flex-wrap items-center gap-2 pt-1">
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => onSendGameCommand('pause')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 sm:py-1.5 min-h-[44px] sm:min-h-[36px] rounded-xl sm:rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 active:scale-[0.97] transition-all duration-150 cursor-pointer"
                 >
-                  <Pause className="w-3.5 h-3.5" />
+                  <Pause className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
                   <span>Pause</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => onSendGameCommand('resume')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 sm:py-1.5 min-h-[44px] sm:min-h-[36px] rounded-xl sm:rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 active:scale-[0.97] transition-all duration-150 cursor-pointer"
                 >
-                  <Play className="w-3.5 h-3.5" />
+                  <Play className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
                   <span>Resume</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => onSendGameCommand('restart')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 sm:py-1.5 min-h-[44px] sm:min-h-[36px] rounded-xl sm:rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 active:scale-[0.97] transition-all duration-150 cursor-pointer"
                 >
-                  <RotateCcw className="w-3.5 h-3.5" />
+                  <RotateCcw className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
                   <span>Restart</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => onSendGameCommand('toggleDebug')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 sm:py-1.5 min-h-[44px] sm:min-h-[36px] rounded-xl sm:rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 active:scale-[0.97] transition-all duration-150 cursor-pointer"
                 >
-                  <Bug className="w-3.5 h-3.5" />
-                  <span>Toggle Debug</span>
+                  <Bug className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
+                  <span>Debug</span>
                 </button>
                 <button
                   type="button"
                   onClick={handleProbeAndActivateWebgl}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+                  className="col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-1.5 min-h-[44px] sm:min-h-[36px] rounded-xl sm:rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white active:scale-[0.98] transition-all duration-150 cursor-pointer"
                 >
-                  <Cpu className="w-3.5 h-3.5" />
+                  <Cpu className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
                   <span>Aktifkan &amp; Uji WebGL</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => onSendGameCommand('inspectCanvas')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
+                  className="col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-1.5 min-h-[44px] sm:min-h-[36px] rounded-xl sm:rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white active:scale-[0.98] transition-all duration-150 cursor-pointer"
                 >
-                  <Sparkles className="w-3.5 h-3.5" />
+                  <Sparkles className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
                   <span>Uji Piksel Canvas</span>
                 </button>
               </div>
+            </div>
+
+            {/* Sticky Thumb-Friendly Quick Bar (Mobile only) */}
+            <div className="sm:hidden sticky bottom-0 z-10 -mx-3 px-3 py-2 bg-white/95 dark:bg-[#11141b]/95 border-t border-slate-200 dark:border-slate-800 grid grid-cols-4 gap-1.5">
+              <button
+                type="button"
+                onClick={() => onSendGameCommand('pause')}
+                className="inline-flex flex-col items-center justify-center gap-0.5 py-2 min-h-[44px] rounded-lg bg-slate-100 dark:bg-slate-800 text-[10px] font-medium active:scale-95 transition-transform cursor-pointer"
+              >
+                <Pause className="w-3.5 h-3.5" />
+                <span>Pause</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onSendGameCommand('resume')}
+                className="inline-flex flex-col items-center justify-center gap-0.5 py-2 min-h-[44px] rounded-lg bg-slate-100 dark:bg-slate-800 text-[10px] font-medium active:scale-95 transition-transform cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5" />
+                <span>Play</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onSendGameCommand('restart')}
+                className="inline-flex flex-col items-center justify-center gap-0.5 py-2 min-h-[44px] rounded-lg bg-slate-100 dark:bg-slate-800 text-[10px] font-medium active:scale-95 transition-transform cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Ulang</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleProbeAndActivateWebgl}
+                className="inline-flex flex-col items-center justify-center gap-0.5 py-2 min-h-[44px] rounded-lg bg-emerald-600 text-white text-[10px] font-semibold active:scale-95 transition-transform cursor-pointer"
+              >
+                <Cpu className="w-3.5 h-3.5" />
+                <span>WebGL</span>
+              </button>
             </div>
 
             {/* Starter Game Templates */}
@@ -1515,7 +1634,7 @@ export function GameStudioPanel({
               <div>
                 <h4 className="text-xs font-bold">Template Game Multi-Engine Siap Main</h4>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Buka template Three.js 3D, Phaser 2D, atau PixiJS v8 sebagai proyek baru untuk diuji dan dikembangkan.
+                  Buka template Three.js 3D, Phaser 2D, PixiJS v8, atau Canvas 2D sebagai proyek baru untuk diuji dan dikembangkan.
                 </p>
               </div>
               <div className="grid grid-cols-1 gap-2.5">
@@ -1864,7 +1983,7 @@ export function GameStudioPanel({
               )}
             </div>
 
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold">Automated 12-Step QA &amp; Scorecard</h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -1879,7 +1998,7 @@ export function GameStudioPanel({
                 type="button"
                 disabled={qaRunning || fileCount === 0}
                 onClick={() => void handleRunQa()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white cursor-pointer disabled:opacity-50"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 sm:py-2 min-h-[42px] sm:min-h-[36px] rounded-xl sm:rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white active:scale-[0.98] transition-all duration-150 cursor-pointer disabled:opacity-50 shrink-0"
               >
                 {qaRunning ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1891,7 +2010,7 @@ export function GameStudioPanel({
             </div>
 
             {runtimeErrors.length > 0 && (
-              <div className="rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/80 dark:bg-red-950/30 p-3 flex items-center justify-between gap-3 text-xs">
+              <div className="rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/80 dark:bg-red-950/30 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
                 <span className="text-red-700 dark:text-red-300">
                   Terdeteksi {runtimeErrors.length} error runtime di pratinjau.
                 </span>
@@ -1905,7 +2024,7 @@ export function GameStudioPanel({
                         .join('\n')}`
                     )
                   }
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-red-600 text-white font-semibold cursor-pointer shrink-0"
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-1 px-3 py-2 sm:py-1 min-h-[40px] sm:min-h-[30px] rounded-lg sm:rounded-md bg-red-600 text-white font-semibold active:scale-[0.98] transition-transform cursor-pointer shrink-0"
                 >
                   <Wrench className="w-3 h-3" />
                   <span>Perbaiki dengan AI</span>
@@ -1996,6 +2115,43 @@ export function GameStudioPanel({
                     ))}
                   </div>
                 </div>
+
+                {qaReport.disciplineAudit && (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] p-4 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <h4 className="font-bold">Audit Implementasi OpenAI Game Dev (16 Disiplin)</h4>
+                      <span
+                        className={`font-mono font-semibold ${
+                          qaReport.disciplineAudit.implementedCount === qaReport.disciplineAudit.totalCount
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-amber-600 dark:text-amber-400'
+                        }`}
+                      >
+                        {qaReport.disciplineAudit.implementedCount}/{qaReport.disciplineAudit.totalCount} diterapkan
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      {qaReport.disciplineAudit.results.map((disc) => (
+                        <div
+                          key={disc.id}
+                          className="flex items-start gap-1.5 p-2 rounded-lg bg-slate-50/70 dark:bg-[#151a24] text-[11px]"
+                        >
+                          {disc.implemented ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
+                          ) : (
+                            <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
+                          )}
+                          <div className="min-w-0">
+                            <p className="font-mono text-[10px] font-semibold truncate">{disc.id}</p>
+                            <p className="text-[10px] text-slate-500 dark:text-slate-400 line-clamp-2">
+                              {disc.evidence}
+                            </p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </>
             )}
           </div>
@@ -2024,7 +2180,7 @@ export function GameStudioPanel({
                     ) : (
                       <Play className="w-3.5 h-3.5" />
                     )}
-                    <span>Jalankan Web + 2D + 3D</span>
+                    <span>Jalankan Semua (Web + 4 Game Engine)</span>
                   </button>
                   <button
                     type="button"
@@ -2150,6 +2306,7 @@ export function GameStudioPanel({
             )}
           </div>
         )}
+        </div>
       </div>
 
       {/* SKILL.md Detail Modal */}

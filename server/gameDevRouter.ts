@@ -65,11 +65,21 @@ export interface NativeToolchainStatus {
   note: string;
 }
 
+export type BrowserGameEngineId = 'threejs' | 'phaser' | 'pixijs' | 'canvas-2d';
+export type GameRuntimePreference =
+  | 'auto'
+  | 'threejs-3d'
+  | 'phaser-2d'
+  | 'pixijs-2d'
+  | 'canvas-2d'
+  | 'multi-runtime';
+
 export interface SmartGameRouteResult {
   dimension: GameDimension;
   engine: GameEngineId;
   engineLabel: string;
-  engineSource: 'project-files' | 'prompt-explicit' | 'smart-default';
+  engineSource: 'project-files' | 'prompt-explicit' | 'user-selected' | 'smart-default';
+  multiBrowserRuntimes: BrowserGameEngineId[];
   language: GameLanguage;
   platform: GamePlatform;
   genreSkills: string[];
@@ -276,15 +286,30 @@ export function createElevenStageGameLoop(sandboxExecutable: boolean): GameLoopS
   ];
 }
 
+export function detectMentionedBrowserRuntimes(prompt: string): BrowserGameEngineId[] {
+  const lower = (prompt || '').toLowerCase();
+  const found: BrowserGameEngineId[] = [];
+  if (/\bthree\.?js\b|\bwebgl\b/.test(lower)) found.push('threejs');
+  if (/\bphaser\b/.test(lower)) found.push('phaser');
+  if (/\bpixi\.?js\b|\bpixi\b/.test(lower)) found.push('pixijs');
+  if (/\bcanvas[- ]?2d\b|\bhtml5\s*canvas\b/.test(lower)) found.push('canvas-2d');
+  return found;
+}
+
 export function routeGameDevelopmentRequest(params: {
   prompt: string;
   currentFiles?: Record<string, string>;
-  defaultRuntimeMode?: 'threejs-3d' | 'canvas-2d';
+  defaultRuntimeMode?: 'threejs-3d' | 'phaser-2d' | 'pixijs-2d' | 'canvas-2d' | 'multi-runtime';
+  preferredRuntime?: GameRuntimePreference;
   errorContext?: string;
 }): SmartGameRouteResult {
   const prompt = (params.prompt || '').trim();
   const lower = prompt.toLowerCase();
   const files = params.currentFiles || {};
+  const preferred =
+    params.preferredRuntime && params.preferredRuntime !== 'auto'
+      ? params.preferredRuntime
+      : undefined;
 
   // Ensure awesome registry is loaded and security-scanned
   const awesomeList = discoverAwesomeGameSkills();
@@ -292,13 +317,46 @@ export function routeGameDevelopmentRequest(params: {
     awesomeList.filter((s) => s.status === 'active').map((s) => [s.id, s])
   );
 
-  // 1. Detect engine: project files first, then explicit prompt mention, then smart browser default
+  const mentionedBrowserRuntimes = detectMentionedBrowserRuntimes(prompt);
+  const asksAllBrowserRuntimes =
+    preferred === 'multi-runtime' ||
+    mentionedBrowserRuntimes.length >= 2 ||
+    /\b(multi[- ]?(?:engine|runtime)|semua\s*(?:engine|runtime)\s*(?:game|web|browser)|bukan\s*hanya\s*1\s*runtime)\b/i.test(
+      lower
+    );
+  const multiBrowserRuntimes: BrowserGameEngineId[] = asksAllBrowserRuntimes
+    ? mentionedBrowserRuntimes.length >= 2
+      ? mentionedBrowserRuntimes
+      : ['threejs', 'phaser', 'pixijs', 'canvas-2d']
+    : [];
+
+  // 1. Detect engine: explicit user selector -> project files -> explicit prompt mention -> smart multi-engine default
   const fromFiles = detectEngineFromProjectFiles(files);
   let engine: GameEngineId = 'threejs';
   let engineSource: SmartGameRouteResult['engineSource'] = 'smart-default';
   let language: GameLanguage = fromFiles.language || 'typescript';
 
-  if (fromFiles.engine) {
+  if (preferred === 'phaser-2d') {
+    engine = 'phaser';
+    engineSource = 'user-selected';
+    language = 'typescript';
+  } else if (preferred === 'pixijs-2d') {
+    engine = 'pixijs';
+    engineSource = 'user-selected';
+    language = 'typescript';
+  } else if (preferred === 'canvas-2d') {
+    engine = 'canvas-2d';
+    engineSource = 'user-selected';
+    language = /\b(html\s*css\s*js\s*murni|vanilla)\b/i.test(lower) ? 'javascript' : 'typescript';
+  } else if (preferred === 'threejs-3d') {
+    engine = 'threejs';
+    engineSource = 'user-selected';
+    language = 'typescript';
+  } else if (preferred === 'multi-runtime') {
+    engine = 'threejs';
+    engineSource = 'user-selected';
+    language = 'typescript';
+  } else if (fromFiles.engine) {
     engine = fromFiles.engine;
     engineSource = 'project-files';
   } else if (/\bgodot\b|gdscript/i.test(lower)) {
@@ -337,6 +395,10 @@ export function routeGameDevelopmentRequest(params: {
     engine = 'roblox';
     engineSource = 'prompt-explicit';
     language = 'luau';
+  } else if (multiBrowserRuntimes.length >= 2) {
+    engine = multiBrowserRuntimes[0];
+    engineSource = 'prompt-explicit';
+    language = 'typescript';
   } else if (/\bphaser\b/i.test(lower)) {
     engine = 'phaser';
     engineSource = 'prompt-explicit';
@@ -345,22 +407,48 @@ export function routeGameDevelopmentRequest(params: {
     engine = 'pixijs';
     engineSource = 'prompt-explicit';
     language = 'typescript';
+  } else if (/\bcanvas[- ]?2d\b|\bhtml5\s*canvas\b/i.test(lower)) {
+    engine = 'canvas-2d';
+    engineSource = 'prompt-explicit';
+    language = /\b(html\s*css\s*js\s*murni|vanilla)\b/i.test(lower) ? 'javascript' : 'typescript';
   } else if (/\bthree\.?js\b|\bwebgl\b|\b3d\b/i.test(lower)) {
     engine = 'threejs';
     engineSource = /\bthree\.?js\b/i.test(lower) ? 'prompt-explicit' : 'smart-default';
     language = 'typescript';
+  } else if (params.defaultRuntimeMode === 'phaser-2d') {
+    engine = 'phaser';
+    engineSource = 'smart-default';
+    language = 'typescript';
+  } else if (params.defaultRuntimeMode === 'pixijs-2d') {
+    engine = 'pixijs';
+    engineSource = 'smart-default';
+    language = 'typescript';
   } else if (
     params.defaultRuntimeMode === 'canvas-2d' ||
-    /\b(2d|pixel|sprite|side[- ]?scroll|mario|flappy|snake|tetris|breakout|pong|platformer\s*2d)\b/i.test(lower)
+    /\b(2d|pixel|sprite|side[- ]?scroll|mario|flappy|snake|tetris|breakout|pong|platformer\s*2d|bullet\s*hell|shoot\s*em\s*up|shmup|match[- ]?3|card\s*game)\b/i.test(
+      lower
+    )
   ) {
-    engine = /\b(html\s*css\s*js\s*murni|vanilla|canvas\s*2d)\b/i.test(lower) ? 'canvas-2d' : 'phaser';
+    if (/\b(html\s*css\s*js\s*murni|vanilla|canvas[- ]?2d|snake|pong|tetris|breakout|retro\s*ringan)\b/i.test(lower)) {
+      engine = 'canvas-2d';
+      language = /\b(html\s*css\s*js\s*murni|vanilla)\b/i.test(lower) ? 'javascript' : 'typescript';
+    } else if (/\b(bullet\s*hell|shmup|shoot\s*em\s*up|space\s*shooter|match[- ]?3|card\s*game|deckbuilder|partikel|glow|arena\s*2d|tower\s*defense\s*2d)\b/i.test(lower)) {
+      engine = 'pixijs';
+      language = 'typescript';
+    } else {
+      engine = 'phaser';
+      language = 'typescript';
+    }
     engineSource = 'smart-default';
-    language = /\b(html\s*css\s*js\s*murni|vanilla)\b/i.test(lower) ? 'javascript' : 'typescript';
   }
 
   // 2. Dimension detection
   let dimension: GameDimension = '3d';
-  if (
+  if (multiBrowserRuntimes.length >= 2) {
+    const has3d = multiBrowserRuntimes.includes('threejs');
+    const has2d = multiBrowserRuntimes.some((r) => r !== 'threejs');
+    dimension = has3d && has2d ? 'hybrid' : has3d ? '3d' : '2d';
+  } else if (
     engine === 'phaser' ||
     engine === 'pixijs' ||
     engine === 'canvas-2d' ||
@@ -475,8 +563,28 @@ export function routeGameDevelopmentRequest(params: {
       if (/\btycoon|simulator|coin|economy\b/i.test(lower)) addSkill('roblox-simulator-economy', 'Ekonomi simulator/tycoon Roblox');
       break;
     case 'canvas-2d':
-      // Uses game-loop + genres + disciplines below
+      addSkill('game-visuals', 'Rendering HTML5 Canvas 2D high-DPI, komposisi warna & partikel');
+      addSkill('game-feel', 'Screen shake, hitstop, coyote time & umpan balik responsif 2D');
       break;
+  }
+
+  // In multi-runtime browser mode, engage skills from ALL requested browser game engines
+  if (multiBrowserRuntimes.length >= 2) {
+    if (multiBrowserRuntimes.includes('threejs')) {
+      addSkill('threejs-scene-setup', 'Multi-runtime Three.js r184 scene, kamera & renderer');
+      addSkill('threejs-materials-lighting', 'Multi-runtime PBR lighting, RoomEnvironment & tone mapping');
+    }
+    if (multiBrowserRuntimes.includes('phaser')) {
+      addSkill('phaser-core', 'Multi-runtime Phaser 3.90 Scene lifecycle & Scale.RESIZE');
+      addSkill('phaser-arcade-physics', 'Multi-runtime fisika 2D Phaser Arcade');
+    }
+    if (multiBrowserRuntimes.includes('pixijs')) {
+      addSkill('pixijs-rendering', 'Multi-runtime PixiJS v8 async WebGL renderer & ticker');
+    }
+    if (multiBrowserRuntimes.includes('canvas-2d')) {
+      addSkill('game-visuals', 'Multi-runtime HTML5 Canvas 2D high-DPI rendering');
+    }
+    addSkill('web-game-playtest', 'Playtest lintas runtime (Three.js, Phaser, PixiJS, Canvas 2D)');
   }
 
   // Genre skills
@@ -578,8 +686,12 @@ export function routeGameDevelopmentRequest(params: {
   return {
     dimension,
     engine,
-    engineLabel: getEngineLabel(engine),
+    engineLabel:
+      multiBrowserRuntimes.length >= 2
+        ? `Multi-Runtime (${multiBrowserRuntimes.map((r) => getEngineLabel(r)).join(' + ')})`
+        : getEngineLabel(engine),
     engineSource,
+    multiBrowserRuntimes,
     language,
     platform,
     genreSkills,
@@ -611,8 +723,13 @@ export function buildAwesomeSkillsPromptSection(route: SmartGameRouteResult, max
     ? `Browser sandbox executable (${route.engineLabel}) — target 100% playable di pratinjau.`
     : `NON-SANDBOX ENGINE (${route.engineLabel}) — ${route.toolchain.note} Jangan pernah mengklaim game telah dijalankan/diuji di engine native apabila runtime tidak tersedia.`;
 
+  const multiLine =
+    route.multiBrowserRuntimes.length >= 2
+      ? `\n- Multi-Runtime Active Engines: ${route.multiBrowserRuntimes.join(', ')} (implementasi adapter terpisah per engine + switcher dalam game!)`
+      : '';
+
   return `SMART GAMEDEV ROUTER DECISION:
-- Dimension: ${route.dimension.toUpperCase()} | Engine: ${route.engineLabel} (via ${route.engineSource}) | Language: ${route.language} | Platform: ${route.platform}
+- Dimension: ${route.dimension.toUpperCase()} | Engine: ${route.engineLabel} (via ${route.engineSource}) | Language: ${route.language} | Platform: ${route.platform}${multiLine}
 - Total Unified GameDev Skills: ${route.totalSkillsAvailable}/${route.activeSkillsAvailable} active (10 Three.js core + 82 specialist)
 - Runtime Truth: ${runtimeTruth}${gapNote}
 - 11-Stage Game Loop: ${route.gameLoopStages.map((s) => `${s.step}.${s.id}`).join(' -> ')}

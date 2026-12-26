@@ -73,7 +73,7 @@ export function detectRequestedRuntime(params: {
   currentFiles: Record<string, string>;
   defaultStack: 'react-ts' | 'static-web';
   isGame?: boolean;
-  gameRuntimeMode?: 'threejs-3d' | 'canvas-2d';
+  gameRuntimeMode?: 'threejs-3d' | 'phaser-2d' | 'pixijs-2d' | 'canvas-2d' | 'multi-runtime';
   gameEngine?: string;
 }): RuntimeTarget {
   const text = (params.prompt || '').toLowerCase();
@@ -81,9 +81,16 @@ export function detectRequestedRuntime(params: {
   const engine = (params.gameEngine || '').toLowerCase();
 
   if (params.isGame) {
-    if (engine === 'phaser' || /\bphaser\b/.test(text)) return 'phaser-2d';
-    if (engine === 'pixijs' || /\bpixi(?:\.?js)?\b/.test(text)) return 'pixijs-2d';
-    return params.gameRuntimeMode === 'canvas-2d' ? 'canvas-2d' : 'threejs-3d';
+    if (engine === 'phaser' || params.gameRuntimeMode === 'phaser-2d' || (/\bphaser\b/.test(text) && !/\bthree\.?js\b/.test(text))) {
+      return 'phaser-2d';
+    }
+    if (engine === 'pixijs' || params.gameRuntimeMode === 'pixijs-2d' || (/\bpixi(?:\.?js)?\b/.test(text) && !/\bthree\.?js\b/.test(text))) {
+      return 'pixijs-2d';
+    }
+    if (engine === 'canvas-2d' || params.gameRuntimeMode === 'canvas-2d' || (/\bcanvas[- ]?2d\b/.test(text) && !/\bthree\.?js\b/.test(text))) {
+      return 'canvas-2d';
+    }
+    return 'threejs-3d';
   }
   if (/\bphaser\b/.test(text)) return 'phaser-2d';
   if (/\bpixi(?:\.?js)?\b/.test(text)) return 'pixijs-2d';
@@ -113,7 +120,7 @@ export function analyzeRequirements(params: {
   stackReason: string;
   errorContext?: string;
   isGame?: boolean;
-  gameRuntimeMode?: 'threejs-3d' | 'canvas-2d';
+  gameRuntimeMode?: 'threejs-3d' | 'phaser-2d' | 'pixijs-2d' | 'canvas-2d' | 'multi-runtime';
   gameEngine?: string;
 }): RequirementAnalysisResult {
   const text = `${params.prompt || ''} ${params.errorContext || ''}`;

@@ -142,6 +142,7 @@ interface BuildRequestBody {
   attachment?: IncomingAttachment | null;
   history?: Array<{ role: 'user' | 'assistant'; content: string }>;
   gameMode?: boolean;
+  preferredGameRuntime?: string;
 }
 
 function extractTag(raw: string, tag: string): string {
@@ -1485,6 +1486,13 @@ async function startServer() {
     let orchestratedRef: ReturnType<typeof prepareAutonomousBuild> | null = null;
 
     try {
+      const rawRuntimePref = typeof body.preferredGameRuntime === 'string' ? body.preferredGameRuntime : '';
+      const preferredGameRuntime = (
+        ['auto', 'threejs-3d', 'phaser-2d', 'pixijs-2d', 'canvas-2d', 'multi-runtime'] as const
+      ).includes(rawRuntimePref as 'auto')
+        ? (rawRuntimePref as 'auto' | 'threejs-3d' | 'phaser-2d' | 'pixijs-2d' | 'canvas-2d' | 'multi-runtime')
+        : undefined;
+
       const orchestrated = prepareAutonomousBuild({
         ownerId: decoded.uid,
         projectId,
@@ -1493,6 +1501,7 @@ async function startServer() {
         errorContext: errorContext || undefined,
         selectedElement: body.selectedElement ?? null,
         forceGameMode: body.gameMode === true,
+        preferredGameRuntime,
         resumeFromCheckpoint: body.resumeFromCheckpoint === true,
       });
       orchestratedRef = orchestrated;
