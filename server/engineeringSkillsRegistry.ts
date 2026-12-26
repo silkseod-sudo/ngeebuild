@@ -710,7 +710,13 @@ export function routeEngineeringSkillRequest(params: {
     referenceDocs.add('must-not-break');
     referenceDocs.add('properties');
     reasons.push('Mode 100x-judge: audit ketat + review independen.');
-  } else if (/\/100x-cook\b|\b(let\s+it\s+cook|sampai\s+jadi|production\s+ready|siap\s+pakai)\b/i.test(lower) || (!hasFiles && /\b(app|aplikasi|saas|platform|booking|pos|kasir|e-?commerce|dashboard|crm|erp)\b/i.test(lower))) {
+  } else if (
+    /\/100x-cook\b|\b(let\s+it\s+cook|sampai\s+jadi|production\s+ready|siap\s+pakai)\b/i.test(lower) ||
+    (!hasFiles &&
+      /\b(web\s*app|website|web|situs|landing\s*page|company\s*profile|portofolio|portfolio|marketplace|toko\s*online|app|aplikasi|saas|platform|booking|reservasi|pos|kasir|e-?commerce|dashboard|dasbor|crm|erp|lms|portal|sistem|blog|cms|kalkulator|kalender|kanban|tracker|inventori|inventory|pembukuan|keuangan|crud|rest\s*api)\b/i.test(
+        lower
+      ))
+  ) {
     primarySkillId = '100x-cook';
     workType = 'full_product';
     referenceDocs.add('product');
@@ -719,7 +725,7 @@ export function routeEngineeringSkillRequest(params: {
     referenceDocs.add('polish');
     referenceDocs.add('must-not-break');
     referenceDocs.add('properties');
-    reasons.push('Mode 100x-cook: bangun produk lengkap siap pakai (bukan demo setengah jadi).');
+    reasons.push('Mode 100x-cook: bangun produk web/aplikasi lengkap siap pakai (bukan demo setengah jadi).');
   } else if (/\/100x-solo\b/.test(lower) || soloMode) {
     primarySkillId = '100x-solo';
     workType = hasFiles ? 'feature' : 'full_product';
@@ -760,19 +766,22 @@ export function routeEngineeringSkillRequest(params: {
     referenceDocs.add('build');
     referenceDocs.add('looks');
     referenceDocs.add('properties');
-    reasons.push('Router 100x standar untuk build baru end-to-end.');
+    reasons.push('Router 100x standar untuk build web/aplikasi baru end-to-end.');
   }
 
-  if (/\b(mobile|hp|ponsel|touch|game|responsive|web|app|aplikasi)\b/i.test(lower) || !hasFiles) {
+  if (/\b(mobile|hp|ponsel|touch|game|responsive|web|app|aplikasi|website|landing)\b/i.test(lower) || !hasFiles) {
     referenceDocs.add('mobile-web');
   }
 
-  // Automatically engage all active engineering skills & core references for web/app builds
+  // Automatically engage all active 100x engineering skills & core references for web/app builds
   const wantsAllSkillsOrBuild =
     workType === 'full_product' ||
     workType === 'feature' ||
     workType === 'fix' ||
-    /\b(semua\s*skill|seluruh\s*skill|all\s*skills?|semua\s*runtime|all\s*runtimes?|web|aplikasi|app)\b/i.test(lower);
+    workType === 'continue' ||
+    workType === 'wrapup' ||
+    workType === 'review_only' ||
+    /\b(semua\s*skill|seluruh\s*skill|all\s*skills?|semua\s*runtime|all\s*runtimes?|web|aplikasi|app|website)\b/i.test(lower);
 
   if (wantsAllSkillsOrBuild && verifyEnabled) {
     for (const coreRef of ['product', 'core', 'build', 'looks', 'polish', 'must-not-break', 'properties']) {
@@ -785,7 +794,7 @@ export function routeEngineeringSkillRequest(params: {
     companionSkillIds.length = 0;
     companionSkillIds.push(...mergedCompanions);
     reasons.push(
-      `Orkestrasi multi-skill aktif: seluruh ${1 + companionSkillIds.length} skill engineering aktif dipakai bersama.`
+      `Auto Skill 100x Engineer aktif: seluruh ${1 + companionSkillIds.length} skill AI 100x dipakai bersama.`
     );
   }
 

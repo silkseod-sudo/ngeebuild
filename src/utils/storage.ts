@@ -64,18 +64,42 @@ export function buildFallbackSuggestions(
   projectName?: string
 ): string[] {
   const src = `${projectName || ''}\n${Object.values(files).join('\n')}`.toLowerCase();
-  const isGame = /canvas|requestanimationframe|skor|score|game\s*over|level|arcade/.test(src);
+  const isThree3d = /from\s+['"]three['"]|new\s+three\.|webgpurenderer|@react-three\/fiber/.test(src);
+  const isGame =
+    isThree3d || /from\s+['"]phaser['"]|from\s+['"]pixi\.js['"]|canvas|requestanimationframe|__nvgame|skor|score|game\s*over|level|arcade/.test(src);
   const isStore = /keranjang|cart|checkout|produk|harga|rp\s*\d|beli|order|katalog|toko/.test(src);
   const isDashboard = /dashboard|chart|grafik|statistik|tabel|table|kpi|laporan|analytics/.test(src);
   const isPortfolio = /portofolio|portfolio|profil|karya|tentang saya|about me|resume|cv/.test(src);
   const isTodo = /todo|tugas|task|checklist|kanban|catatan|note|habit|jadwal/.test(src);
 
+  if (isThree3d) {
+    const threeSuggestions: string[] = [];
+    if (!/audiocontext|webkitaudiocontext|howler/.test(src)) {
+      threeSuggestions.push('Tambahkan efek suara Web Audio API prosedural dengan tombol mute');
+    }
+    if (!/ontouchstart|onpointerdown|joystick/.test(src)) {
+      threeSuggestions.push('Tambahkan tombol kontrol sentuh virtual untuk perangkat mobile');
+    }
+    if (!/localstorage/.test(src)) {
+      threeSuggestions.push('Simpan skor tertinggi & progres level otomatis ke localStorage');
+    }
+    threeSuggestions.push('Tambahkan switcher kamera 3D (Chase, Orbit, Cinematic) saat bermain');
+    threeSuggestions.push('Tingkatkan atmosfer FogExp2, bayangan lembut & variasi rintangan baru');
+    threeSuggestions.push('Tambahkan sistem pencapaian, gelombang musuh baru & partikel VFX');
+    return threeSuggestions.slice(0, 3);
+  }
+
   if (isGame) {
-    return [
-      'Simpan skor tertinggi ke localStorage dan tampilkan papan peringkat',
-      'Tambahkan efek suara sederhana dengan tombol mute di sudut layar',
-      'Tambahkan pilihan tingkat kesulitan dan mode pause',
-    ];
+    const gameSuggestions: string[] = [];
+    if (!/localstorage/.test(src)) {
+      gameSuggestions.push('Simpan skor tertinggi ke localStorage dan tampilkan papan peringkat');
+    }
+    if (!/audiocontext|webkitaudiocontext|howler/.test(src)) {
+      gameSuggestions.push('Tambahkan efek suara sederhana dengan tombol mute di sudut layar');
+    }
+    gameSuggestions.push('Tambahkan sistem combo, power-up sementara & efek partikel');
+    gameSuggestions.push('Tambahkan pilihan tingkat kesulitan dan variasi level baru');
+    return gameSuggestions.slice(0, 3);
   }
   if (isStore) {
     return [

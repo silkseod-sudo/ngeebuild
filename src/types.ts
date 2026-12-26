@@ -360,6 +360,17 @@ export interface StreamBuildEvent {
   specialists?: SpecialistBadge[];
   planSteps?: string[];
   gamePlan?: GameDirectorPlan;
+  engineeringPlan?: {
+    skillTrack: '100x-engineer' | 'gamedev';
+    primarySkillId: string;
+    workType: string;
+    activeSkillsCount: number;
+  };
+  threeLayerArchitecture?: {
+    active: boolean;
+    mode: 'auto';
+    skillTrack: '100x-engineer' | 'gamedev';
+  };
   qaReport?: GameQaReport;
   validation?: BuildValidationSummary;
   providerId?: 'bankai' | 'gemini';

@@ -559,11 +559,16 @@ function BuilderApp() {
             if (Array.isArray(event.specialists)) setActiveSpecialists(event.specialists);
             if (event.gamePlan) {
               latestGamePlan = event.gamePlan;
+              setGameMode(true);
               updateProjectById(targetProject.id, (proj) => ({
                 ...proj,
                 isGame: true,
                 gamePlan: event.gamePlan,
               }));
+            } else if (event.engineeringPlan || event.threeLayerArchitecture?.skillTrack === '100x-engineer') {
+              if (!targetProject.isGame) {
+                setGameMode(false);
+              }
             }
           } else if (event.type === 'status' && event.message) {
             setStatusMessage(event.message);
@@ -753,7 +758,17 @@ function BuilderApp() {
         setActiveStackReason('');
       }
     },
-    [activeModel, creditBalance, firebaseUser, gameMode, handleSignIn, showToast, updateProjectById, userProfile]
+    [
+      activeModel,
+      creditBalance,
+      firebaseUser,
+      gameMode,
+      handleSignIn,
+      preferredGameRuntime,
+      showToast,
+      updateProjectById,
+      userProfile,
+    ]
   );
 
   const runReviewBeforeBuild = useCallback(
@@ -838,8 +853,37 @@ function BuilderApp() {
       abortRef.current = controller;
 
       const existingFiles = Object.keys(targetProject.files);
-      const reviewSystem =
-        'Kamu adalah arsitek produk NgeeVibe. Sebelum kode dibangun, buat ringkasan rencana singkat, padat, dan jelas dalam Bahasa Indonesia agar pengguna bisa meninjau dulu. Jangan menulis kode penuh. Gunakan format Markdown ringan dengan 4 bagian singkat:\n### Ringkasan\n(1-2 kalimat tujuan)\n### Fitur & Struktur\n(3-5 poin singkat)\n### Tampilan & Responsif\n(1-2 kalimat warna, tipografi, mobile)\n### File yang Disiapkan\n(daftar singkat nama file seperti `index.html`, `styles.css`, `app.js`).';
+      const hasWebCatalogAboutGames =
+        /\b(?:toko\s*online|e-?commerce|marketplace|katalog|portal|landing\s*page|company\s*profile|dashboard|admin|blog|review|ulasan|database|ensiklopedia|top[- ]?up|voucher|forum|berita)\s+(?:untuk\s+|tentang\s+)?(?:game|gaming|permainan)\b/i.test(
+          prompt
+        );
+      const hasWebSignal =
+        /\b(web\s*app|aplikasi\s*web|website|situs\s*web|landing\s*page|company\s*profile|profil\s*(?:perusahaan|bisnis|usaha|sekolah)|portofolio|portfolio|e-?commerce|toko\s*online|marketplace|saas|dashboard|dasbor|admin\s*panel|panel\s*admin|crm|erp|lms|pos|kasir|pembukuan|akuntansi|invoice|faktur|crud|manajemen\s*(?:stok|gudang|inventori|inventory|keuangan|karyawan|proyek|order|siswa|pasien|pelanggan|aset|data)|sistem\s*(?:informasi|manajemen|kasir|booking|reservasi|antrean|payroll|absensi|pembayaran|akademik)|blog|cms|portal|forum|formulir|rest\s*api|backend\s*api|next\.?js|vue|nuxt|laravel|php|fastapi|django|flask)\b/i.test(
+          prompt
+        );
+      const hasExplicitGameSignal =
+        /\b(game|permainan|gim|phaser|pixi\.?js|godot|unity|unreal|horror\s*3d|3d\s*(?:game|horror|racing|adventure|shooter|fps|tps|rpg|platformer|simulator)|2d\s*(?:game|platformer|arcade|shooter)|balapan|racing|drift|driving\s+simulator|endless\s+runner|platformer|roguelike|tower\s+defense|flappy|snake|tetris|world[- ]?taste|build\s+game|bikin\s+game)\b/i.test(
+          prompt
+        );
+      const has3dOrGeneralGameSignal =
+        /\b(game|permainan|gim|three\.?js|phaser|pixi\.?js|webgl|webgpu|racing|balap|horror|shooter|fps|tps|survival|rpg|adventure|open[- ]?world|simulator\s+3d|simulasi\s+3d|landscape\s+3d)\b/i.test(
+          prompt
+        );
+      const isGamePrompt =
+        Boolean(gameMode || targetProject.isGame) ||
+        (!hasWebCatalogAboutGames &&
+          (hasExplicitGameSignal || (!hasWebSignal && has3dOrGeneralGameSignal)));
+      const wantsExplicit2d =
+        preferredGameRuntime === 'phaser-2d' ||
+        preferredGameRuntime === 'pixijs-2d' ||
+        preferredGameRuntime === 'canvas-2d' ||
+        (/\b(phaser|pixi\.?js|canvas[- ]?2d|2d\s*(?:game|platformer|arcade))\b/i.test(prompt) &&
+          !/\b(three\.?js|3d|webgpu)\b/i.test(prompt));
+      const reviewSystem = isGamePrompt
+        ? wantsExplicit2d
+          ? 'Kamu adalah arsitek game NgeeVibe (Arsitektur 3-Layer + Auto-Skill Game Dev). Sebelum kode dibangun, buat ringkasan rencana singkat dalam Bahasa Indonesia agar pengguna bisa meninjau dulu (jangan menulis kode penuh). Gunakan 4 bagian singkat:\n### Ringkasan & Stack Otomatis\n(Jelaskan genre, core loop, dan engine 2D otomatis + auto-skill)\n### Fitur, Kontrol & Auto-Skill\n(3-5 poin kontrol, state, audio prosedural, & skill aktif)\n### Tampilan, VFX & Mobile\n(1-2 kalimat HUD, partikel, dan kontrol sentuh)\n### File yang Disiapkan\n(daftar singkat file React + TS / engine seperti `index.html`, `src/index.css`, `src/main.tsx`, `src/App.tsx`, `src/game/engine.ts`).'
+          : 'Kamu adalah arsitek game 3D NgeeVibe dengan stack otomatis Three.js r184 + React + TypeScript + Arsitektur 3-Layer + Auto-Skill (termasuk World-Taste 3D Visual Quality Engine). Sebelum kode dibangun, buat ringkasan rencana singkat dalam Bahasa Indonesia agar pengguna bisa meninjau dulu (jangan menulis kode penuh). Gunakan 4 bagian singkat:\n### Ringkasan & Stack Otomatis\n(Jelaskan genre 3D, core loop, dan stack Three.js r184 + WebGL fallback + auto-skill)\n### Fitur, Gameplay & Kontrol\n(3-5 poin mekanik utama, AI/fisika, kamera, audio prosedural, HUD & kontrol sentuh)\n### Arah Visual 3D & Performa\n(1-2 kalimat PBR lighting, fog atmosfer, art direction, & optimasi FPS)\n### File yang Disiapkan\n(daftar singkat file React + TS + Three.js: `index.html`, `src/index.css`, `src/main.tsx`, `src/App.tsx`, `src/game/engine.ts`).'
+        : 'Kamu adalah arsitek produk web NgeeVibe dengan Arsitektur 3-Layer (Builder Engine + Runtime Engine + 100x Engineering Engine) dan seluruh 15 skill AI 100x-engineer aktif otomatis (disiplin unslop-text, nol tombol mati, audit keamanan & Independent AI Judge). Sebelum kode dibangun, buat ringkasan rencana singkat, padat, dan jelas dalam Bahasa Indonesia agar pengguna bisa meninjau dulu. Jangan menulis kode penuh. Gunakan format Markdown ringan dengan 4 bagian singkat:\n### Ringkasan & Arsitektur 3-Layer (100x Engineer)\n(1-2 kalimat tujuan produk, stack otomatis, & mode 100x aktif)\n### Fitur Kerja End-to-End & Data\n(3-5 poin alur nyata, validasi/CRUD/persistensi, dan penanganan error)\n### Tampilan, Responsif & Unslop UI\n(1-2 kalimat tata letak desktop/tablet/mobile, kontras warna, & copy bersih tanpa placeholder)\n### File yang Disiapkan\n(daftar singkat nama file React + TypeScript seperti `index.html`, `src/index.css`, `src/types.ts`, `src/main.tsx`, `src/App.tsx` atau `index.html`, `styles.css`, `app.js`).';
 
       const reviewPrompt = [
         `Permintaan pengguna: ${prompt || 'Buat aplikasi berdasarkan gambar terlampir.'}`,
@@ -972,7 +1016,16 @@ function BuilderApp() {
         setStreamCharCount(0);
       }
     },
-    [activeModel, firebaseUser, handleSignIn, showToast, updateProjectById, userProfile]
+    [
+      activeModel,
+      firebaseUser,
+      gameMode,
+      handleSignIn,
+      preferredGameRuntime,
+      showToast,
+      updateProjectById,
+      userProfile,
+    ]
   );
 
   const handleStartFromPrompt = (prompt: string, attachment: ChatAttachment | null) => {
@@ -980,6 +1033,8 @@ function BuilderApp() {
     if (userProfile) newProject.ownerId = userProfile.uid;
     setProjects((prev) => [newProject, ...prev]);
     setActiveProjectId(newProject.id);
+    setGameMode(false);
+    setGameTelemetry(null);
     setAppView('builder');
     setWorkspaceTab('preview');
     setMobilePane('chat');
@@ -1007,6 +1062,7 @@ function BuilderApp() {
     }
     setProjects((prev) => [proj, ...prev]);
     setActiveProjectId(proj.id);
+    setGameMode(false);
     setAppView('builder');
     setWorkspaceTab('preview');
     setLogs([]);

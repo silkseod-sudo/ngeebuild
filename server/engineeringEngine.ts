@@ -15,6 +15,7 @@ import {
   type WorkflowStageName,
   sha256Short,
 } from './engineeringContracts.ts';
+import type { WorldTasteEvaluationReport } from './worldTasteEngine.ts';
 
 export type JudgeModelCaller = (params: {
   systemInstruction: string;
@@ -679,6 +680,7 @@ export function compileEvidenceReport(params: {
   judgeRoundsExecuted?: number;
   propertyChecks?: EvidenceBuildReport['propertyChecks'];
   productReadiness?: EvidenceBuildReport['productReadiness'];
+  worldTasteReport?: WorldTasteEvaluationReport;
 }): EvidenceBuildReport {
   const verifiedCount = params.criteria.filter((c) => c.verified).length;
   const unverifiedTitles = params.criteria.filter((c) => !c.verified).map((c) => c.title);
@@ -708,5 +710,6 @@ export function compileEvidenceReport(params: {
     judgeRoundsExecuted: params.judgeRoundsExecuted,
     propertyChecks: params.propertyChecks,
     productReadiness: params.productReadiness,
+    worldTasteReport: params.worldTasteReport,
   };
 }

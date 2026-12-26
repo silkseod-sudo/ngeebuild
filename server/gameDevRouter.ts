@@ -7,6 +7,7 @@ import {
   readGameDevRouterDoc,
   type GameSkillRecord,
 } from './gameSkillsRegistry.ts';
+import { shouldActivateWorldTaste } from './worldTasteEngine.ts';
 
 export type GameEngineId =
   | 'threejs'
@@ -458,7 +459,8 @@ export function routeGameDevelopmentRequest(params: {
     engine === 'ebitengine' ||
     engine === 'love2d' ||
     engine === 'pygame' ||
-    (/\b2d\b|platformer|tilemap|pixel|card\s*game|visual\s*novel|tower\s*defense|puzzle/i.test(lower) &&
+    (engine !== 'threejs' &&
+      /\b2d\b|platformer|tilemap|pixel|card\s*game|visual\s*novel|tower\s*defense|puzzle/i.test(lower) &&
       !/\b3d\b|three\.?js|fps/i.test(lower))
   ) {
     dimension = '2d';
@@ -530,6 +532,19 @@ export function routeGameDevelopmentRequest(params: {
       addSkill('shader-programming', 'Shader visual dinamis, glow & visual flair');
       addSkill('camera-systems', 'Kamera 3D follow, orbit, damping, shake & batas arena');
       addSkill('game-visuals', 'Komposisi grafis 3D, kedalaman fog, kontras & atmosfer');
+      if (
+        shouldActivateWorldTaste({
+          prompt,
+          currentFiles: files,
+          runtimeTarget: 'threejs-3d',
+          engine,
+        }).enabled
+      ) {
+        addSkill(
+          'world-taste',
+          'Spesialisasi 3D World Building & Visual Quality Engineering (art direction, terrain, water, grass, trees, camera & browser check)'
+        );
+      }
       break;
     case 'godot':
       addSkill(language === 'csharp' ? 'godot-csharp' : 'godot-gdscript', 'Scripting inti Godot 4');
@@ -593,6 +608,10 @@ export function routeGameDevelopmentRequest(params: {
     if (multiBrowserRuntimes.includes('threejs')) {
       addSkill('threejs-scene-setup', 'Multi-runtime Three.js r184 scene, kamera & renderer');
       addSkill('threejs-materials-lighting', 'Multi-runtime PBR lighting, RoomEnvironment & tone mapping');
+      addSkill(
+        'world-taste',
+        'Multi-runtime 3D World-Taste art direction, terrain/water/foliage & visual check'
+      );
     }
     if (multiBrowserRuntimes.includes('phaser')) {
       addSkill('phaser-core', 'Multi-runtime Phaser 3.90 Scene lifecycle & Scale.RESIZE');

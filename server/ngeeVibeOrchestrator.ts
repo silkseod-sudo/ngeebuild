@@ -32,6 +32,11 @@ import {
   type JudgeModelCaller,
 } from './engineeringEngine.ts';
 import { verifyProjectRuntime } from './runtimeEngine.ts';
+import {
+  runWorldTasteVisualCriticLoop,
+  WORLD_TASTE_MAX_EVALUATION_ROUNDS,
+  type WorldTasteEvaluationReport,
+} from './worldTasteEngine.ts';
 
 import type { GameRuntimePreference } from './gameDevRouter.ts';
 
@@ -262,12 +267,16 @@ export async function executeVerificationPipeline(params: {
       ? undefined
       : params.callJudgeModel;
 
+  const requestedRounds =
+    skillMode === '100x-mockup' ? 0 : Math.max(1, Math.min(4, params.requirements.judgeRounds || 1));
+  let judgeRoundsExecuted = 0;
+
   params.onStatus?.(
     params.requirements.soloMode
       ? '100x-solo: self-challenge deterministik & audit produk...'
-      : 'Independent AI Judge: mengevaluasi kualitas, keamanan & fungsi aplikasi...'
+      : `Independent AI Judge (${requestedRounds} ronde max): mengevaluasi kualitas, keamanan & fungsi aplikasi...`
   );
-  const judge = await runIndependentJudge({
+  let judge = await runIndependentJudge({
     prompt: params.prompt,
     requirements: params.requirements,
     criteria: checkedCriteria,
@@ -279,6 +288,57 @@ export async function executeVerificationPipeline(params: {
     productReadiness,
     callJudgeModel: effectiveJudgeCaller,
   });
+  judgeRoundsExecuted = 1;
+
+  while (
+    judgeRoundsExecuted < requestedRounds &&
+    effectiveJudgeCaller &&
+    judge.findings.length > 0 &&
+    judge.verdict !== 'ship'
+  ) {
+    judgeRoundsExecuted += 1;
+    params.onStatus?.(
+      `Independent AI Judge ronde ${judgeRoundsExecuted}/${requestedRounds}: validasi ulang temuan...`
+    );
+    judge = await runIndependentJudge({
+      prompt: params.prompt,
+      requirements: params.requirements,
+      criteria: checkedCriteria,
+      files: params.mergedFiles,
+      validation,
+      runtime,
+      regression,
+      securityFindings,
+      productReadiness,
+      callJudgeModel: effectiveJudgeCaller,
+    });
+  }
+
+  let worldTasteReport: WorldTasteEvaluationReport | undefined;
+  let worldTasteBlockingIssues: ValidationIssue[] = [];
+  if (params.requirements.worldTasteEnabled) {
+    params.onStatus?.(
+      'World-Taste Engine: audit visual 3D, art direction, performa GPU & fallback WebGL...'
+    );
+    const wtRun = await runWorldTasteVisualCriticLoop({
+      prompt: params.prompt,
+      files: params.mergedFiles,
+      runtimeTarget: params.requirements.runtimeTarget,
+      previewUrl: runtime.previewUrl,
+      maxRounds: WORLD_TASTE_MAX_EVALUATION_ROUNDS,
+      callVisualCriticModel: effectiveJudgeCaller
+        ? async (criticInput) => {
+            const res = await effectiveJudgeCaller({
+              systemInstruction: criticInput.systemInstruction,
+              userPrompt: criticInput.userPrompt,
+            });
+            return { text: res.text, modelUsed: res.modelUsed };
+          }
+        : undefined,
+    });
+    worldTasteReport = wtRun.report;
+    worldTasteBlockingIssues = wtRun.blockingIssues;
+  }
 
   const ledger = buildVerificationLedger({
     files: params.mergedFiles,
@@ -289,7 +349,7 @@ export async function executeVerificationPipeline(params: {
     judge,
   });
 
-  // Collect blocking repair issues from validation, regression, runtime deps, or critical/major judge findings
+  // Collect blocking repair issues from validation, regression, runtime deps, World-Taste criticals, or critical/major judge findings
   const repairIssues: ValidationIssue[] = [...validation.errors];
   if (!regression.ok) {
     repairIssues.push({
@@ -306,6 +366,11 @@ export async function executeVerificationPipeline(params: {
       message: depIssue,
       suggestion: 'Perbaiki manifest dependensi agar valid.',
     });
+  }
+  for (const wtIssue of worldTasteBlockingIssues) {
+    if (!repairIssues.some((existing) => existing.message === wtIssue.message)) {
+      repairIssues.push(wtIssue);
+    }
   }
   if (judge.verdict === 'blocked') {
     for (const jf of judgeFindingsToValidationIssues(judge.findings)) {
@@ -336,9 +401,10 @@ export async function executeVerificationPipeline(params: {
     changedFiles: params.changedFiles,
     repairAttempts: params.repairAttempts,
     engineeringSkillMode: skillMode,
-    judgeRoundsExecuted: skillMode === '100x-mockup' ? 0 : 1,
+    judgeRoundsExecuted: skillMode === '100x-mockup' ? 0 : judgeRoundsExecuted,
     propertyChecks,
     productReadiness,
+    worldTasteReport,
   });
 
   return {

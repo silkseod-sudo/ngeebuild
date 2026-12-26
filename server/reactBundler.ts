@@ -32,8 +32,12 @@ const ALLOWED_EXTERNAL_PACKAGES: Record<string, string> = {
   'framer-motion': 'https://esm.sh/framer-motion@12.0.0?external=react,react-dom',
   zod: 'https://esm.sh/zod@3.24.2',
   three: 'https://esm.sh/three@0.184.0',
+  'three/webgpu': 'https://esm.sh/three@0.184.0/webgpu',
+  'three/tsl': 'https://esm.sh/three@0.184.0/tsl',
   'three/addons/': 'https://esm.sh/three@0.184.0/examples/jsm/',
   'three/examples/jsm/': 'https://esm.sh/three@0.184.0/examples/jsm/',
+  '@react-three/fiber': 'https://esm.sh/@react-three/fiber@9.1.2?external=react,react-dom,three',
+  '@react-three/drei': 'https://esm.sh/@react-three/drei@10.0.7?external=react,react-dom,three,@react-three/fiber',
   'lil-gui': 'https://esm.sh/lil-gui@0.21.0',
   'cannon-es': 'https://esm.sh/cannon-es@0.20.0',
   'simplex-noise': 'https://esm.sh/simplex-noise@4.0.3',
@@ -61,6 +65,8 @@ const ALLOWED_EXTERNAL_META: Record<string, { version: string; external?: string
   'framer-motion': { version: '12.0.0', external: 'react,react-dom' },
   zod: { version: '3.24.2' },
   three: { version: '0.184.0' },
+  '@react-three/fiber': { version: '9.1.2', external: 'react,react-dom,three' },
+  '@react-three/drei': { version: '10.0.7', external: 'react,react-dom,three,@react-three/fiber' },
   'lil-gui': { version: '0.21.0' },
   'cannon-es': { version: '0.20.0' },
   'simplex-noise': { version: '4.0.3' },
@@ -1157,6 +1163,8 @@ export async function bundleVirtualReactProject(
     const usesThree = Array.from(usedExternals).some((p) => p === 'three' || p.startsWith('three/'));
     if (usesThree) {
       importMapObj.three = 'https://esm.sh/three@0.184.0';
+      importMapObj['three/webgpu'] = 'https://esm.sh/three@0.184.0/webgpu';
+      importMapObj['three/tsl'] = 'https://esm.sh/three@0.184.0/tsl';
       importMapObj['three/addons/'] = 'https://esm.sh/three@0.184.0/examples/jsm/';
       importMapObj['three/examples/jsm/'] = 'https://esm.sh/three@0.184.0/examples/jsm/';
     }

@@ -17,6 +17,7 @@ import {
   type GameDirectorPlan,
 } from './gameDirector.ts';
 import type { GameRuntimePreference } from './gameDevRouter.ts';
+import { routeEngineeringSkillRequest } from './engineeringSkillsRegistry.ts';
 
 export type TargetStack = 'react-ts' | 'static-web';
 
@@ -168,6 +169,29 @@ export interface ProjectContextSummary {
   riskHints: string[];
 }
 
+export interface EngineeringAutoPlan {
+  skillTrack: '100x-engineer' | 'gamedev';
+  primarySkillId: string;
+  workType: string;
+  activeSkills: string[];
+  activeSkillsCount: number;
+  verifyEnabled: boolean;
+  judgeRounds: number;
+  soloMode: boolean;
+  referenceDocs: string[];
+  reasons: string[];
+}
+
+export interface ThreeLayerArchitectureStatus {
+  active: boolean;
+  mode: 'auto';
+  layers: ['BUILDER_ENGINE', 'RUNTIME_ENGINE', 'ENGINEERING_ENGINE'];
+  skillTrack: '100x-engineer' | 'gamedev';
+  independentJudgeActive: boolean;
+  autoRepairEnabled: boolean;
+  regressionGuardEnabled: boolean;
+}
+
 export interface OrchestrationPlan {
   targetStack: TargetStack;
   stackReason: string;
@@ -176,6 +200,8 @@ export interface OrchestrationPlan {
   planSteps: string[];
   systemInstruction: string;
   gamePlan?: GameDirectorPlan;
+  engineeringPlan?: EngineeringAutoPlan;
+  threeLayerArchitecture: ThreeLayerArchitectureStatus;
 }
 
 export interface StackRecommendation {
@@ -241,6 +267,18 @@ export function recommendTargetStack(
     return {
       stack: 'react-ts',
       reason: 'Rekomendasi terbaik: React + TypeScript agar manajemen state, komponen modular, dan skalabilitas aplikasi lebih rapi.',
+    };
+  }
+
+  // Games default automatically to Three.js (React + TypeScript) unless explicitly 2D HTML/vanilla
+  const explicitStatic2dGame =
+    /\b(html\s*murni|html\s*biasa|html\s*statis|tanpa\s*react|vanilla\s*js|canvas[- ]?2d|2d\b|flappy|snake|tetris|pong|tic[- ]?tac[- ]?toe|game\s*(?:sederhana|canvas|2d))\b/i.test(
+      text
+    ) && !/\b(three\.?js|webgl|3d|webgpu)\b/i.test(text);
+  if (isGameDevelopmentPrompt(text) && !explicitStatic2dGame) {
+    return {
+      stack: 'react-ts',
+      reason: 'Stack otomatis Game: React + TypeScript + Three.js r184 WebGL (auto-skill aktif).',
     };
   }
 
@@ -560,6 +598,7 @@ export function orchestrateBuildRequest(params: {
       );
     const preserveStatic =
       context.stack === 'static-web' &&
+      !(params.forceGameMode && gamePlan.runtimeMode === 'threejs-3d') &&
       !/\b(migra\w*|convert|konversi|ubah ke react|pakai react|three\.?js|webgl|3d)\b/i.test(
         params.prompt || ''
       );
@@ -574,11 +613,15 @@ export function orchestrateBuildRequest(params: {
       targetStack,
       context,
     });
-    const totalSkillsCount = gamePlan.unifiedSkills?.totalSkills ?? 142;
-    const stackReason = `Track Game Dev: mengaktifkan ${gamePlan.genreLabel} (${gamePlan.runtimeMode}, ${gamePlan.complexity}) dengan ${totalSkillsCount} skill game dev (termasuk 92+ & 3 pack Three.js GitHub) terpisah dari 100x Engineer.`;
+    const totalSkillsCount = gamePlan.unifiedSkills?.totalSkills ?? 143;
+    const stackReason = `Track Game Dev: mengaktifkan ${gamePlan.genreLabel} (${gamePlan.runtimeMode}, ${gamePlan.complexity}) dengan ${totalSkillsCount} skill game dev (termasuk 92+, 3 pack Three.js GitHub & World-Taste) terpisah dari 100x Engineer.`;
     const planSteps = [
       ...gamePlan.tasks.map((t) => `[${t.skillId}] ${t.title}`),
+      ...(gamePlan.worldTaste?.enabled
+        ? [`[world-taste] Visual Quality Engineering 3D aktif (${gamePlan.worldTaste.directionName})`]
+        : []),
       `[unified-gamedev-suite] Track Game Dev aktif (${totalSkillsCount} skill game dev · web builder terpisah)`,
+      '[three-layer] Layer 1 Builder -> Layer 2 Runtime -> Layer 3 QA/Judge/Auto-Repair aktif otomatis',
     ];
     const systemInstruction =
       targetStack === 'static-web'
@@ -592,11 +635,38 @@ export function orchestrateBuildRequest(params: {
       planSteps,
       systemInstruction,
       gamePlan,
+      threeLayerArchitecture: {
+        active: true,
+        mode: 'auto',
+        layers: ['BUILDER_ENGINE', 'RUNTIME_ENGINE', 'ENGINEERING_ENGINE'],
+        skillTrack: 'gamedev',
+        independentJudgeActive: true,
+        autoRepairEnabled: true,
+        regressionGuardEnabled: true,
+      },
     };
   }
 
   const recommendation = recommendTargetStack(params.prompt, context);
   const targetStack = recommendation.stack;
+  const engRoute = routeEngineeringSkillRequest({
+    prompt: params.prompt,
+    currentFiles: params.currentFiles,
+    errorContext: params.errorContext,
+  });
+  const activeEngSkills = [engRoute.primarySkillId, ...engRoute.companionSkillIds];
+  const engineeringPlan: EngineeringAutoPlan = {
+    skillTrack: '100x-engineer',
+    primarySkillId: engRoute.primarySkillId,
+    workType: engRoute.workType,
+    activeSkills: activeEngSkills,
+    activeSkillsCount: activeEngSkills.length,
+    verifyEnabled: engRoute.verifyEnabled,
+    judgeRounds: engRoute.judgeRounds,
+    soloMode: engRoute.soloMode,
+    referenceDocs: engRoute.referenceDocs,
+    reasons: engRoute.reasons,
+  };
 
   const specialists = selectSpecialists({
     prompt: params.prompt,
@@ -607,14 +677,14 @@ export function orchestrateBuildRequest(params: {
   });
 
   const planSteps = [
-    'Menganalisis konteks & kebutuhan proyek web/aplikasi',
-    `Track 100x Engineer aktif (terpisah dari skill Game Dev)`,
+    `[three-layer] Arsitektur 3-Layer aktif (Builder + Runtime + 100x Engineering Engine)`,
+    `[100x-engineer] Auto-Skill aktif (${activeEngSkills.length} skill AI 100x · mode ${engRoute.primarySkillId} · terpisah dari Game Dev)`,
     recommendation.reason,
     `Mengaktifkan spesialis: ${specialists.map((s) => s.name.replace(' Specialist', '')).join(', ')}`,
     targetStack === 'react-ts'
-      ? 'Menghasilkan kode modular React 19 + TypeScript'
-      : 'Menghasilkan kode HTML, CSS & JavaScript',
-    'Memvalidasi sintaks, import, dan keamanan output',
+      ? 'Menghasilkan kode modular React 19 + TypeScript siap pakai (unslop-text)'
+      : 'Menghasilkan kode HTML, CSS & JavaScript siap pakai (unslop-text)',
+    'Memvalidasi keamanan, build runtime, properti, regresi, & Independent AI Judge',
   ];
 
   const systemInstruction =
@@ -624,11 +694,21 @@ export function orchestrateBuildRequest(params: {
 
   return {
     targetStack,
-    stackReason: `Track 100x Engineer: ${recommendation.reason}`,
+    stackReason: `Track 100x Engineer (${activeEngSkills.length} skill AI aktif) · ${recommendation.reason}`,
     context,
     specialists,
     planSteps,
     systemInstruction,
+    engineeringPlan,
+    threeLayerArchitecture: {
+      active: true,
+      mode: 'auto',
+      layers: ['BUILDER_ENGINE', 'RUNTIME_ENGINE', 'ENGINEERING_ENGINE'],
+      skillTrack: '100x-engineer',
+      independentJudgeActive: engRoute.verifyEnabled && !engRoute.soloMode,
+      autoRepairEnabled: true,
+      regressionGuardEnabled: true,
+    },
   };
 }
 
@@ -771,7 +851,7 @@ export async function validateGeneratedOutput(params: {
 export function buildCompactRepairSystemInstruction(targetStack: TargetStack): string {
   const allowed =
     targetStack === 'react-ts'
-      ? 'react, react-dom/client, three, three/addons/*.js, lil-gui, cannon-es, simplex-noise, gsap, howler, stats.js, canvas-confetti, zustand, matter-js, lucide-react, clsx, tailwind-merge, date-fns, framer-motion, zod'
+      ? 'react, react-dom/client, three, three/addons/*.js, three/webgpu, three/tsl, @react-three/fiber, @react-three/drei, phaser, pixi.js, lil-gui, cannon-es, simplex-noise, gsap, howler, stats.js, canvas-confetti, zustand, matter-js, lucide-react, clsx, tailwind-merge, date-fns, framer-motion, zod'
       : 'Pure HTML/CSS/vanilla JS (and relative local files referenced from index.html).';
 
   return `You are NgeeVibe Debugging Specialist executing the ZERO MISSING MODULE & BUILD ERROR REPAIR LOOP (AUDIT -> DETECT -> DIAGNOSE -> REPAIR -> RECHECK).

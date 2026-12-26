@@ -17,6 +17,11 @@ import {
   type RequirementAnalysisResult,
   type RuntimeTarget,
 } from './engineeringContracts.ts';
+import {
+  buildWorldTastePromptAddendum,
+  planWorldTasteBuild,
+} from './worldTasteEngine.ts';
+import { isGameDevelopmentPrompt } from './gameDirector.ts';
 
 export const ALL_RUNTIME_TARGETS: RuntimeTarget[] = [
   'react-vite',
@@ -65,6 +70,12 @@ export function getAvailableMcpCapabilities(): McpToolCapability[] {
       purpose: 'Generasi model 3D, tekstur, dan audio SFX dengan fallback prosedural.',
       available: true,
     },
+    {
+      id: 'world_taste_engine',
+      name: 'World-Taste 3D Visual Quality Engine',
+      purpose: 'Art direction, terrain/water/foliage/lighting 3D, WebGPU->WebGL fallback & Visual Critic loop.',
+      available: true,
+    },
   ];
 }
 
@@ -92,8 +103,8 @@ export function detectRequestedRuntime(params: {
     }
     return 'threejs-3d';
   }
-  if (/\bphaser\b/.test(text)) return 'phaser-2d';
-  if (/\bpixi(?:\.?js)?\b/.test(text)) return 'pixijs-2d';
+  if (params.isGame !== false && /\bphaser\b/.test(text)) return 'phaser-2d';
+  if (params.isGame !== false && /\bpixi(?:\.?js)?\b/.test(text)) return 'pixijs-2d';
   if (/\b(laravel|php)\b/.test(text) || fileKeys.some((k) => k.endsWith('.php') || k === 'composer.json')) {
     return 'php-laravel';
   }
@@ -138,7 +149,10 @@ export function analyzeRequirements(params: {
   const requiresDatabase = /\b(database|db|sql|postgres|mysql|sqlite|firestore|prisma|drizzle|crud|tabel|riwayat|inventori|transaksi|simpan)\b/i.test(text);
   const requiresAuth = /\b(auth|login|register|signup|jwt|session|role|admin|rbac|pengguna)\b/i.test(text);
   const requiresApi = /\b(api|endpoint|rest|webhook|fetch|backend|server|proxy|websocket|sse)\b/i.test(text);
-  const requiresGameLoop = Boolean(params.isGame) || /\b(game|rpg|fps|racing|shooter|puzzle|platformer|3d|three\.?js|arcade)\b/i.test(text);
+  const requiresGameLoop =
+    params.isGame !== undefined
+      ? Boolean(params.isGame)
+      : isGameDevelopmentPrompt(params.prompt, params.currentFiles);
   const isFullstack = (requiresApi && requiresDatabase) || /\b(fullstack|full-stack|saas|erp|crm|pos|kasir|e-?commerce)\b/i.test(text);
 
   let projectCategory: ProjectCategory = 'website';
@@ -268,6 +282,13 @@ export function analyzeRequirements(params: {
   });
 
   const gamePackSummary = getGameSkillPackSummary();
+  const worldTastePlan = planWorldTasteBuild({
+    prompt: params.prompt,
+    currentFiles: params.currentFiles,
+    runtimeTarget,
+    engine: params.gameEngine,
+  });
+
   return {
     projectCategory,
     runtimeTarget,
@@ -295,6 +316,9 @@ export function analyzeRequirements(params: {
       : [skillRoute.primarySkillId, ...skillRoute.companionSkillIds],
     activeRuntimeCatalog: [...ALL_RUNTIME_TARGETS],
     activeGameSkillsCount: isGameTrack ? gamePackSummary.combinedActiveSkills : 0,
+    worldTasteEnabled: worldTastePlan.enabled,
+    worldTasteDirection: worldTastePlan.enabled ? worldTastePlan.artDirection.id : undefined,
+    worldTasteTechMode: worldTastePlan.enabled ? worldTastePlan.techMode : undefined,
   };
 }
 
@@ -338,13 +362,26 @@ export function buildLayer1SystemInstruction(params: {
 CRITICAL: Preserve working files already present in CURRENT PROJECT FILES and complete only the remaining/failing modules.`
       : '';
 
+  const worldTasteAddendum = params.requirements.worldTasteEnabled
+    ? buildWorldTastePromptAddendum(
+        planWorldTasteBuild({
+          prompt: `world-taste ${params.requirements.worldTasteDirection || ''} ${params.requirements.worldTasteTechMode || ''}`,
+          runtimeTarget: params.requirements.runtimeTarget,
+        })
+      )
+    : '';
+
   if (isGameTrack) {
     return `${params.baseSystemInstruction}
 
 ---
 NGEEVIBE GAME DEV BUILDER CONTRACT (SKILL TRACK: gamedev):
 - Skill Isolation: Strictly GAME DEV TRACK ONLY — 100x-engineer web/app skills are EXCLUDED for this build.
-- Category: ${params.requirements.projectCategory} | Target Runtime: ${params.requirements.runtimeTarget}
+- Category: ${params.requirements.projectCategory} | Target Runtime: ${params.requirements.runtimeTarget}${
+      params.requirements.worldTasteEnabled
+        ? ` | World-Taste Engine: ACTIVE (${params.requirements.worldTasteDirection}, ${params.requirements.worldTasteTechMode})`
+        : ''
+    }
 - Available Game Engines: threejs-3d, phaser-2d, pixijs-2d, canvas-2d
 - Native Engine Toolchains: ${nativeToolchainLine}
 - Architecture Layers: ${params.requirements.architecturePlan.layers.join(' -> ')}
@@ -359,7 +396,7 @@ STRICT GAME DEV DELIVERY REQUIREMENTS:
 - Use Three.js r184 (WebGL2/WebGL1 + RoomEnvironment + ACESFilmic + procedural PBR + Web Audio), Phaser 3.90, PixiJS v8 (preference: 'webgl'), or Canvas 2D cleanly with zero external 404 assets.
 - Enable WebGL context safely (detect software WebGL via renderer string only, handle webglcontextlost gracefully, support pointer lock for FPS/3D cameras).
 - Always generate zero-404 procedural assets (models/sprites, PBR CanvasTextures, Web Audio SFX) and expose window.__nvGame telemetry hook (getState, pause, resume, restart, toggleDebug).
-- Keep all imports, exports, casing, and entry files 100% consistent so pre-build audit and runtime bundle pass on first run.${continuationBlock}`;
+- Keep all imports, exports, casing, and entry files 100% consistent so pre-build audit and runtime bundle pass on first run.${worldTasteAddendum}${continuationBlock}`;
   }
 
   const primaryEngExcerpt = getEngineeringSkillPromptExcerpt(activeEngMode, 750);
@@ -380,7 +417,11 @@ STRICT GAME DEV DELIVERY REQUIREMENTS:
 ---
 NGEEVIBE LAYER-1 BUILDER ENGINE CONTRACT (SKILL TRACK: 100x-engineer):
 - Skill Isolation: Strictly 100x-ENGINEER WEB & APPS TRACK ONLY — Game Dev skills are EXCLUDED for this build.
-- Category: ${params.requirements.projectCategory} | Target Runtime: ${params.requirements.runtimeTarget} | 100x Mode: ${activeEngMode}
+- Category: ${params.requirements.projectCategory} | Target Runtime: ${params.requirements.runtimeTarget} | 100x Mode: ${activeEngMode}${
+    params.requirements.worldTasteEnabled
+      ? ` | World-Taste 3D: ACTIVE (${params.requirements.worldTasteDirection})`
+      : ''
+  }
 - Available Multi-Runtime Catalog (${ALL_RUNTIME_TARGETS.length} runtimes): ${runtimeCatalogLine}
 - Native Engine Toolchains: ${nativeToolchainLine}
 - Architecture Layers: ${params.requirements.architecturePlan.layers.join(' -> ')}
@@ -397,5 +438,5 @@ STRICT DELIVERY REQUIREMENTS:
 - Use the 100x-engineer workflow to build clean, production-grade web apps, dashboards, SaaS, APIs, or mobile-ready PWAs (defaulting to React 19 + TypeScript + Vite; supporting Next.js, Vue Vite, Node API, Python, PHP-Laravel, and static web when requested).
 - Build REAL, interactive, end-to-end working logic — NEVER emit dead buttons, empty handlers, or mockup-only placeholders.
 - Keep UI copy crisp, plain, and specific (unslop-text discipline: no generic AI hype or filler text).
-- Keep all imports, exports, casing, and entry files 100% consistent so pre-build audit and runtime bundle pass on first run.${skill100xGuidanceBlock}${continuationBlock}`;
+- Keep all imports, exports, casing, and entry files 100% consistent so pre-build audit and runtime bundle pass on first run.${skill100xGuidanceBlock}${worldTasteAddendum}${continuationBlock}`;
 }

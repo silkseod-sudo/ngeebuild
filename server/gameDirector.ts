@@ -18,6 +18,11 @@ import {
   type GameRuntimePreference,
   type SmartGameRouteResult,
 } from './gameDevRouter.ts';
+import {
+  buildWorldTastePromptAddendum,
+  planWorldTasteBuild,
+  type WorldTasteTechMode,
+} from './worldTasteEngine.ts';
 
 export type GameGenre =
   | 'horror-3d'
@@ -74,6 +79,7 @@ export interface UnifiedGameSkillsSummary {
   cloudaiThreejsCount: number;
   fullstackThreejsCount: number;
   alton47ThreejsCount: number;
+  worldTasteCount: number;
   allActive: boolean;
   skillsByCategory: Record<string, number>;
   activeCatalog: Array<{ id: string; name: string; packId: string; category: string }>;
@@ -89,6 +95,14 @@ export interface GameDirectorPlan {
   skillReasons: Record<string, string>;
   unifiedSkills?: UnifiedGameSkillsSummary;
   smartRoute?: SmartGameRouteResult;
+  worldTaste?: {
+    enabled: boolean;
+    matchedCategory: string;
+    directionId: string;
+    directionName: string;
+    techMode: WorldTasteTechMode;
+    dials: { realism: number; density: number; life: number };
+  };
   designDisciplines?: string[];
   designDisciplineNotes?: Record<string, string>;
   workflowStages?: GameWorkflowStage[];
@@ -107,7 +121,83 @@ export interface GameDirectorPlan {
 }
 
 const GAME_INTENT_REGEX =
-  /\b(game|permainan|gim|three\.?js|phaser|pixi\.?js|godot|unity|unreal|bevy|ebitengine|defold|love2d|pygame|roblox|webgl|grafis\s+3d|3d\s+grafis|3d\s+(?:game|horror|racing|adventure|shooter|fps|tps|rpg|world|puzzle|survival|platformer)|2d\s+(?:game|platformer|arcade|shooter|puzzle)|horror\s+3d|balapan|racing|drift|fps|tps|shooter|tembak|survival|bertahan\s+hidup|rpg|quest|dungeon|monster\s+ai|enemy\s+ai|endless\s+runner|platformer|open[- ]world|multiplayer|arcade|puzzle|simulasi\s+3d|flappy|snake|tetris|roguelike|tower\s+defense|inventory|boss\s+fight|npc|checkpoint|level\s+\d|build\s+game|bikin\s+game|membuat\s+game|92\s*skill|142\s*skill|semua\s*skill|seluruh\s*skill|maksimalkan.*skill|skill\s*game)\b/i;
+  /\b(game|permainan|gim|three\.?js|phaser|pixi\.?js|godot|unity|unreal|bevy|ebitengine|defold|love2d|pygame|roblox|webgl|webgpu|world[- ]?taste|grafis\s+3d|3d\s+grafis|3d\s+(?:game|horror|racing|adventure|shooter|fps|tps|rpg|world|puzzle|survival|platformer|simulator|environment|landscape|cinematic)|2d\s+(?:game|platformer|arcade|shooter|puzzle)|horror\s+3d|balapan|racing|drift|driving\s+simulator|first[- ]person\s+shooter|third[- ]person\s+shooter|shooter|tembak|survival|bertahan\s+hidup|rpg|quest|dungeon|monster\s+ai|enemy\s+ai|endless\s+runner|platformer|open[- ]world|multiplayer\s+(?:game|arena|room)|arcade|puzzle\s+game|simulasi\s+3d|simulator\s+3d|flappy|snake|tetris|roguelike|tower\s+defense|boss\s+fight|npc\s+ai|build\s+game|bikin\s+game|membuat\s+game|92\s*skill|142\s*skill|143\s*skill|(?:semua|seluruh|maksimalkan).*skill.*(?:game|three\.?js|phaser|pixi)|skill\s*game)\b|(?<!\b(?:optimasi|target|drop|rendah|low|high|naik|stabil|counter|cek|boost|monitor|fix|perbaiki|30|60|90|120|144)\s+)\bfps\b(?!\s*(?:drop|rendah|low|tinggi|counter|meter|cap|limit|lock|stabil|naik|turun|boost|optimasi|jelek|lag|patah))/i;
+
+const WEB_APP_INTENT_REGEX =
+  /\b(web\s*app|aplikasi\s*web|website|situs\s*web|landing\s*page|company\s*profile|profil\s*(?:perusahaan|bisnis|usaha|sekolah)|portofolio|portfolio|e-?commerce|toko\s*online|marketplace|saas|dashboard|dasbor|admin\s*panel|panel\s*admin|crm|erp|lms|pos|kasir|pembukuan|akuntansi|invoice|faktur|crud|manajemen\s*(?:stok|gudang|inventori|inventory|keuangan|karyawan|proyek|order|siswa|pasien|pelanggan|aset|data)|sistem\s*(?:informasi|manajemen|kasir|booking|reservasi|antrean|payroll|absensi|pembayaran|akademik)|blog|cms|portal|forum|formulir|rest\s*api|backend\s*api|next\.?js|vue|nuxt|laravel|php|fastapi|django|flask)\b/i;
+
+const WEB_CATALOG_ABOUT_GAMES_REGEX =
+  /\b(?:toko\s*online|e-?commerce|marketplace|katalog|portal|landing\s*page|company\s*profile|dashboard|admin|blog|review|ulasan|database|ensiklopedia|top[- ]?up|voucher|forum|berita)\s+(?:untuk\s+|tentang\s+)?(?:game|gaming|permainan)\b/i;
+
+const EXPLICIT_PLAYABLE_GAME_REGEX =
+  /\b(game|permainan|gim|phaser|pixi\.?js|godot|unity|unreal|bevy|ebitengine|defold|love2d|pygame|roblox|horror\s*3d|3d\s*(?:game|horror|racing|adventure|shooter|fps|tps|rpg|platformer|simulator)|2d\s*(?:game|platformer|arcade|shooter|puzzle)|balapan|racing|drift|driving\s+simulator|first[- ]person\s+shooter|third[- ]person\s+shooter|endless\s+runner|platformer|roguelike|tower\s+defense|flappy|snake|tetris|breakout|pong|boss\s+fight|monster\s+ai|enemy\s+ai|world[- ]?taste|build\s+game|bikin\s+game|membuat\s+game|92\s*skill|142\s*skill|143\s*skill|skill\s*game)\b/i;
+
+export type IntentTrackClassification = {
+  track: 'gamedev' | '100x-engineer';
+  isGame: boolean;
+  reason: string;
+};
+
+export function classifyWebVsGameIntent(
+  prompt: string,
+  existingFiles: Record<string, string> = {}
+): IntentTrackClassification {
+  const text = (prompt || '').trim();
+  const combinedFiles = Object.values(existingFiles).join('\n');
+  const hasStrongGameFileHook = /__GAME_TEST__|window\.__nvGame/i.test(combinedFiles);
+  const hasExistingGameEngineFiles =
+    /from\s+['"](?:three|phaser|pixi\.?js)['"]|three\/addons/i.test(combinedFiles);
+
+  const hasWebAppSignal = WEB_APP_INTENT_REGEX.test(text);
+  const isCatalogSiteAboutGames = WEB_CATALOG_ABOUT_GAMES_REGEX.test(text);
+  const hasPlayableGameSignal = EXPLICIT_PLAYABLE_GAME_REGEX.test(text);
+
+  if (hasStrongGameFileHook) {
+    return {
+      track: 'gamedev',
+      isGame: true,
+      reason: 'Proyek existing memiliki hook engine game (__nvGame / __GAME_TEST__).',
+    };
+  }
+
+  if (isCatalogSiteAboutGames) {
+    return {
+      track: '100x-engineer',
+      isGame: false,
+      reason: 'Permintaan membangun situs web / toko / portal bertema game (Track 100x Engineer Web).',
+    };
+  }
+
+  if (hasWebAppSignal && !hasPlayableGameSignal) {
+    return {
+      track: '100x-engineer',
+      isGame: false,
+      reason: 'Sinyal aplikasi web / website terdeteksi jelas (Track 100x Engineer + Arsitektur 3-Layer).',
+    };
+  }
+
+  if (GAME_INTENT_REGEX.test(text)) {
+    return {
+      track: 'gamedev',
+      isGame: true,
+      reason: 'Permintaan pengembangan game / simulasi / world 3D terdeteksi (Track Game Dev + 3-Layer).',
+    };
+  }
+
+  if (hasExistingGameEngineFiles && !hasWebAppSignal) {
+    return {
+      track: 'gamedev',
+      isGame: true,
+      reason: 'Proyek existing menggunakan Three.js / Phaser / PixiJS (Track Game Dev).',
+    };
+  }
+
+  return {
+    track: '100x-engineer',
+    isGame: false,
+    reason: 'Permintaan membangun web / web app (Track 100x Engineer + Arsitektur 3-Layer).',
+  };
+}
 
 const GENRE_RULES: Array<{
   genre: GameGenre;
@@ -256,12 +346,7 @@ const GENRE_RULES: Array<{
 ];
 
 export function isGameDevelopmentPrompt(prompt: string, existingFiles: Record<string, string> = {}): boolean {
-  if (GAME_INTENT_REGEX.test(prompt || '')) return true;
-  const combined = Object.values(existingFiles).join('\n');
-  if (/from\s+['"]three['"]|three\/addons|__GAME_TEST__|window\.__nvGame/i.test(combined)) {
-    return true;
-  }
-  return false;
+  return classifyWebVsGameIntent(prompt, existingFiles).isGame;
 }
 
 export function classifyGameRequest(
@@ -630,6 +715,7 @@ export function buildGameDirectorPlan(params: {
     cloudaiThreejsCount: unified.cloudaiThreejsCount,
     fullstackThreejsCount: unified.fullstackThreejsCount,
     alton47ThreejsCount: unified.alton47ThreejsCount,
+    worldTasteCount: unified.worldTasteCount,
     allActive: unified.activeSkills === unified.totalSkills,
     skillsByCategory: categories,
     activeCatalog: allSkills.map((s) => ({
@@ -639,6 +725,13 @@ export function buildGameDirectorPlan(params: {
       category: s.category,
     })),
   };
+
+  const wtPlan = planWorldTasteBuild({
+    prompt: params.prompt,
+    currentFiles: existing,
+    runtimeTarget: effectiveRuntimeMode === 'multi-runtime' ? 'threejs-3d' : effectiveRuntimeMode,
+    engine: smartRoute.engine,
+  });
 
   const now = Date.now();
 
@@ -652,6 +745,14 @@ export function buildGameDirectorPlan(params: {
     skillReasons: reasons,
     unifiedSkills,
     smartRoute,
+    worldTaste: {
+      enabled: wtPlan.enabled,
+      matchedCategory: wtPlan.matchedCategory,
+      directionId: wtPlan.artDirection.id,
+      directionName: wtPlan.artDirection.name,
+      techMode: wtPlan.techMode,
+      dials: wtPlan.artDirection.dials,
+    },
     designDisciplines: disciplines.ids,
     designDisciplineNotes: disciplines.notes,
     workflowStages,
@@ -670,10 +771,10 @@ export function buildGameDirectorPlan(params: {
         label: 'Rencana Game Director, Smart GameDev Router & 11-Tahap Game Loop dibuat',
         timestamp: now,
         fileCount: Object.keys(existing).length,
-        summary: `${info.label} (${smartRoute.engineLabel}, ${info.complexity}) · Seluruh ${unified.totalSkills} skill game dev aktif (${unified.threejsPackCount} Three.js + ${unified.awesomePackCount} specialist) · ${disciplines.ids.length} disiplin desain`,
+        summary: `${info.label} (${smartRoute.engineLabel}, ${info.complexity}) · Seluruh ${unified.totalSkills} skill game dev aktif (${unified.threejsPackCount} Three.js + ${unified.awesomePackCount} specialist${wtPlan.enabled ? ` · World-Taste: ${wtPlan.artDirection.name}` : ''}) · ${disciplines.ids.length} disiplin desain`,
       },
     ],
-    contextSummary: `Genre: ${info.label} | Engine: ${smartRoute.engineLabel} | Runtime: ${effectiveRuntimeMode} | SandboxExecutable: ${smartRoute.sandboxExecutable} | UnifiedSkills: ${unified.activeSkills}/${unified.totalSkills} Active | Sistem: ${info.systems.join(', ')}`,
+    contextSummary: `Genre: ${info.label} | Engine: ${smartRoute.engineLabel} | Runtime: ${effectiveRuntimeMode} | SandboxExecutable: ${smartRoute.sandboxExecutable} | UnifiedSkills: ${unified.activeSkills}/${unified.totalSkills} Active${wtPlan.enabled ? ` | WorldTaste: ${wtPlan.artDirection.id}` : ''} | Sistem: ${info.systems.join(', ')}`,
     createdAt: now,
     updatedAt: now,
   };
@@ -773,18 +874,26 @@ export function buildGameDirectorSystemInstruction(
 
   const designSection = buildDesignDisciplinePromptSection(plan.designDisciplines, false);
   const routerSection = plan.smartRoute
-    ? buildAwesomeSkillsPromptSection(plan.smartRoute, hasExistingFiles ? 12 : 42)
+    ? buildAwesomeSkillsPromptSection(plan.smartRoute, hasExistingFiles ? 16 : 48)
     : '';
-  const totalUnified = plan.unifiedSkills?.totalSkills || 142;
+  const totalUnified = plan.unifiedSkills?.totalSkills || 143;
+  const worldTasteAddendum = plan.worldTaste?.enabled
+    ? buildWorldTastePromptAddendum(
+        planWorldTasteBuild({
+          prompt: `world-taste ${plan.worldTaste.directionId} ${plan.worldTaste.techMode}`,
+          runtimeTarget: plan.runtimeMode === 'multi-runtime' ? 'threejs-3d' : plan.runtimeMode,
+        })
+      )
+    : '';
 
-  return `You are **NgeeVibe Multi-Engine Game Director** (powered by all ${totalUnified} unified game development skills across 5 verified skill packs: 10 Three.js Sandbox + 82 awesome-gamedev-agent-skills + 18 cloudai-x/threejs-skills + 18 full-stack-skills/threejs-skills + 14 alton47/threejs-skills + all 16 OpenAIGamesDesigner disciplines + 11-stage autonomous game loop).
+  return `You are **NgeeVibe Multi-Engine Game Director** (powered by all ${totalUnified} unified game development skills across 6 verified skill packs: 10 Three.js Sandbox + 82 awesome-gamedev-agent-skills + 18 cloudai-x/threejs-skills + 18 full-stack-skills/threejs-skills + 14 alton47/threejs-skills + World-Taste 3D Visual Quality Engine + all 16 OpenAIGamesDesigner disciplines + 11-stage autonomous game loop).
 You engineer COMPLETE, PLAYABLE, high-craft games on the BEST target engine (or MULTIPLE runtimes simultaneously when requested: Three.js r184, Phaser 3.90, PixiJS v8, HTML5 Canvas 2D; plus native toolchains Godot 4, Unity, Unreal Engine 5, Bevy, Ebitengine, Defold, LÖVE 2D, pygame-ce, or Roblox Luau). Every active skill below MUST be visibly implemented in real code — never treated as decorative metadata.
 
 ${totalUnified}-SKILL UNIFIED GAMEDEV SUITE STATUS (also covers legacy 92-SKILL UNIFIED GAMEDEV SUITE STATUS):
 - Total Skills Active: ${totalUnified} / ${totalUnified} (100% verified, zero security blocks)
 - Active Target Engine: ${plan.smartRoute?.engineLabel || targetEngine} (id=${targetEngine}, SandboxExecutable=${Boolean(plan.smartRoute?.sandboxExecutable)})
 - 10 Three.js Sandbox Core Skills: threejs-game-director, threejs-gameplay-systems, threejs-aaa-graphics-builder, threejs-aaa-vfx-builder, threejs-game-ui-designer, threejs-debug-profiler, threejs-qa-release, threejs-3d-generator, threejs-image-generator, threejs-audio-generator.
-- 50 Specialized Three.js Community Skills (CloudAI-X 18 + Full-Stack 18 + Alton47 14): threejs-fundamentals, threejs-geometry, threejs-materials, threejs-lighting, threejs-shaders, threejs-animation, threejs-textures, threejs-interaction, threejs-postprocessing, threejs-audio, threejs-physics, threejs-performance, threejs-loaders, threejs-labels, threejs-camera, threejs-controls, threejs-math, threejs-objects, threejs-renderers, threejs-scenes, threejs-node-tsl, threejs-core, alton47-threejs-shaders, alton47-threejs-lighting, etc.
+- 51 Specialized Three.js & 3D World Skills (CloudAI-X 18 + Full-Stack 18 + Alton47 14 + World-Taste 1): threejs-fundamentals, threejs-geometry, threejs-materials, threejs-lighting, threejs-shaders, threejs-animation, threejs-textures, threejs-interaction, threejs-postprocessing, threejs-audio, threejs-physics, threejs-performance, threejs-loaders, threejs-labels, threejs-camera, threejs-controls, threejs-math, threejs-objects, threejs-renderers, threejs-scenes, threejs-node-tsl, threejs-core, alton47-threejs-shaders, alton47-threejs-lighting, world-taste.
 - 16 Game Design & Engineering Disciplines: shader-programming, game-visuals, camera-systems, game-feel, physics-tuning, procedural-gen, audio-design, game-ui-ux, game-ai, ai-behavior-trees-utility-ai, level-design, save-systems, input-systems, create-game-assets, dialogue-systems, performance-optimization.
 - 10 Genre Blueprints: fps-shooter, rpg, survival-crafting, platformer, roguelike, tower-defense, puzzle, card-game, visual-novel.
 - 7 Web Engines & 3D Web Specialists: threejs-scene-setup, threejs-materials-lighting, threejs-gltf-loading, web-game-playtest, phaser-core, phaser-arcade-physics, pixijs-rendering.
@@ -811,7 +920,7 @@ ${skillExcerpts}
 MODE:
 ${modeNote}
 
-${engineRules}
+${engineRules}${worldTasteAddendum}
 
 OUTPUT FORMAT (STRICT — ENTRY-FIRST ORDER, NO markdown code fences around tags):
 ALWAYS emit the core entry files FIRST in this exact order so the project is ALWAYS runnable even on tight output budgets:
@@ -853,6 +962,8 @@ if (container) {
 ALLOWED EXTERNAL PACKAGES (ONLY these may be imported):
 - react, react-dom/client
 - three, three/addons/*.js (e.g., three/addons/environments/RoomEnvironment.js, three/addons/controls/OrbitControls.js, three/addons/loaders/GLTFLoader.js)
+- three/webgpu, three/tsl (ONLY when accompanied by automatic THREE.WebGLRenderer fallback!)
+- @react-three/fiber, @react-three/drei (when using React Three Fiber scene architecture)
 - phaser, pixi.js
 - lil-gui, cannon-es, simplex-noise, gsap, howler, stats.js, canvas-confetti, zustand, matter-js, lucide-react, clsx, tailwind-merge
 

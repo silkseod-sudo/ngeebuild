@@ -55,7 +55,9 @@ import {
   getAssetGeneratorStatus,
   type GameAssetKind,
 } from './server/gameAssetGenerator.ts';
-import { buildGameDirectorPlan } from './server/gameDirector.ts';
+import { buildGameDirectorPlan, type GameDirectorPlan } from './server/gameDirector.ts';
+import type { EvidenceBuildReport } from './server/engineeringContracts.ts';
+import { buildContextAwareSuggestions } from './server/postBuildAdvisor.ts';
 import {
   getAllNativeToolchainsStatus,
   routeGameDevelopmentRequest,
@@ -272,99 +274,40 @@ if (container) {
 
 function parseSuggestions(
   raw: string,
-  context: { errorContext?: string; files: Record<string, string> }
+  context: {
+    prompt?: string;
+    errorContext?: string;
+    files: Record<string, string>;
+    targetStack?: 'react-ts' | 'static-web';
+    gamePlan?: GameDirectorPlan;
+    qaReport?: Awaited<ReturnType<typeof runGameQaSuite>>;
+    evidenceReport?: EvidenceBuildReport;
+    previousSuggestions?: string[];
+  }
 ): string[] {
-  let block =
-    extractTag(raw, 'suggestions') ||
-    extractTag(raw, 'suggestion') ||
-    extractTag(raw, 'rekomendasi');
-
-  // Also capture unclosed <suggestions> block if the model truncated near EOF
-  if (!block) {
-    const openMatch = raw.match(/<(?:suggestions|suggestion|rekomendasi)>([\s\S]*)$/i);
-    if (openMatch) {
-      block = openMatch[1].replace(/<\/(?:suggestions|suggestion|rekomendasi)>/gi, '').trim();
-    }
-  }
-
-  const parsed: string[] = [];
-  if (block) {
-    const seen = new Set<string>();
-    for (const line of block.split(/\r?\n/)) {
-      const cleaned = line
-        .trim()
-        .replace(/^(?:[-*•–—]|\d+[.)])\s+/, '')
-        .replace(/^["'`]+|["'`]+$/g, '')
-        .replace(/\*\*/g, '')
-        .trim();
-      if (cleaned.length < 8 || cleaned.length > 160) continue;
-      const key = cleaned.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      parsed.push(cleaned);
-      if (parsed.length >= 4) break;
-    }
-  }
-  if (parsed.length >= 3) return parsed;
-
-  const fallbackPool = buildServerFallbackSuggestions(context.files, context.errorContext);
-  const seen = new Set(parsed.map((s) => s.toLowerCase()));
-  for (const item of fallbackPool) {
-    if (parsed.length >= 3) break;
-    if (!seen.has(item.toLowerCase())) {
-      seen.add(item.toLowerCase());
-      parsed.push(item);
-    }
-  }
-  return parsed;
+  return buildContextAwareSuggestions({
+    rawModelText: raw,
+    prompt: context.prompt,
+    errorContext: context.errorContext,
+    files: context.files,
+    targetStack: context.targetStack,
+    gamePlan: context.gamePlan,
+    qaReport: context.qaReport,
+    evidenceReport: context.evidenceReport,
+    previousSuggestions: context.previousSuggestions,
+    maxCount: 3,
+  });
 }
 
 function buildServerFallbackSuggestions(
   files: Record<string, string>,
   errorContext?: string
 ): string[] {
-  if (errorContext) {
-    return [
-      'Tambahkan validasi form dan pesan error yang jelas',
-      'Tingkatkan tampilan responsif untuk layar ponsel',
-      'Tambahkan tombol reset dan konfirmasi sebelum hapus data',
-    ];
-  }
-
-  const src = Object.values(files).join('\n').toLowerCase();
-  const isGame = /canvas|requestanimationframe|skor|score|game\s*over|level/.test(src);
-  const isStore = /keranjang|cart|checkout|produk|harga|rp\s*\d|beli|order/.test(src);
-  const isDashboard = /dashboard|chart|grafik|statistik|tabel|table|kpi|laporan/.test(src);
-
-  const suggestions: string[] = [];
-  if (isGame) {
-    suggestions.push('Simpan skor tertinggi ke localStorage dan tampilkan papan peringkat');
-    suggestions.push('Tambahkan efek suara sederhana dan tombol mute di sudut layar');
-    suggestions.push('Tambahkan pilihan tingkat kesulitan dan mode pause');
-  } else if (isStore) {
-    suggestions.push('Tambahkan fitur keranjang belanja dengan hitung total dan diskon');
-    suggestions.push('Tambahkan pencarian produk, filter kategori, dan urutkan harga');
-    suggestions.push('Buat modal detail produk dan form checkout menuju WhatsApp');
-  } else if (isDashboard) {
-    suggestions.push('Tambahkan filter rentang waktu dan pencarian cepat di tabel data');
-    suggestions.push('Tambahkan tombol ekspor data ke CSV dan tampilan siap cetak');
-    suggestions.push('Tambahkan grafik tren interaktif dengan tooltip detail saat hover');
-  } else {
-    if (!src.includes('localstorage')) {
-      suggestions.push('Simpan data otomatis ke localStorage agar tidak hilang saat refresh');
-    }
-    if (!src.includes('dark') && !src.includes('prefers-color-scheme')) {
-      suggestions.push('Tambahkan mode gelap dengan tombol toggle di header');
-    }
-    if (!src.includes('filter') && !src.includes('search')) {
-      suggestions.push('Tambahkan fitur pencarian dan filter interaktif');
-    }
-    suggestions.push('Tambahkan animasi transisi halus dan feedback notifikasi toast');
-    suggestions.push('Optimalkan tampilan responsif untuk tablet dan ponsel');
-    suggestions.push('Tambahkan fitur ekspor data atau bagikan ringkasan hasil');
-  }
-
-  return suggestions.slice(0, 4);
+  return buildContextAwareSuggestions({
+    files,
+    errorContext,
+    maxCount: 3,
+  });
 }
 
 function writeSse(res: express.Response, payload: Record<string, unknown>) {
@@ -1526,6 +1469,8 @@ async function startServer() {
           entryFile: plan.context.entryFile,
         },
         ...(plan.gamePlan ? { gamePlan: plan.gamePlan } : {}),
+        ...(plan.engineeringPlan ? { engineeringPlan: plan.engineeringPlan } : {}),
+        threeLayerArchitecture: plan.threeLayerArchitecture,
       });
 
       writeSse(res, {
@@ -1534,9 +1479,13 @@ async function startServer() {
           ? `Melanjutkan dari checkpoint ${orchestrated.resumedCheckpoint.buildId} via ${providerId === 'bankai' ? 'BankAI' : 'Gemini'}...`
           : errorContext
             ? `Debugging Specialist mendiagnosis error via ${providerId === 'bankai' ? 'BankAI' : 'Gemini'} (${modelId})...`
-            : hasExistingFiles
-              ? `Merencanakan pembaruan ${plan.targetStack === 'react-ts' ? 'React + TS' : 'HTML/JS'} (${specialistBadges.length} spesialis)...`
-              : `AI memilih ${plan.targetStack === 'react-ts' ? 'React + TS' : 'HTML/JS'} · Merancang arsitektur...`,
+            : plan.gamePlan
+              ? `Auto 3-Layer + Stack ${plan.gamePlan.smartRoute?.engine === 'threejs' ? 'Three.js r184' : plan.gamePlan.runtimeMode} (${plan.targetStack === 'react-ts' ? 'React + TS' : 'HTML/JS'}) · ${plan.gamePlan.unifiedSkills?.totalSkills ?? 143} Auto-Skills aktif...`
+              : plan.engineeringPlan
+                ? `Auto 3-Layer + 100x Engineer (${plan.engineeringPlan.activeSkillsCount} Skill AI aktif · mode ${plan.engineeringPlan.primarySkillId}) · Stack ${plan.targetStack === 'react-ts' ? 'React + TS' : 'HTML/JS'}...`
+                : hasExistingFiles
+                  ? `Merencanakan pembaruan ${plan.targetStack === 'react-ts' ? 'React + TS' : 'HTML/JS'} (${specialistBadges.length} spesialis)...`
+                  : `AI memilih ${plan.targetStack === 'react-ts' ? 'React + TS' : 'HTML/JS'} · Merancang arsitektur...`,
       });
 
       let activeProviderId: 'bankai' | 'gemini' = providerId;
@@ -2192,11 +2141,6 @@ async function startServer() {
             .map((e) => `[${e.code}] ${e.message}`)
             .join(' | ')}. Gunakan tombol "Perbaiki Error Gate" atau coba bangun ulang.`;
 
-      const suggestions = parseSuggestions(fullText, {
-        errorContext,
-        files: mergedFiles,
-      });
-
       let qaReport: Awaited<ReturnType<typeof runGameQaSuite>> | undefined = undefined;
       if (plan.gamePlan) {
         try {
@@ -2230,6 +2174,16 @@ async function startServer() {
         });
         plan.gamePlan.updatedAt = Date.now();
       }
+
+      const suggestions = parseSuggestions(fullText, {
+        prompt,
+        errorContext,
+        files: mergedFiles,
+        targetStack: effectiveStack,
+        gamePlan: plan.gamePlan,
+        qaReport,
+        evidenceReport,
+      });
 
       writeSse(res, {
         type: 'done',
@@ -2581,11 +2535,20 @@ async function startServer() {
         fullText = interaction.output_text || '';
       }
 
-      const suggestions = parseSuggestions(fullText, { files: currentFiles }).slice(0, 3);
+      const suggestions = parseSuggestions(fullText, {
+        prompt: String(body.projectName || ''),
+        files: currentFiles,
+        previousSuggestions: Array.isArray(body.previousSuggestions) ? body.previousSuggestions : undefined,
+      }).slice(0, 3);
       res.json({ suggestions, source: 'ai' });
     } catch {
       res.json({
-        suggestions: buildServerFallbackSuggestions(currentFiles),
+        suggestions: buildContextAwareSuggestions({
+          prompt: String(body.projectName || ''),
+          files: currentFiles,
+          previousSuggestions: Array.isArray(body.previousSuggestions) ? body.previousSuggestions : undefined,
+          maxCount: 3,
+        }),
         source: 'fallback',
       });
     }

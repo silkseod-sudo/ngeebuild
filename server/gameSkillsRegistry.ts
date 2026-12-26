@@ -51,6 +51,15 @@ export const ALTON47_THREEJS_PACK_NAME = 'alton47/threejs-skills';
 export const ALTON47_THREEJS_PACK_VERSION = '1.0.0-7b8e256';
 export const ALTON47_THREEJS_SOURCE_COMMIT = '7b8e25638cff83a6be4926d8f05001022cc80ac3';
 
+export const WORLD_TASTE_ROOT = path.resolve(
+  __dirname,
+  '../game-skills/world-taste'
+);
+export const WORLD_TASTE_SKILL_DIR = path.join(WORLD_TASTE_ROOT, 'skills', 'world-taste');
+export const WORLD_TASTE_PACK_NAME = 'StarKnightt/world-taste';
+export const WORLD_TASTE_PACK_VERSION = '1.2.0-d135c01';
+export const WORLD_TASTE_SOURCE_COMMIT = 'd135c01a4473f4c97d7e41be03204b9cba41eed0';
+
 export const EXPECTED_GAME_SKILL_IDS = [
   'threejs-game-director',
   'threejs-gameplay-systems',
@@ -71,7 +80,8 @@ export type GameSkillPackId =
   | 'awesome-gamedev-agent-skills'
   | 'cloudai-threejs-skills'
   | 'fullstack-threejs-skills'
-  | 'alton47-threejs-skills';
+  | 'alton47-threejs-skills'
+  | 'world-taste-skills';
 
 export interface SkillSecurityFinding {
   severity: 'info' | 'warning' | 'critical';
@@ -140,6 +150,7 @@ const CATEGORY_PHASE_LABELS: Record<string, string> = {
   'threejs-r188-cloudai': 'Three.js r188 · CloudAI-X',
   'threejs-api-fullstack': 'Three.js API · Full-Stack',
   'threejs-pro-alton47': 'Three.js Shaders/Physics · Alton47',
+  'world-taste-3d': '3D World Building · World-Taste',
 };
 
 const SECURITY_RULES: Array<{
@@ -190,12 +201,14 @@ const awesomeSkillRegistry = new Map<string, GameSkillRecord>();
 const cloudaiSkillRegistry = new Map<string, GameSkillRecord>();
 const fullstackSkillRegistry = new Map<string, GameSkillRecord>();
 const alton47SkillRegistry = new Map<string, GameSkillRecord>();
+const worldTasteSkillRegistry = new Map<string, GameSkillRecord>();
 const skillDirIndex = new Map<string, string>();
 let threejsInitialized = false;
 let awesomeInitialized = false;
 let cloudaiInitialized = false;
 let fullstackInitialized = false;
 let alton47Initialized = false;
+let worldTasteInitialized = false;
 
 export function parseSkillFrontmatter(markdown: string): {
   name: string;
@@ -350,19 +363,25 @@ function inferSkillEnginesAndDimensions(
     engines.add('pixijs');
     engines.add('canvas-2d');
   }
+  if (skillId === 'world-taste' || category === 'world-taste-3d') {
+    engines.add('threejs');
+    engines.add('r3f');
+    engines.add('webgpu');
+  }
   if (engines.size === 0) {
     engines.add('cross-engine');
   }
 
   const dims = new Set<'2d' | '3d' | 'cross'>();
   if (
+    skillId !== 'world-taste' &&
     /\b2d\b|phaser|pixijs|tilemap|ebitengine|defold|love2d|pygame|platformer|visual-novel|card-game|tower-defense/.test(
       lower
     )
   ) {
     dims.add('2d');
   }
-  if (/\b3d\b|threejs|unreal|godot-3d|fps-shooter|roblox/.test(lower)) {
+  if (skillId === 'world-taste' || /\b3d\b|threejs|webgpu|react-three-fiber|unreal|godot-3d|fps-shooter|roblox/.test(lower)) {
     dims.add('3d');
   }
   if (dims.size === 0 || category === 'disciplines' || category === 'workflows') {
@@ -717,13 +736,48 @@ export function discoverAlton47ThreejsSkills(forceRescan = false): GameSkillReco
   return Array.from(alton47SkillRegistry.values());
 }
 
+export function discoverWorldTasteSkills(forceRescan = false): GameSkillRecord[] {
+  if (worldTasteInitialized && !forceRescan) {
+    return Array.from(worldTasteSkillRegistry.values());
+  }
+  if (!alton47Initialized || forceRescan) discoverAlton47ThreejsSkills(forceRescan);
+
+  const previousStatus = new Map<string, GameSkillRecord['status']>();
+  for (const [id, rec] of worldTasteSkillRegistry.entries()) {
+    previousStatus.set(id, rec.status);
+  }
+  worldTasteSkillRegistry.clear();
+
+  if (fs.existsSync(path.join(WORLD_TASTE_SKILL_DIR, 'SKILL.md'))) {
+    const rec = buildSkillRecord({
+      skillId: 'world-taste',
+      skillDir: WORLD_TASTE_SKILL_DIR,
+      relativeDir: 'world-taste/skills/world-taste',
+      packId: 'world-taste-skills',
+      packVersion: WORLD_TASTE_PACK_VERSION,
+      category: 'world-taste-3d',
+      license: 'MIT',
+      priority: 98,
+      previousStatus: previousStatus.get('world-taste'),
+    });
+    if (rec) {
+      worldTasteSkillRegistry.set('world-taste', rec);
+      skillDirIndex.set('world-taste', WORLD_TASTE_SKILL_DIR);
+    }
+  }
+
+  worldTasteInitialized = true;
+  return Array.from(worldTasteSkillRegistry.values());
+}
+
 export function discoverUnifiedGameSkills(forceRescan = false): GameSkillRecord[] {
   const primary = discoverGameSkills(forceRescan);
   const awesome = discoverAwesomeGameSkills(forceRescan);
   const cloudai = discoverCloudAiThreejsSkills(forceRescan);
   const fullstack = discoverFullstackThreejsSkills(forceRescan);
   const alton47 = discoverAlton47ThreejsSkills(forceRescan);
-  return [...primary, ...awesome, ...cloudai, ...fullstack, ...alton47];
+  const worldTaste = discoverWorldTasteSkills(forceRescan);
+  return [...primary, ...awesome, ...cloudai, ...fullstack, ...alton47, ...worldTaste];
 }
 
 export function getGameSkill(skillId: string): GameSkillRecord | null {
@@ -732,8 +786,10 @@ export function getGameSkill(skillId: string): GameSkillRecord | null {
   if (!cloudaiInitialized) discoverCloudAiThreejsSkills();
   if (!fullstackInitialized) discoverFullstackThreejsSkills();
   if (!alton47Initialized) discoverAlton47ThreejsSkills();
+  if (!worldTasteInitialized) discoverWorldTasteSkills();
   return (
     threejsSkillRegistry.get(skillId) ??
+    worldTasteSkillRegistry.get(skillId) ??
     cloudaiSkillRegistry.get(skillId) ??
     fullstackSkillRegistry.get(skillId) ??
     alton47SkillRegistry.get(skillId) ??
@@ -762,7 +818,7 @@ export function setGameSkillEnabled(
 
 export function readGameSkillFile(skillId: string, relativePath = 'SKILL.md'): string | null {
   if (!/^[a-z0-9-]+$/i.test(skillId)) return null;
-  if (!alton47Initialized) discoverUnifiedGameSkills();
+  if (!worldTasteInitialized) discoverUnifiedGameSkills();
 
   const skillDir =
     skillDirIndex.get(skillId) ?? ensureSafeChildPath(GAME_SKILLS_ROOT, skillId);
@@ -772,6 +828,10 @@ export function readGameSkillFile(skillId: string, relativePath = 'SKILL.md'): s
   const stat = fs.statSync(filePath);
   if (!stat.isFile() || stat.size > 250_000) return null;
   return fs.readFileSync(filePath, 'utf-8');
+}
+
+export function readWorldTasteReference(relativePath: string): string | null {
+  return readGameSkillFile('world-taste', relativePath);
 }
 
 export function readGameDevRouterDoc(relativePath = 'SKILL.md'): string | null {
@@ -827,7 +887,8 @@ export function getUnifiedGameSkillPackSummary() {
   const cloudai = discoverCloudAiThreejsSkills();
   const fullstack = discoverFullstackThreejsSkills();
   const alton47 = discoverAlton47ThreejsSkills();
-  const combined = [...primary, ...awesome, ...cloudai, ...fullstack, ...alton47];
+  const worldTaste = discoverWorldTasteSkills();
+  const combined = [...primary, ...awesome, ...cloudai, ...fullstack, ...alton47, ...worldTaste];
   const categories: Record<string, number> = {};
   for (const s of combined) {
     categories[s.category] = (categories[s.category] || 0) + 1;
@@ -841,6 +902,7 @@ export function getUnifiedGameSkillPackSummary() {
     cloudaiThreejsCount: cloudai.length,
     fullstackThreejsCount: fullstack.length,
     alton47ThreejsCount: alton47.length,
+    worldTasteCount: worldTaste.length,
     routerReady: fs.existsSync(path.join(AWESOME_GAMEDEV_ROUTER_ROOT, 'SKILL.md')),
     licensePresent: fs.existsSync(path.join(AWESOME_GAMEDEV_ROOT, 'LICENSE')),
     categories,
@@ -854,7 +916,8 @@ export function getGameSkillPackSummary() {
   const cloudai = discoverCloudAiThreejsSkills();
   const fullstack = discoverFullstackThreejsSkills();
   const alton47 = discoverAlton47ThreejsSkills();
-  const combined = [...skills, ...awesome.skills, ...cloudai, ...fullstack, ...alton47];
+  const worldTaste = discoverWorldTasteSkills();
+  const combined = [...skills, ...awesome.skills, ...cloudai, ...fullstack, ...alton47, ...worldTaste];
   return {
     packName: 'majidmanzarpour/threejs-game-skills',
     packVersion: GAME_SKILLS_PACK_VERSION,
@@ -905,6 +968,14 @@ export function getGameSkillPackSummary() {
         license: 'MIT',
         totalSkills: alton47.length,
         activeSkills: alton47.filter((s) => s.status === 'active').length,
+      },
+      {
+        packId: 'world-taste-skills',
+        packName: WORLD_TASTE_PACK_NAME,
+        sourceCommit: WORLD_TASTE_SOURCE_COMMIT,
+        license: 'MIT',
+        totalSkills: worldTaste.length,
+        activeSkills: worldTaste.filter((s) => s.status === 'active').length,
       },
     ],
   };

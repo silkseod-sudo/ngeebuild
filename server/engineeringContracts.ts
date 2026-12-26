@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import type { WorldTasteEvaluationReport } from './worldTasteEngine.ts';
 
 export type WorkflowStageName =
   | 'REQUIREMENT_ANALYSIS'
@@ -71,6 +72,9 @@ export interface RequirementAnalysisResult {
   activeEngineeringSkills?: string[];
   activeRuntimeCatalog?: RuntimeTarget[];
   activeGameSkillsCount?: number;
+  worldTasteEnabled?: boolean;
+  worldTasteDirection?: string;
+  worldTasteTechMode?: string;
 }
 
 export interface VerificationLedgerEntry {
@@ -205,6 +209,7 @@ export interface EvidenceBuildReport {
     missingErrorStatesCount: number;
     findings: string[];
   };
+  worldTasteReport?: WorldTasteEvaluationReport;
 }
 
 export interface BuildCheckpoint {

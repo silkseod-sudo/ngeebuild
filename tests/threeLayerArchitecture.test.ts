@@ -573,6 +573,7 @@ test('Skill tracks strictly separate 100x-engineer (web/apps) from Game Dev (2D/
   assert.equal(webBuild.requirements.skillTrack, '100x-engineer');
   assert.ok((webBuild.requirements.activeEngineeringSkills || []).length >= 1);
   assert.equal(webBuild.requirements.activeGameSkillsCount, 0);
+  assert.equal(webBuild.requirements.worldTasteEnabled, false);
   assert.ok(webBuild.layer1SystemInstruction.includes('SKILL TRACK: 100x-engineer'));
   assert.ok(webBuild.layer1SystemInstruction.includes('Game Dev skills are EXCLUDED'));
 
@@ -584,7 +585,8 @@ test('Skill tracks strictly separate 100x-engineer (web/apps) from Game Dev (2D/
   });
   assert.equal(gameBuild.requirements.skillTrack, 'gamedev');
   assert.equal((gameBuild.requirements.activeEngineeringSkills || []).length, 0);
-  assert.equal(gameBuild.requirements.activeGameSkillsCount, 142);
+  assert.equal(gameBuild.requirements.activeGameSkillsCount, 143);
+  assert.equal(gameBuild.requirements.worldTasteEnabled, true);
   assert.ok(gameBuild.layer1SystemInstruction.includes('SKILL TRACK: gamedev'));
   assert.ok(gameBuild.layer1SystemInstruction.includes('100x-engineer web/app skills are EXCLUDED'));
   assert.ok(!gameBuild.layer1SystemInstruction.includes('ACTIVE 100x-ENGINEER-SKILL MODE'));
@@ -639,3 +641,79 @@ test('Preview bridge tracks WebGL passively and published sandbox enables pointe
   );
   assert.ok(publishedView.includes('allow-pointer-lock'));
 });
+
+test('Auto Three-Layer Architecture + 100x-engineer AI skills for Web/Web Apps vs Game Dev intent disambiguation', async () => {
+  const { orchestrateBuildRequest } = await import('../server/aiOrchestrator.ts');
+  const { classifyWebVsGameIntent, isGameDevelopmentPrompt } = await import('../server/gameDirector.ts');
+
+  const webAppPrompts = [
+    'Buat aplikasi web manajemen inventory gudang dan checkpoint pengiriman logistik',
+    'Buat dashboard admin simulasi kredit KPR dan strategi promo SaaS',
+    'Buat landing page company profile modern dan portofolio agensi digital',
+    'Buat website e-commerce toko online game dan top-up voucher dengan keranjang belanja',
+    'Buat aplikasi kasir POS dengan approval level 2 admin dan laporan PDF',
+    'Buat landing page showcase produk 3D interaktif dengan sistem pemesanan',
+  ];
+
+  for (const prompt of webAppPrompts) {
+    const intent = classifyWebVsGameIntent(prompt, {});
+    assert.equal(intent.track, '100x-engineer', `Expected 100x-engineer track for: ${prompt}`);
+    assert.equal(intent.isGame, false, `Expected non-game classification for: ${prompt}`);
+    assert.equal(isGameDevelopmentPrompt(prompt, {}), false);
+
+    const plan = orchestrateBuildRequest({ prompt, currentFiles: {} });
+    assert.equal(plan.gamePlan, undefined, `Web prompt must not activate gamePlan: ${prompt}`);
+    assert.ok(plan.engineeringPlan, `Expected auto engineeringPlan for: ${prompt}`);
+    assert.equal(plan.engineeringPlan.skillTrack, '100x-engineer');
+    assert.equal(plan.engineeringPlan.activeSkillsCount, 15, `Expected all 15 100x AI skills active for: ${prompt}`);
+    assert.ok(plan.engineeringPlan.activeSkills.includes('100x-cook'));
+    assert.ok(plan.engineeringPlan.activeSkills.includes('unslop-text'));
+    assert.equal(plan.threeLayerArchitecture.active, true);
+    assert.equal(plan.threeLayerArchitecture.mode, 'auto');
+    assert.equal(plan.threeLayerArchitecture.skillTrack, '100x-engineer');
+    assert.deepEqual(plan.threeLayerArchitecture.layers, [
+      'BUILDER_ENGINE',
+      'RUNTIME_ENGINE',
+      'ENGINEERING_ENGINE',
+    ]);
+    assert.equal(plan.threeLayerArchitecture.independentJudgeActive, true);
+    assert.equal(plan.threeLayerArchitecture.autoRepairEnabled, true);
+    assert.equal(plan.threeLayerArchitecture.regressionGuardEnabled, true);
+
+    const built = prepareAutonomousBuild({
+      ownerId: `web_auto_${Date.now()}`,
+      projectId: 'proj_web_auto_100x',
+      prompt,
+      currentFiles: {},
+    });
+    assert.equal(built.requirements.skillTrack, '100x-engineer');
+    assert.equal((built.requirements.activeEngineeringSkills || []).length, 15);
+    assert.equal(built.requirements.activeGameSkillsCount, 0);
+    assert.ok(built.layer1SystemInstruction.includes('SKILL TRACK: 100x-engineer'));
+  }
+
+  const gamePrompts = [
+    'Buat game petualangan 3D di pulau kuno dengan teka-teki',
+    'Buat game horror 3D rumah tua dengan senter, inventory kunci, dan monster AI',
+    'Buat game platformer 2D pixel dengan Phaser dan koin',
+    'Buat environment landscape 3D pegunungan golden hour dengan Three.js dan WebGPU',
+  ];
+
+  for (const prompt of gamePrompts) {
+    const intent = classifyWebVsGameIntent(prompt, {});
+    assert.equal(intent.track, 'gamedev', `Expected gamedev track for: ${prompt}`);
+    assert.equal(intent.isGame, true, `Expected game classification for: ${prompt}`);
+
+    const plan = orchestrateBuildRequest({ prompt, currentFiles: {} });
+    assert.ok(plan.gamePlan, `Expected gamePlan for: ${prompt}`);
+    assert.equal(plan.engineeringPlan, undefined, `Game prompt must isolate 100x engineeringPlan: ${prompt}`);
+    assert.equal(plan.threeLayerArchitecture.active, true);
+    assert.equal(plan.threeLayerArchitecture.skillTrack, 'gamedev');
+  }
+
+  const cpRoot = path.resolve(process.cwd(), '.ngeevibe-checkpoints');
+  if (fs.existsSync(cpRoot)) {
+    fs.rmSync(cpRoot, { recursive: true, force: true });
+  }
+});
+
