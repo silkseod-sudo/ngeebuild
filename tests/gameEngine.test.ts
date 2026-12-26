@@ -136,12 +136,19 @@ test('bundleVirtualReactProject bundles pure Three.js src/main.ts entry with add
   assert.ok(res.html && res.html.includes('lil-gui'));
 });
 
-test('bundleVirtualReactProject bundles both Game Starter Templates cleanly', async () => {
-  assert.equal(GAME_STARTER_TEMPLATES.length, 2);
+test('bundleVirtualReactProject bundles all multi-engine Game Starter Templates cleanly', async () => {
+  assert.equal(GAME_STARTER_TEMPLATES.length, 4);
+  const runtimes = new Set(GAME_STARTER_TEMPLATES.map((t) => t.runtime));
+  assert.ok(runtimes.has('threejs-3d'));
+  assert.ok(runtimes.has('phaser-2d'));
+  assert.ok(runtimes.has('pixijs-2d'));
   for (const tpl of GAME_STARTER_TEMPLATES) {
     const res = await bundleVirtualReactProject(tpl.files);
     assert.equal(res.ok, true, `${tpl.id} bundle failed: ${(res.diagnostics || []).join('; ')}`);
     assert.ok(res.html && res.html.length > 500);
+    const qa = await runGameQaSuite({ files: tpl.files });
+    assert.equal(qa.failCount, 0, `${tpl.id} QA failed: ${qa.checks.filter((c) => c.status === 'fail').map((c) => `${c.id}: ${c.details}`).join('; ')}`);
+    assert.equal(qa.runtime, tpl.runtime, `${tpl.id} QA runtime mismatch`);
   }
 });
 
@@ -266,7 +273,7 @@ test('all 10 game dev skills are included in director prompt and reachable', () 
     prompt:
       'Buat game horror 3D di rumah kosong dengan suasana gelap, monster AI, inventory, tekstur dinding kayu, suara langkah kaki, efek partikel kabut, 5 level lengkap',
   });
-  assert.equal(aaaPlan.selectedSkills.length, 9);
+  assert.equal(aaaPlan.selectedSkills.length, 10);
   const sys = buildGameDirectorSystemInstruction(aaaPlan, false);
   for (const skillId of aaaPlan.selectedSkills) {
     assert.ok(
@@ -530,6 +537,43 @@ test('missing-entry detection and entry-first Game Director order prevent incomp
   const idxEngine = sys.indexOf('<file path="src/game/engine.ts">');
   assert.ok(idxMain > 0 && idxApp > idxMain && idxEngine > idxApp, 'Expected entry-first order: main -> App -> engine');
   assert.ok(!sys.includes('<file path="src/game/random.ts">'));
+});
+
+test('multi-engine Game Director and compatibility audit support Phaser, PixiJS v8, and native engines', async () => {
+  const { auditEngineCompatibility } = await import('../server/gameQaEngine.ts');
+
+  const phaserPlan = buildGameDirectorPlan({ prompt: 'Buat game platformer 2D dengan Phaser 3 dan physics arcade' });
+  assert.equal(phaserPlan.smartRoute?.engine, 'phaser');
+  const phaserSys = buildGameDirectorSystemInstruction(phaserPlan, false);
+  assert.ok(phaserSys.includes('PHASER 3.90 MULTI-ENGINE 2D STANDARDS'));
+  assert.ok(phaserSys.includes('Multi-Engine Game Director'));
+
+  const pixiPlan = buildGameDirectorPlan({ prompt: 'Buat game space shooter 2D dengan PixiJS v8' });
+  assert.equal(pixiPlan.smartRoute?.engine, 'pixijs');
+  const pixiSys = buildGameDirectorSystemInstruction(pixiPlan, false);
+  assert.ok(pixiSys.includes('PIXIJS v8 MULTI-ENGINE 2D RENDERER STANDARDS'));
+
+  const godotPlan = buildGameDirectorPlan({ prompt: 'Buat game RPG 2D dengan Godot 4 dan GDScript' });
+  assert.equal(godotPlan.smartRoute?.engine, 'godot');
+  const godotSys = buildGameDirectorSystemInstruction(godotPlan, false);
+  assert.ok(godotSys.includes('NATIVE ENGINE (GODOT ENGINE 4.X) STANDARDS'));
+
+  const pixiLegacy = auditEngineCompatibility({
+    'src/main.ts': "import * as PIXI from 'pixi.js'; const app = new PIXI.Application({ view: canvas });",
+  });
+  assert.equal(pixiLegacy.engine, 'pixijs');
+  assert.equal(pixiLegacy.compatible, false);
+
+  const pixiV8 = auditEngineCompatibility({
+    'src/main.ts': "import { Application } from 'pixi.js'; const app = new Application(); await app.init({}); app.destroy(true);",
+  });
+  assert.equal(pixiV8.engine, 'pixijs');
+  assert.equal(pixiV8.compatible, true);
+
+  assert.equal(auditEngineCompatibility({ 'project.godot': '[application]', 'main.gd': 'extends Node' }).engine, 'godot');
+  assert.equal(auditEngineCompatibility({ 'Assets/Player.cs': 'using UnityEngine; class Player : MonoBehaviour {}' }).engine, 'unity');
+  assert.equal(auditEngineCompatibility({ 'MyGame.uproject': '{}', 'Source/Hero.h': 'UCLASS() class AHero {};' }).engine, 'unreal');
+  assert.equal(auditEngineCompatibility({ 'Cargo.toml': '[dependencies]\nbevy = "0.15"', 'src/main.rs': 'fn main() { App::new(); }' }).engine, 'bevy');
 });
 
 

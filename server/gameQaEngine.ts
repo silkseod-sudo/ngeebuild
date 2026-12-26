@@ -49,7 +49,7 @@ export interface GameQaReport {
   checks: QaCheckItem[];
   scorecard: VisualScorecardCategory[];
   scorecardAverage: number;
-  runtime: 'threejs-3d' | 'canvas-2d' | 'web';
+  runtime: 'threejs-3d' | 'phaser-2d' | 'pixijs-2d' | 'canvas-2d' | 'web';
   recommendations: string[];
   generatedAt: number;
 }
@@ -77,7 +77,15 @@ export async function runGameQaSuite(params: {
     isPhaser ||
     isPixi ||
     (!isThree && /getContext\s*\(\s*['"]2d['"]\s*\)|requestAnimationFrame/.test(combined));
-  const runtime: GameQaReport['runtime'] = isThree ? 'threejs-3d' : isCanvas2d ? 'canvas-2d' : 'web';
+  const runtime: GameQaReport['runtime'] = isThree
+    ? 'threejs-3d'
+    : isPhaser
+      ? 'phaser-2d'
+      : isPixi
+        ? 'pixijs-2d'
+        : isCanvas2d
+          ? 'canvas-2d'
+          : 'web';
 
   const checks: QaCheckItem[] = [];
   const recommendations: string[] = [];
@@ -186,27 +194,45 @@ export async function runGameQaSuite(params: {
     });
   }
 
-  // 6. Browser Runtime & WebGL Safety
-  const hasDispose = !isThree || /dispose\s*\(/.test(combined);
+  // 6. Browser Runtime & Lifecycle Safety (multi-engine: Three.js / Phaser / PixiJS / Canvas 2D)
+  const hasDispose = isThree
+    ? /dispose\s*\(/.test(combined)
+    : isPhaser || isPixi
+      ? /destroy\s*\(|dispose\s*\(/.test(combined)
+      : true;
   const hasDeltaClamp =
-    !isThree && !isCanvas2d
+    isPhaser
       ? true
-      : /Math\.min\s*\([^;\n]{1,80}\b0\.0[3-8]\b|Math\.min\s*\([^;\n]{1,80}\b(?:dt|delta|deltaSeconds)\b/i.test(
-          runtimeCombined
-        );
+      : !isThree && !isCanvas2d
+        ? true
+        : /Math\.min\s*\([^;\n]{1,80}\b0\.0[3-8]\b|Math\.min\s*\([^;\n]{1,80}\b(?:dt|delta|deltaSeconds)\b/i.test(
+            runtimeCombined
+          );
   checks.push({
     id: 'runtime_lifecycle',
     step: 6,
-    name: 'Runtime & Lifecycle WebGL',
-    status: !isThree ? 'pass' : hasDispose && hasDeltaClamp ? 'pass' : 'warn',
-    details: !isThree
+    name: isThree ? 'Runtime & Lifecycle WebGL' : isPhaser ? 'Runtime & Lifecycle Phaser' : isPixi ? 'Runtime & Lifecycle PixiJS' : 'Runtime & Lifecycle',
+    status: !isThree && !isPhaser && !isPixi ? 'pass' : hasDispose && hasDeltaClamp ? 'pass' : 'warn',
+    details: !isThree && !isPhaser && !isPixi
       ? 'Lifecycle runtime standar aktif.'
-      : hasDispose && hasDeltaClamp
-        ? 'Cleanup dispose() dan clamp delta timestep terdeteksi.'
-        : `Perhatian: dispose()=${hasDispose}, deltaClamp=${hasDeltaClamp}.`,
+      : isPhaser
+        ? hasDispose
+          ? 'Cleanup game.destroy() Phaser terdeteksi.'
+          : 'Tambahkan game.destroy(true) saat unmount komponen React.'
+        : isPixi
+          ? hasDispose && hasDeltaClamp
+            ? 'Cleanup app.destroy() dan clamp delta PixiJS terdeteksi.'
+            : `Perhatian PixiJS: destroy()=${hasDispose}, deltaClamp=${hasDeltaClamp}.`
+          : hasDispose && hasDeltaClamp
+            ? 'Cleanup dispose() dan clamp delta timestep terdeteksi.'
+            : `Perhatian: dispose()=${hasDispose}, deltaClamp=${hasDeltaClamp}.`,
     fixHint: isThree && (!hasDispose || !hasDeltaClamp)
       ? 'Tambahkan renderer.dispose(), cancelAnimationFrame, dan clamp dt <= 0.05 detik.'
-      : undefined,
+      : isPhaser && !hasDispose
+        ? 'Tambahkan game.destroy(true) pada cleanup useEffect.'
+        : isPixi && (!hasDispose || !hasDeltaClamp)
+          ? 'Tambahkan app.destroy(true, { children: true }) dan clamp dt <= 0.05 detik.'
+          : undefined,
   });
 
   // 7. Console error detection
@@ -261,7 +287,7 @@ export async function runGameQaSuite(params: {
   });
 
   // 10. Interaction & Deterministic Test Hooks
-  const hasControls = /keydown|addEventListener\s*\(\s*['"]pointer|touchstart|gamepadconnected/i.test(combined);
+  const hasControls = /keydown|addEventListener\s*\(\s*['"]pointer|touchstart|gamepadconnected|createCursorKeys|input\.keyboard|onPointerDown/i.test(combined);
   const hasSeededRng = /mulberry32|seed|random\s*\(/i.test(combined) && !/Math\.random/.test(files['src/game/random.ts'] || '');
   const hasTestHook = /__nvGame|__GAME_TEST__/.test(combined);
   checks.push({
@@ -349,29 +375,36 @@ export async function runGameQaSuite(params: {
 }
 
 export interface EngineCompatibilityReport {
-  engine: 'threejs' | 'phaser' | 'ebitengine' | 'generic';
+  engine: 'threejs' | 'phaser' | 'pixijs' | 'ebitengine' | 'godot' | 'unity' | 'unreal' | 'bevy' | 'generic';
   compatible: boolean;
   issues: string[];
   warnings: string[];
 }
 
 export function auditEngineCompatibility(files: Record<string, string>): EngineCompatibilityReport {
+  const keys = Object.keys(files || {}).map((k) => k.toLowerCase());
   const combined = Object.values(files || {}).join('\n');
   const issues: string[] = [];
   const warnings: string[] = [];
 
   const isThree = /from\s+['"]three['"]|three\/addons|THREE\./.test(combined);
   const isPhaser = /from\s+['"]phaser['"]|Phaser\.Game/.test(combined);
+  const isPixi = /from\s+['"]pixi\.js['"]|new\s+(?:PIXI\.)?Application/.test(combined);
   const isEbiten = /github\.com\/hajimehoshi\/ebiten\/v2/.test(combined);
+  const isGodot = keys.some((k) => k === 'project.godot' || k.endsWith('/project.godot') || k.endsWith('.gd'));
+  const isUnity = keys.some((k) => k.includes('projectsettings/projectversion.txt')) || (keys.some((k) => k.startsWith('assets/')) && /MonoBehaviour|ScriptableObject/.test(combined));
+  const isUnreal = keys.some((k) => k.endsWith('.uproject')) || /\bUCLASS\s*\(/.test(combined);
+  const isBevy = keys.some((k) => k.endsWith('cargo.toml')) && /\bbevy\b/.test(combined);
 
   if (isThree) {
-    if (!/outputColorSpace\s*=\s*THREE\.SRGBColorSpace/.test(combined)) {
-    }
     if (/outputEncoding\s*=\s*THREE\.sRGBEncoding/.test(combined)) {
       issues.push('Three.js r184 legacy outputEncoding ditemukan; gunakan renderer.outputColorSpace = THREE.SRGBColorSpace.');
     }
-    if (/BoxBufferGeometry/.test(combined)) {
-      issues.push('Three.js r184 legacy BoxBufferGeometry ditemukan; gunakan BoxGeometry.');
+    if (/(?:Box|Sphere|Plane|Cylinder)BufferGeometry/.test(combined)) {
+      issues.push('Three.js r184 legacy *BufferGeometry ditemukan; gunakan BoxGeometry/SphereGeometry/PlaneGeometry/CylinderGeometry.');
+    }
+    if (!/dispose\s*\(/.test(combined)) {
+      warnings.push('Pastikan dispose() dipanggil saat unmount untuk mencegah memory leak WebGL.');
     }
     return {
       engine: 'threejs',
@@ -388,8 +421,29 @@ export function auditEngineCompatibility(files: Record<string, string>): EngineC
     if (/Phaser\.Scale\.FIT/.test(combined)) {
       warnings.push('Pastikan scale mode Phaser merespons perubahan ukuran viewport mobile/desktop.');
     }
+    if (!/\.destroy\s*\(/.test(combined)) {
+      warnings.push('Tambahkan game.destroy(true) saat cleanup agar canvas tidak ganda pada React StrictMode.');
+    }
     return {
       engine: 'phaser',
+      compatible: issues.length === 0,
+      issues,
+      warnings,
+    };
+  }
+
+  if (isPixi) {
+    if (/new\s+(?:PIXI\.)?Application\s*\(\s*\{[^}]*\bview\s*:/.test(combined)) {
+      issues.push('PixiJS v7 legacy opsi `view` ditemukan; gunakan PixiJS v8 `const app = new Application(); await app.init(...)`.');
+    }
+    if (!/\.init\s*\(/.test(combined)) {
+      warnings.push('PixiJS v8 membutuhkan inisialisasi async `await app.init(...)`.');
+    }
+    if (!/\.destroy\s*\(/.test(combined)) {
+      warnings.push('Tambahkan app.destroy(true) saat unmount komponen React.');
+    }
+    return {
+      engine: 'pixijs',
       compatible: issues.length === 0,
       issues,
       warnings,
@@ -406,6 +460,34 @@ export function auditEngineCompatibility(files: Record<string, string>): EngineC
       issues,
       warnings,
     };
+  }
+
+  if (isGodot) {
+    if (!keys.some((k) => k === 'project.godot' || k.endsWith('/project.godot'))) {
+      warnings.push('File manifest project.godot disarankan agar proyek dapat langsung dibuka di Godot 4.');
+    }
+    return { engine: 'godot', compatible: issues.length === 0, issues, warnings };
+  }
+
+  if (isUnity) {
+    if (!/using\s+UnityEngine\s*;/.test(combined)) {
+      warnings.push('Skrip Unity C# sebaiknya mengimpor namespace UnityEngine.');
+    }
+    return { engine: 'unity', compatible: issues.length === 0, issues, warnings };
+  }
+
+  if (isUnreal) {
+    if (!keys.some((k) => k.endsWith('.uproject'))) {
+      warnings.push('Tambahkan file .uproject untuk struktur proyek Unreal Engine 5 lengkap.');
+    }
+    return { engine: 'unreal', compatible: issues.length === 0, issues, warnings };
+  }
+
+  if (isBevy) {
+    if (!/App::new\s*\(/.test(combined)) {
+      warnings.push('Proyek Bevy Rust biasanya menginisialisasi aplikasi dengan App::new().');
+    }
+    return { engine: 'bevy', compatible: issues.length === 0, issues, warnings };
   }
 
   return {

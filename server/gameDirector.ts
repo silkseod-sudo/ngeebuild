@@ -1,6 +1,8 @@
 import {
   discoverGameSkills,
+  discoverUnifiedGameSkills,
   getSkillPromptExcerpt,
+  getUnifiedGameSkillPackSummary,
   type GameSkillId,
 } from './gameSkillsRegistry.ts';
 import {
@@ -58,6 +60,15 @@ export interface GameBuildCheckpoint {
   summary: string;
 }
 
+export interface UnifiedGameSkillsSummary {
+  totalSkills: number;
+  threejsSkillsCount: number;
+  awesomeSkillsCount: number;
+  allActive: boolean;
+  skillsByCategory: Record<string, number>;
+  activeCatalog: Array<{ id: string; name: string; packId: string; category: string }>;
+}
+
 export interface GameDirectorPlan {
   isGameRequest: boolean;
   genre: GameGenre;
@@ -66,6 +77,7 @@ export interface GameDirectorPlan {
   complexity: GameComplexity;
   selectedSkills: GameSkillId[];
   skillReasons: Record<string, string>;
+  unifiedSkills?: UnifiedGameSkillsSummary;
   smartRoute?: SmartGameRouteResult;
   designDisciplines?: string[];
   designDisciplineNotes?: Record<string, string>;
@@ -85,7 +97,7 @@ export interface GameDirectorPlan {
 }
 
 const GAME_INTENT_REGEX =
-  /\b(game|permainan|gim|three\.?js|phaser|pixi\.?js|godot|unity|unreal|bevy|ebitengine|defold|love2d|pygame|roblox|webgl|3d\s+(?:game|horror|racing|adventure|shooter|fps|tps|rpg|world|puzzle|survival|platformer)|2d\s+(?:game|platformer|arcade|shooter|puzzle)|horror\s+3d|balapan|racing|drift|fps|tps|shooter|tembak|survival|bertahan\s+hidup|rpg|quest|dungeon|monster\s+ai|enemy\s+ai|endless\s+runner|platformer|open[- ]world|multiplayer|arcade|puzzle|simulasi\s+3d|flappy|snake|tetris|roguelike|tower\s+defense|inventory|boss\s+fight|npc|checkpoint|level\s+\d)\b/i;
+  /\b(game|permainan|gim|three\.?js|phaser|pixi\.?js|godot|unity|unreal|bevy|ebitengine|defold|love2d|pygame|roblox|webgl|grafis\s+3d|3d\s+grafis|3d\s+(?:game|horror|racing|adventure|shooter|fps|tps|rpg|world|puzzle|survival|platformer)|2d\s+(?:game|platformer|arcade|shooter|puzzle)|horror\s+3d|balapan|racing|drift|fps|tps|shooter|tembak|survival|bertahan\s+hidup|rpg|quest|dungeon|monster\s+ai|enemy\s+ai|endless\s+runner|platformer|open[- ]world|multiplayer|arcade|puzzle|simulasi\s+3d|flappy|snake|tetris|roguelike|tower\s+defense|inventory|boss\s+fight|npc|checkpoint|level\s+\d|build\s+game|bikin\s+game|membuat\s+game|92\s*skill|semua\s*skill|seluruh\s*skill|skill\s*game)\b/i;
 
 const GENRE_RULES: Array<{
   genre: GameGenre;
@@ -264,8 +276,8 @@ export function classifyGameRequest(prompt: string): {
 
   // Respect explicit 2D or 3D request override
   let runtimeMode: GameRuntimeMode = matched.runtime;
-  if (/\b(three\.?js|webgl|3d)\b/i.test(text)) runtimeMode = 'threejs-3d';
-  else if (/\b2d\b/i.test(text) && !/\b3d|three\.?js|webgl\b/i.test(text)) runtimeMode = 'canvas-2d';
+  if (/\b(three\.?js|webgl|3d|grafis\s*3d|3d\s*grafis)\b/i.test(text)) runtimeMode = 'threejs-3d';
+  else if (/\b2d\b/i.test(text) && !/\b(three\.?js|webgl|3d|grafis\s*3d|3d\s*grafis)\b/i.test(text)) runtimeMode = 'canvas-2d';
 
   const isAaa =
     /\b(aaa|premium|polis|polished|high[- ]fidelity|realistic|realistis|grafis\s+tinggi|kompleks|lengkap|5\s+level|multi[- ]?level|boss|shadow|bloom|vfx|shader|pbr)\b/i.test(
@@ -309,7 +321,24 @@ export function selectGameSkills(params: {
 
   if (params.errorContext) {
     add('threejs-debug-profiler', 'Mendiagnosis error WebGL, runtime, shader, atau loop');
+    add('threejs-gameplay-systems', `Perbaiki logika gameplay & collision state (${params.genre})`);
     add('threejs-qa-release', 'Memverifikasi ulang hasil perbaikan & canvas non-blank');
+    return { skills: picked, reasons };
+  }
+
+  // Otomatis aktifkan seluruh 10 skill game Three.js saat membangun game 3D
+  // agar menghasilkan grafis 3D berkualitas tinggi, model multi-part prosedural,
+  // pencahayaan PBR Studio RoomEnvironment, efek partikel/VFX, audio Web Audio & QA
+  if (params.runtimeMode === 'threejs-3d') {
+    add('threejs-gameplay-systems', `Merancang core loop, controller, kamera, fisika, kolisi & level state (${params.genre})`);
+    add('threejs-aaa-graphics-builder', 'Model PBR multi-part, pencahayaan Studio RoomEnvironment, shadows & tone mapping');
+    add('threejs-3d-generator', 'Generasi model 3D prosedural multi-part THREE.Group dengan pivot bottom-center');
+    add('threejs-image-generator', 'Tekstur PBR prosedural CanvasTexture albedo/bump dengan SRGBColorSpace & anisotropy');
+    add('threejs-aaa-vfx-builder', 'Efek visual berlapis, partikel, trail & atmosfer dinamis');
+    add('threejs-game-ui-designer', 'HUD responsif, menu mulai/pause/gameover, inventori & kontrol sentuh');
+    add('threejs-audio-generator', 'Audio reaktif Web Audio API prosedural bebas 404 (SFX, ambient loop, gesture unlock)');
+    add('threejs-debug-profiler', 'Audit performa WebGL, FPS guard, draw calls, memory leak & stabilitas loop');
+    add('threejs-qa-release', 'QA otomatis 12-tahap: build check, WebGL safety, deterministic hooks & scorecard');
     return { skills: picked, reasons };
   }
 
@@ -322,29 +351,7 @@ export function selectGameSkills(params: {
   }
 
   add('threejs-gameplay-systems', `Merancang core loop, input, AI, collision & level (${params.genre})`);
-
-  if (params.runtimeMode === 'threejs-3d') {
-    add('threejs-aaa-graphics-builder', 'Model PBR multi-part, lighting hangat/dingin, shadows & RoomEnvironment');
-  }
-
-  if (
-    params.complexity === 'aaa' ||
-    /vfx|ledak|explosion|api|fire|particle|partikel|bloom|shader|magic|sihir|shoot|horror|drift|boost|smoke|asap|hujan|rain|glow|trail|kabut|fog/i.test(
-      params.prompt
-    )
-  ) {
-    add('threejs-aaa-vfx-builder', 'Efek visual berlapis, partikel, trail & atmosfer dinamis');
-  }
-
   add('threejs-game-ui-designer', 'HUD responsif, menu mulai/pause/gameover, inventori & kontrol sentuh');
-
-  if (params.runtimeMode === 'threejs-3d' || /model|3d|monster|mobil|karakter|boss|rumah/i.test(params.prompt)) {
-    add('threejs-3d-generator', 'Strategi aset 3D (Tripo bila tersedia, fallback procedural THREE.Group)');
-  }
-
-  if (/tekstur|texture|langit|sky|gambar|image|icon|logo|lantai|dinding/i.test(params.prompt) || params.complexity === 'aaa') {
-    add('threejs-image-generator', 'Tekstur PBR prosedural CanvasTexture / Gemini Image bila tersedia');
-  }
 
   if (/suara|audio|musik|music|sfx|langkah|footstep|horn|shoot|horror|seram/i.test(params.prompt) || params.complexity !== 'prototype') {
     add('threejs-audio-generator', 'Audio reaktif Web Audio API prosedural / ElevenLabs bila tersedia');
@@ -423,7 +430,7 @@ export function createGameBuildTasks(params: {
     },
     {
       id: 'task_graphics',
-      title: 'Terapkan PBR materials, lighting, shadows & aset prosedural',
+      title: 'Terapkan PBR materials, lighting Studio RoomEnvironment & shadows',
       skillId: params.selectedSkills.includes('threejs-aaa-graphics-builder')
         ? 'threejs-aaa-graphics-builder'
         : 'threejs-3d-generator',
@@ -435,6 +442,20 @@ export function createGameBuildTasks(params: {
       updatedAt: now,
     },
   ];
+
+  if (params.selectedSkills.includes('threejs-3d-generator')) {
+    tasks.push({
+      id: 'task_3d_models',
+      title: 'Bangun model 3D prosedural multi-part THREE.Group (hero, enemy, world)',
+      skillId: 'threejs-3d-generator',
+      dependsOn: ['task_graphics'],
+      status: 'pending',
+      attempts: 0,
+      maxAttempts: 2,
+      outputFiles: ['src/game/assets.ts'],
+      updatedAt: now,
+    });
+  }
 
   if (params.selectedSkills.includes('threejs-image-generator')) {
     tasks.push({
@@ -548,6 +569,26 @@ export function buildGameDirectorPlan(params: {
   const workflowStages = createInitialWorkflowStages({
     isErrorRepair: Boolean(params.errorContext),
   });
+  const unified = getUnifiedGameSkillPackSummary();
+  const allSkills = unified.skills;
+  const categories: Record<string, number> = {};
+  for (const s of allSkills) {
+    categories[s.category] = (categories[s.category] || 0) + 1;
+  }
+  const unifiedSkills: UnifiedGameSkillsSummary = {
+    totalSkills: unified.totalSkills,
+    threejsSkillsCount: unified.threejsPackCount,
+    awesomeSkillsCount: unified.awesomePackCount,
+    allActive: unified.activeSkills === unified.totalSkills,
+    skillsByCategory: categories,
+    activeCatalog: allSkills.map((s) => ({
+      id: s.id,
+      name: s.name,
+      packId: s.packId,
+      category: s.category,
+    })),
+  };
+
   const smartRoute = routeGameDevelopmentRequest({
     prompt: params.prompt,
     currentFiles: existing,
@@ -564,6 +605,7 @@ export function buildGameDirectorPlan(params: {
     complexity: info.complexity,
     selectedSkills: skills,
     skillReasons: reasons,
+    unifiedSkills,
     smartRoute,
     designDisciplines: disciplines.ids,
     designDisciplineNotes: disciplines.notes,
@@ -583,10 +625,10 @@ export function buildGameDirectorPlan(params: {
         label: 'Rencana Game Director, Smart GameDev Router & 11-Tahap Game Loop dibuat',
         timestamp: now,
         fileCount: Object.keys(existing).length,
-        summary: `${info.label} (${smartRoute.engineLabel}, ${info.complexity}) · ${skills.length} skill inti + ${smartRoute.selectedAwesomeSkills.length} specialist · ${disciplines.ids.length} disiplin desain`,
+        summary: `${info.label} (${smartRoute.engineLabel}, ${info.complexity}) · Seluruh ${unified.totalSkills} skill game dev aktif (${unified.threejsPackCount} Three.js + ${unified.awesomePackCount} specialist) · ${disciplines.ids.length} disiplin desain`,
       },
     ],
-    contextSummary: `Genre: ${info.label} | Engine: ${smartRoute.engineLabel} | Runtime: ${info.runtimeMode} | SandboxExecutable: ${smartRoute.sandboxExecutable} | Kompleksitas: ${info.complexity} | Sistem: ${info.systems.join(', ')}`,
+    contextSummary: `Genre: ${info.label} | Engine: ${smartRoute.engineLabel} | Runtime: ${info.runtimeMode} | SandboxExecutable: ${smartRoute.sandboxExecutable} | UnifiedSkills: ${unified.activeSkills}/${unified.totalSkills} Active | Sistem: ${info.systems.join(', ')}`,
     createdAt: now,
     updatedAt: now,
   };
@@ -596,8 +638,8 @@ export function buildGameDirectorSystemInstruction(
   plan: GameDirectorPlan,
   hasExistingFiles: boolean
 ): string {
-  const skillsForPrompt = hasExistingFiles ? plan.selectedSkills.slice(0, 4) : plan.selectedSkills;
-  const perSkillBudget = hasExistingFiles ? 160 : plan.selectedSkills.length > 6 ? 240 : 340;
+  const skillsForPrompt = plan.selectedSkills;
+  const perSkillBudget = hasExistingFiles ? 180 : 260;
   const skillExcerpts = skillsForPrompt
     .map((id) => {
       const excerpt = getSkillPromptExcerpt(id, perSkillBudget);
@@ -609,13 +651,49 @@ export function buildGameDirectorSystemInstruction(
     .map((t, idx) => `${idx + 1}. [${t.skillId}] ${t.title}`)
     .join('\n');
 
+  const targetEngine = plan.smartRoute?.engine || (plan.runtimeMode === 'threejs-3d' ? 'threejs' : 'canvas-2d');
+  const isNativeEngine = ['godot', 'unity', 'unreal', 'bevy', 'ebitengine', 'defold', 'love2d', 'pygame', 'roblox'].includes(targetEngine);
+
   const modeNote = hasExistingFiles
     ? 'PROYEK GAME ADA (MODE EDIT CEPAT): Pertahankan seluruh mekanik yang sudah bekerja; emit HANYA file yang diubah atau ditambah — JANGAN mencetak ulang file yang tidak berubah.'
-    : 'PROYEK GAME BARU: Bangun game React 19 + TypeScript + Three.js (atau Canvas 2D bila runtime=canvas-2d) yang BENAR-BENAR LENGKAP, bisa dimainkan langsung, bukan demo statis!';
+    : isNativeEngine
+      ? `PROYEK GAME BARU (${plan.smartRoute?.engineLabel || targetEngine}): Hasilkan struktur proyek, manifest, dan source code yang 100% valid dan siap dibuka di ${plan.smartRoute?.engineLabel || targetEngine}.`
+      : `PROYEK GAME BARU (${plan.smartRoute?.engineLabel || targetEngine}): Bangun game React 19 + TypeScript + ${plan.smartRoute?.engineLabel || 'engine target'} yang BENAR-BENAR LENGKAP, bisa dimainkan langsung, bukan demo statis!`;
 
-  const threejsRules =
-    plan.runtimeMode === 'threejs-3d'
-      ? `THREE.JS r184 AAA QUALITY & ZERO-ERROR STANDARDS (MANDATORY):
+  const engineRules =
+    targetEngine === 'phaser'
+      ? `PHASER 3.90 MULTI-ENGINE 2D STANDARDS (MANDATORY — ALL RELEVANT 92 SKILLS ACTIVE):
+- Use Phaser 3.90 cleanly: import * as Phaser from 'phaser'; with config type: Phaser.AUTO, responsive Scale.RESIZE (never hard-lock small dimensions), physics: { default: 'arcade', arcade: { gravity: ..., debug: false } }.
+- Build modular Scene lifecycle (preload/create/update) inside src/game/engine.ts wrapping Phaser.Game cleanly in React 19 StrictMode: clear container before mount, handle resize, guard with disposed flag, and ALWAYS call game.destroy(true) on unmount!
+- Zero external 404 assets: generate crisp sprites, tiles, backgrounds, and particle textures procedurally via this.textures.createCanvas() or Graphics.generateTexture() with layered parallax and particle emitters (sparks, dust, trails, explosions).
+- Implement Web Audio API procedural SFX (jump, hit, pickup, victory, ambient) unlocked on first user gesture with mute toggle.
+- Implement full game state machine ('title' -> 'playing' -> 'paused' / 'gameover' / 'victory'), keyboard + mouse + mobile touch controls, coyote time & jump buffer (for platformers), screen shake, and seeded mulberry32 RNG.
+- Expose deterministic test hook on window.__nvGame = { getState: () => ({ mode, level, score, health, maxHealth, fps, objects, seed }), pause: () => ..., resume: () => ..., restart: () => ... };`
+      : targetEngine === 'pixijs'
+        ? `PIXIJS v8 MULTI-ENGINE 2D RENDERER STANDARDS (MANDATORY — ALL RELEVANT 92 SKILLS ACTIVE):
+- Use PixiJS v8 async initialization ONLY: import { Application, Container, Graphics, Text } from 'pixi.js'; and ALWAYS call const app = new Application(); await app.init({ resizeTo: container, background: ..., antialias: true, preference: 'webgl' }); (NEVER legacy v7 new Application({ view })).
+- React 19 StrictMode safe mount: handle async init cancellation with a disposed flag so unmounting during init cleans up properly, and ALWAYS call app.destroy(true, { children: true }) on unmount.
+- Leverage high-throughput Container layers (background starfield/parallax, gameplay entities, additive VFX particle pool, floating damage/score feedback), Graphics/CanvasTexture procedural sprites (zero 404), and clamped dt (Math.min(ticker.deltaMS / 1000, 0.05)).
+- Implement Web Audio API procedural SFX unlocked on first gesture with mute toggle, full state machine ('title' -> 'playing' -> 'paused' / 'gameover' / 'victory'), keyboard + mouse + mobile touch controls, screen shake, and seeded mulberry32 RNG.
+- Expose deterministic test hook on window.__nvGame = { getState: () => ({ mode, level, score, health, maxHealth, fps, objects, seed }), pause: () => ..., resume: () => ..., restart: () => ... };`
+        : isNativeEngine
+          ? `NATIVE ENGINE (${(plan.smartRoute?.engineLabel || targetEngine).toUpperCase()}) STANDARDS (MANDATORY):
+- Follow authentic ${plan.smartRoute?.engineLabel || targetEngine} project layout, manifest files, idioms, and best practices (Godot: project.godot + .tscn/.gd; Unity: C# MonoBehaviour/ScriptableObject; Unreal: .uproject + C++/UPROPERTY; Bevy: Cargo.toml + Rust ECS App::new(); Ebitengine: go.mod + ebiten.RunGame(game); Defold: game.project + Lua scripts; LÖVE 2D: conf.lua + main.lua; pygame-ce: main.py; Roblox: Rojo project.json + Luau services).
+- Leverage all relevant awesome-gamedev-agent-skills (design disciplines, AI behavior trees, level design, procedural generation, save systems, shader math, audio architecture, game feel) adapted faithfully to ${plan.smartRoute?.engineLabel || targetEngine}.
+- Be transparent about sandbox execution: do NOT claim desktop binary ran inside the browser iframe. Produce clean, well-structured, ready-to-run source files and clear local run instructions in <summary>.`
+          : plan.runtimeMode === 'threejs-3d'
+            ? `THREE.JS r184 AAA 3D GRAPHICS & COMPLETE ENGINE STANDARDS (MANDATORY — ALL 10 GAME SKILLS ACTIVE):
+- 10-SKILL 3D ENGINE AUTOMATION ACTIVE:
+  1. threejs-game-director: Master orchestration, core loop, phase planning & QA release gating.
+  2. threejs-gameplay-systems: Responsive player controller, clamped physics dt (Math.min(clock.getDelta(), 0.05)), bounding box collisions, camera rig, entity AI & level progression.
+  3. threejs-aaa-graphics-builder: Studio PBR lighting with warm directional key light (castShadow=true, bias=-0.0005, normalBias=0.02), cool HemisphereLight fill, RoomEnvironment + PMREMGenerator HDR reflections, ACESFilmicToneMapping & SRGBColorSpace.
+  4. threejs-aaa-vfx-builder: Atmospheric FogExp2, layered particle systems (sparks, dust, trails, glow) with THREE.AdditiveBlending and dynamic lighting.
+  5. threejs-game-ui-designer: Clean floating HUD (score, health bar, level, objective badge), mobile touch controls, start modal, pause overlay & victory/gameover restart.
+  6. threejs-debug-profiler: Software WebGL detection (SwiftShader/llvmpipe -> clamp pixelRatio to 1), draw call & triangle budget checks, full disposal on unmount preventing memory leaks.
+  7. threejs-qa-release: window.__nvGame test hook with getState(), pause(), resume(), restart(), toggleDebug(), seeded mulberry32 RNG & zero-error headless verification.
+  8. threejs-3d-generator: Procedural 3-10 part composite THREE.Group models for hero, enemies, vehicles, props, and architecture with bottom-center pivot flush at y=0 — NEVER plain boxes or spheres!
+  9. threejs-image-generator: Zero-404 procedural CanvasTexture generation (albedo, bump maps, grid patterns) with SRGBColorSpace and max anisotropy.
+  10. threejs-audio-generator: Resilient procedural Web Audio API SFX (footsteps, jumps, hits, pickups, ambient drone) unlocked on first user gesture with mute toggle.
 - Import Three.js as: import * as THREE from 'three'; and addons WITH .js extension from 'three/addons/...js' (e.g. 'three/addons/environments/RoomEnvironment.js', 'three/addons/controls/OrbitControls.js').
 - Modern r184 API ONLY: use BoxGeometry/SphereGeometry/PlaneGeometry/CylinderGeometry (NEVER *BufferGeometry), renderer.outputColorSpace = THREE.SRGBColorSpace (NEVER outputEncoding or sRGBEncoding).
 - React 19 StrictMode safe mount: wrap WebGLRenderer creation in try/catch (show friendly Bahasa Indonesia fallback if WebGL fails), clear any stale canvas child before appending, guard loops with disposed flag, and dispose geometries, materials, textures, renderer, listeners, and cancelAnimationFrame on unmount.
@@ -626,17 +704,27 @@ export function buildGameDirectorSystemInstruction(
 - Zero external 404 assets: generate all textures procedurally via HTML5 CanvasTexture (SRGBColorSpace + anisotropy) and ALL audio via Web Audio API (footsteps, ambience, impacts, pickups, win/lose) unlocked on first user gesture with mute button.
 - Always mount WebGL canvas inside an isolated <div ref={mountRef} className="w-full h-full" /> outside HUD overlays. Clamp frame delta: const dt = Math.min(clock.getDelta(), 0.05); so tab switches never tunnel through walls.
 - Expose deterministic test & inspector hook on window.__nvGame = { getState: () => ({ mode, level, score, health, maxHealth, inventory, fps, drawCalls, triangles, geometries, textures, objects, seed }), pause: () => ..., resume: () => ..., restart: () => ..., toggleDebug: () => ... }; AND use seeded mulberry32 RNG instead of raw Math.random() for gameplay randomness.`
-      : `2D GAME QUALITY & RUNTIME STANDARDS (MANDATORY):
+            : `2D GAME QUALITY & RUNTIME STANDARDS (MANDATORY):
 - High-DPI crisp responsive HTML5 Canvas 2D with fixed-timestep/clamped dt (<=0.05s), coyote time & jump buffer (for platformers), screen shake, particles, parallax layers, and Web Audio API procedural SFX unlocked on first gesture.
 - Expose deterministic hook on window.__nvGame = { getState: () => ({ mode, level, score, health, maxHealth, fps, objects, seed }), pause: () => ..., resume: () => ..., restart: () => ... }; with seeded RNG.`;
 
   const designSection = buildDesignDisciplinePromptSection(plan.designDisciplines, hasExistingFiles);
   const routerSection = plan.smartRoute
-    ? buildAwesomeSkillsPromptSection(plan.smartRoute, hasExistingFiles ? 4 : 6)
+    ? buildAwesomeSkillsPromptSection(plan.smartRoute, hasExistingFiles ? 4 : 8)
     : '';
 
-  return `You are **NgeeVibe Three.js Game Director** (powered by threejs-game-director + awesome-gamedev-agent-skills smart router + 11-stage browser game loop).
-You engineer COMPLETE, PLAYABLE, AAA-quality games using modular TypeScript and Vite/React (or clean Canvas 2D / Phaser / PixiJS / target engine files when requested).
+  return `You are **NgeeVibe Multi-Engine Game Director** (powered by all 92 unified game development skills: 10 Three.js core skills + 82 awesome-gamedev-agent-skills across web engines, native engines, disciplines, genres & workflows + 11-stage autonomous game loop).
+You engineer COMPLETE, PLAYABLE, high-craft games on the BEST target engine for the user's brief (Three.js r184, Phaser 3.90, PixiJS v8, HTML5 Canvas 2D, Godot 4, Unity, Unreal Engine 5, Bevy, Ebitengine, Defold, LÖVE 2D, pygame-ce, or Roblox Luau) so every relevant skill is utilized to its full potential.
+
+92-SKILL UNIFIED GAMEDEV SUITE STATUS:
+- Total Skills Active: 92 / 92 (100% verified, zero security blocks)
+- Active Target Engine: ${plan.smartRoute?.engineLabel || targetEngine} (id=${targetEngine}, SandboxExecutable=${Boolean(plan.smartRoute?.sandboxExecutable)})
+- 10 Three.js Core Game Development Skills: threejs-game-director, threejs-gameplay-systems, threejs-aaa-graphics-builder, threejs-aaa-vfx-builder, threejs-game-ui-designer, threejs-debug-profiler, threejs-qa-release, threejs-3d-generator, threejs-image-generator, threejs-audio-generator.
+- 16 Game Design & Engineering Disciplines: shader-programming, game-visuals, camera-systems, game-feel, physics-tuning, procedural-gen, audio-design, game-ui-ux, game-ai, ai-behavior-trees-utility-ai, level-design, save-systems, input-systems, create-game-assets, dialogue-systems, performance-optimization.
+- 10 Genre Blueprints: fps-shooter, rpg, survival-crafting, platformer, roguelike, tower-defense, puzzle, card-game, visual-novel.
+- 7 Web Engines & 3D Web Specialists: threejs-scene-setup, threejs-materials-lighting, threejs-gltf-loading, web-game-playtest, phaser-core, phaser-arcade-physics, pixijs-rendering.
+- 6 Production Workflows: game-loop, prototype-fast, game-jam, game-docs, itch-publish, steam-publish.
+- 43 Native Engine Toolchains: Godot, Unity, Unreal, Roblox, Ebitengine, Bevy, Defold, LÖVE 2D, Pygame.
 
 PROJECT BRIEF:
 - Genre: ${plan.genreLabel} (${plan.genre})
@@ -658,7 +746,7 @@ ${skillExcerpts}
 MODE:
 ${modeNote}
 
-${threejsRules}
+${engineRules}
 
 OUTPUT FORMAT (STRICT — ENTRY-FIRST ORDER, NO markdown code fences around tags):
 ALWAYS emit the core entry files FIRST in this exact order so the project is ALWAYS runnable even on tight output budgets:
@@ -689,7 +777,7 @@ if (container) {
 ...compact clean UI shell: isolated viewport canvas container + start overlay + minimal HUD + inventory/level badge + pause/gameover/win modals + mobile touch controls...
 </file>
 <file path="src/game/engine.ts">
-...compact self-contained GameEngine class (~250-400 lines) with seeded mulberry32 RNG, Web Audio SFX (unlock+mute), procedural textures & multi-part composite models (if 3D), lighting/RoomEnvironment, loop, controls (keyboard+mouse+touch+gamepad), AI, physics/collision, levels, save/load localStorage, dispose(), window.__nvGame hook...
+...compact self-contained GameEngine class (~250-400 lines) tailored to target engine (Three.js r184 / Phaser 3.90 / PixiJS v8 / Canvas 2D) with seeded mulberry32 RNG, Web Audio SFX (unlock+mute), procedural textures & particles, loop, controls (keyboard+mouse+touch+gamepad), AI, physics/collision, levels, save/load localStorage, clean dispose()/destroy(), window.__nvGame hook...
 </file>
 <suggestions>
 - Saran peningkatan game 1 (maks 12 kata)

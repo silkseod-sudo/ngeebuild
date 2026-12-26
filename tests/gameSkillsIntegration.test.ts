@@ -923,3 +923,106 @@ test('auditEngineCompatibility verifies Phaser, Three.js, and Ebitengine rules c
   });
   assert.equal(ebitenMissing.engine, 'generic');
 });
+
+test('all game skills are automatically engaged when building 3D games to produce rich 3D graphics', () => {
+  const plan = buildGameDirectorPlan({
+    prompt: 'Semua skill game di gunakan otomatis saat membuild game agar dapat menghasilkan game dengan grafis 3D',
+  });
+
+  assert.equal(plan.isGameRequest, true);
+  assert.equal(plan.runtimeMode, 'threejs-3d');
+  assert.equal(plan.selectedSkills.length, 10);
+
+  const expected10Skills = [
+    'threejs-game-director',
+    'threejs-gameplay-systems',
+    'threejs-aaa-graphics-builder',
+    'threejs-aaa-vfx-builder',
+    'threejs-game-ui-designer',
+    'threejs-debug-profiler',
+    'threejs-qa-release',
+    'threejs-3d-generator',
+    'threejs-image-generator',
+    'threejs-audio-generator',
+  ];
+
+  for (const skill of expected10Skills) {
+    assert.ok(plan.selectedSkills.includes(skill as any), `Expected skill ${skill} to be automatically selected`);
+    assert.ok(plan.skillReasons[skill], `Expected reason for skill ${skill}`);
+  }
+
+  // All 10 skills must have tasks scheduled in the autonomous build plan
+  for (const skill of expected10Skills) {
+    assert.ok(
+      plan.tasks.some((t) => t.skillId === skill),
+      `Expected task for skill ${skill} in build plan`
+    );
+  }
+
+  // System instruction must contain prompt excerpts for all 10 skills
+  const instruction = buildGameDirectorSystemInstruction(plan, false);
+  for (const skill of expected10Skills) {
+    assert.ok(
+      instruction.includes(`### Skill: ${skill}`),
+      `Expected instruction to include excerpt for skill ${skill}`
+    );
+  }
+
+  // 3D graphics rules must mandate PBR RoomEnvironment, composite models, and Web Audio
+  assert.ok(instruction.includes('THREE.JS r184 AAA 3D GRAPHICS & COMPLETE ENGINE STANDARDS'));
+  assert.ok(instruction.includes('RoomEnvironment + PMREMGenerator'));
+  assert.ok(instruction.includes('Composite 3-10 part procedural models (THREE.Group)'));
+  assert.ok(instruction.includes('window.__nvGame'));
+
+  // Smart router must also equip 3D specialist skills and report unified 92 skills
+  assert.ok(plan.smartRoute);
+  assert.equal(plan.smartRoute.dimension, '3d');
+  assert.equal(plan.smartRoute.engine, 'threejs');
+  assert.equal(plan.smartRoute.totalSkillsAvailable, 92);
+  assert.equal(plan.smartRoute.activeSkillsAvailable, 92);
+  assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('threejs-scene-setup'));
+  assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('threejs-materials-lighting'));
+  assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('threejs-gltf-loading'));
+  assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('shader-programming'));
+  assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('camera-systems'));
+  assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('game-visuals'));
+  assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('game-feel'));
+  assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('audio-design'));
+  assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('game-ui-ux'));
+  assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('web-game-playtest'));
+
+  // Unified 92-skill summary must be populated
+  assert.ok(plan.unifiedSkills);
+  assert.equal(plan.unifiedSkills.totalSkills, 92);
+  assert.equal(plan.unifiedSkills.threejsSkillsCount, 10);
+  assert.equal(plan.unifiedSkills.awesomeSkillsCount, 82);
+  assert.equal(plan.unifiedSkills.allActive, true);
+  assert.equal(plan.unifiedSkills.activeCatalog.length, 92);
+  assert.ok(instruction.includes('92-SKILL UNIFIED GAMEDEV SUITE STATUS'));
+  assert.ok(instruction.includes('Total Skills Active: 92 / 92'));
+});
+
+test('orchestrator and game director automatically engage all 92 game dev skills when requested', async () => {
+  const { orchestrateBuildRequest } = await import('../server/aiOrchestrator.ts');
+
+  const orch = orchestrateBuildRequest({
+    prompt: 'Bukan hanya 10 skill js tapi semua 92 skill game dev',
+    currentFiles: {},
+  });
+
+  assert.equal(orch.targetStack, 'react-ts');
+  assert.ok(orch.gamePlan);
+  assert.equal(orch.gamePlan.runtimeMode, 'threejs-3d');
+  assert.equal(orch.gamePlan.selectedSkills.length, 10);
+  assert.ok(orch.gamePlan.unifiedSkills);
+  assert.equal(orch.gamePlan.unifiedSkills.totalSkills, 92);
+  assert.equal(orch.gamePlan.unifiedSkills.awesomeSkillsCount, 82);
+  assert.equal(orch.gamePlan.unifiedSkills.threejsSkillsCount, 10);
+  assert.equal(orch.gamePlan.unifiedSkills.allActive, true);
+  assert.ok(orch.stackReason.includes('92 skill game dev'));
+  assert.ok(orch.planSteps.some((step) => step.includes('92 skill game dev')));
+  assert.ok(orch.systemInstruction.includes('92-SKILL UNIFIED GAMEDEV SUITE STATUS'));
+  assert.ok(orch.systemInstruction.includes('Total Skills Active: 92 / 92'));
+});
+
+

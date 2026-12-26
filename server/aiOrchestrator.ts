@@ -559,8 +559,11 @@ export function orchestrateBuildRequest(params: {
       targetStack,
       context,
     });
-    const stackReason = `Game Director mengaktifkan mode ${gamePlan.genreLabel} (${gamePlan.runtimeMode}, ${gamePlan.complexity}) dengan ${gamePlan.selectedSkills.length} skill Three.js terverifikasi.`;
-    const planSteps = gamePlan.tasks.map((t) => `[${t.skillId}] ${t.title}`);
+    const stackReason = `Game Director mengaktifkan mode ${gamePlan.genreLabel} (${gamePlan.runtimeMode}, ${gamePlan.complexity}) dengan seluruh 92 skill game dev (10 Three.js + 82 specialist) terverifikasi.`;
+    const planSteps = [
+      ...gamePlan.tasks.map((t) => `[${t.skillId}] ${t.title}`),
+      `[unified-gamedev-suite] Orkestrasi seluruh 92 skill game dev (10 Three.js + 82 awesome gamedev agent skills)`,
+    ];
     const systemInstruction =
       targetStack === 'static-web'
         ? `${buildStaticWebSystemInstruction(specialists, context)}${buildStaticGameDirectorAddendum(gamePlan)}`

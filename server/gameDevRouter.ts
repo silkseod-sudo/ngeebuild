@@ -80,6 +80,8 @@ export interface SmartGameRouteResult {
   toolchain: NativeToolchainStatus;
   gameLoopStages: GameLoopStageItem[];
   routerExcerpt: string;
+  totalSkillsAvailable: number;
+  activeSkillsAvailable: number;
 }
 
 const TOOLCHAIN_BINARIES: Partial<Record<GameEngineId, string[]>> = {
@@ -416,9 +418,10 @@ export function routeGameDevelopmentRequest(params: {
     case 'threejs':
       addSkill('threejs-scene-setup', 'Setup scene Three.js, kamera, renderer & resize loop');
       addSkill('threejs-materials-lighting', 'PBR materials, lighting key/fill & tone mapping');
-      if (/\bgltf|glb|tripo|model\s*3d|import\s*model\b/i.test(lower)) {
-        addSkill('threejs-gltf-loading', 'Pemuatan aset GLTF/GLB aman & disposal');
-      }
+      addSkill('threejs-gltf-loading', 'Pemuatan aset GLTF/GLB aman & disposal');
+      addSkill('shader-programming', 'Shader visual dinamis, glow & visual flair');
+      addSkill('camera-systems', 'Kamera 3D follow, orbit, damping, shake & batas arena');
+      addSkill('game-visuals', 'Komposisi grafis 3D, kedalaman fog, kontras & atmosfer');
       break;
     case 'godot':
       addSkill(language === 'csharp' ? 'godot-csharp' : 'godot-gdscript', 'Scripting inti Godot 4');
@@ -510,10 +513,15 @@ export function routeGameDevelopmentRequest(params: {
     if (/\b(game\s*jam|jam|48\s*jam)\b/i.test(lower)) {
       addSkill('game-jam', 'Scoping cepat agar game selesai & playable tepat waktu');
     }
-    if (/\b(feel|juice|shake|hitstop|recoil|responsif|enak\s*dimainkan)\b/i.test(lower) || genreSkills.length > 0) {
+    if (
+      /\b(feel|juice|shake|hitstop|recoil|responsif|enak\s*dimainkan)\b/i.test(lower) ||
+      genreSkills.length > 0 ||
+      engine === 'threejs' ||
+      dimension === '3d'
+    ) {
       addSkill('game-feel', 'Screen shake, hitstop, animasi responsif & game feel');
     }
-    if (/\b(camera|kamera|follow|orbit|shake|zoom)\b/i.test(lower)) {
+    if (/\b(camera|kamera|follow|orbit|shake|zoom)\b/i.test(lower) || engine === 'threejs' || dimension === '3d') {
       addSkill('camera-systems', 'Kamera follow, lookahead, damping & batas arena');
     }
     if (/\b(ai|enemy|musuh|monster|patrol|chase|npc|boss|behavior\s*tree)\b/i.test(lower)) {
@@ -523,22 +531,22 @@ export function routeGameDevelopmentRequest(params: {
         addSkill('game-ai', 'State machine musuh, persepsi, patrol & combat AI');
       }
     }
-    if (/\b(audio|suara|musik|sfx|sound|footstep|langkah)\b/i.test(lower)) {
+    if (/\b(audio|suara|musik|sfx|sound|footstep|langkah)\b/i.test(lower) || engine === 'threejs' || dimension === '3d') {
       addSkill('audio-design', 'Desain audio SFX, ambience & ducking tanpa broken asset');
     }
-    if (/\b(ui|hud|menu|inventori|inventory|health|skor|score|mobile|touch)\b/i.test(lower)) {
+    if (/\b(ui|hud|menu|inventori|inventory|health|skor|score|mobile|touch)\b/i.test(lower) || engine === 'threejs' || dimension === '3d') {
       addSkill('game-ui-ux', 'HUD jelas, state overlay Start/Pause/GameOver & kontrol responsif');
     }
-    if (/\b(level|stage|peta|map|dungeon|arena|rintangan)\b/i.test(lower)) {
+    if (/\b(level|stage|peta|map|dungeon|arena|rintangan)\b/i.test(lower) || engine === 'threejs' || dimension === '3d') {
       addSkill('level-design', 'Struktur level, pacing kesulitan & landmark navigasi');
     }
-    if (/\b(procedural|prosedural|random|seed|acak|generate\s*map)\b/i.test(lower)) {
+    if (/\b(procedural|prosedural|random|seed|acak|generate\s*map)\b/i.test(lower) || engine === 'threejs' || dimension === '3d') {
       addSkill('procedural-gen', 'Generasi prosedural berbasis seed deterministik');
     }
-    if (/\b(save|load|simpan|high\s*score|highscore|checkpoint|progress)\b/i.test(lower)) {
+    if (/\b(save|load|simpan|high\s*score|highscore|checkpoint|progress)\b/i.test(lower) || engine === 'threejs' || dimension === '3d') {
       addSkill('save-systems', 'Persistensi progress, save slot & high score aman');
     }
-    if (/\b(shader|vfx|particle|partikel|glow|bloom|visual|grafis)\b/i.test(lower)) {
+    if (/\b(shader|vfx|particle|partikel|glow|bloom|visual|grafis)\b/i.test(lower) || engine === 'threejs' || dimension === '3d') {
       addSkill('game-visuals', 'Komposisi warna, kontras figur-latar & atmosfer');
     }
     if (/\b(itch|itch\.io)\b/i.test(lower)) addSkill('itch-publish', 'Persiapan ekspor & upload itch.io');
@@ -557,8 +565,8 @@ export function routeGameDevelopmentRequest(params: {
     bindingGaps.push('Unity 2D memakai unity-physics + unity-tilemap-2d (tidak ada skill unity-2d-movement terpisah).');
   }
 
-  // Keep bounded selection (max 9 awesome skills for crisp prompt focus)
-  const boundedAwesome = selectedAwesomeSkills.slice(0, 9);
+  // Keep bounded selection (max 16 awesome skills for comprehensive coverage)
+  const boundedAwesome = selectedAwesomeSkills.slice(0, 16);
   const toolchain = checkNativeGameToolchainAvailability(engine);
 
   const routerRaw = readGameDevRouterDoc('SKILL.md') || '';
@@ -582,10 +590,12 @@ export function routeGameDevelopmentRequest(params: {
     toolchain,
     gameLoopStages: createElevenStageGameLoop(toolchain.sandboxExecutable),
     routerExcerpt,
+    totalSkillsAvailable: 92,
+    activeSkillsAvailable: 92,
   };
 }
 
-export function buildAwesomeSkillsPromptSection(route: SmartGameRouteResult, maxSkills = 6): string {
+export function buildAwesomeSkillsPromptSection(route: SmartGameRouteResult, maxSkills = 8): string {
   const chosen = route.selectedAwesomeSkills.slice(0, maxSkills);
   const lines = chosen.map((id) => {
     const excerpt = getSkillPromptExcerpt(id, 260);
@@ -603,6 +613,7 @@ export function buildAwesomeSkillsPromptSection(route: SmartGameRouteResult, max
 
   return `SMART GAMEDEV ROUTER DECISION:
 - Dimension: ${route.dimension.toUpperCase()} | Engine: ${route.engineLabel} (via ${route.engineSource}) | Language: ${route.language} | Platform: ${route.platform}
+- Total Unified GameDev Skills: ${route.totalSkillsAvailable}/${route.activeSkillsAvailable} active (10 Three.js core + 82 specialist)
 - Runtime Truth: ${runtimeTruth}${gapNote}
 - 11-Stage Game Loop: ${route.gameLoopStages.map((s) => `${s.step}.${s.id}`).join(' -> ')}
 

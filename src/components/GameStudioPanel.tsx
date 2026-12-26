@@ -1171,9 +1171,9 @@ export function GameStudioPanel({
             {/* Starter Game Templates */}
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] p-4 space-y-3">
               <div>
-                <h4 className="text-xs font-bold">Template Game 3D Siap Main</h4>
+                <h4 className="text-xs font-bold">Template Game Multi-Engine Siap Main</h4>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Buka template Three.js lengkap sebagai proyek baru untuk diuji atau dikembangkan.
+                  Buka template Three.js 3D, Phaser 2D, atau PixiJS v8 sebagai proyek baru untuk diuji dan dikembangkan.
                 </p>
               </div>
               <div className="grid grid-cols-1 gap-2.5">
@@ -1185,7 +1185,7 @@ export function GameStudioPanel({
                     <div className="min-w-0">
                       <p className="text-xs font-semibold truncate">{tpl.name}</p>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                        {tpl.genreLabel} · {Object.keys(tpl.files).length} file
+                        {tpl.genreLabel} · {tpl.runtime} · {Object.keys(tpl.files).length} file
                       </p>
                     </div>
                     <button
