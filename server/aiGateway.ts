@@ -523,22 +523,38 @@ export async function streamBankAiChat(params: {
     bodyPayload.temperature = Math.min(2, Math.max(0, params.temperature));
   }
 
-  const response = await fetchWithRetry(
-    `${checkUrl.normalized}/chat/completions`,
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${process.env.BANKAI_API_KEY}`,
+  const connectTimeoutMs = Math.min(Math.max(15_000, params.timeoutMs ?? 60_000), 120_000);
+  const idleTimeoutMs = 45_000;
+  const maxStreamMs = Math.max(connectTimeoutMs, 240_000);
+  const streamAbort = new AbortController();
+  const combinedSignal = params.signal
+    ? AbortSignal.any([params.signal, streamAbort.signal])
+    : streamAbort.signal;
+  const maxTimer = setTimeout(() => streamAbort.abort(new Error('Stream exceeded maximum duration (240s).')), maxStreamMs);
+
+  let response: Response;
+  try {
+    response = await fetchWithRetry(
+      `${checkUrl.normalized}/chat/completions`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${process.env.BANKAI_API_KEY}`,
+        },
+        signal: combinedSignal,
+        body: JSON.stringify(bodyPayload),
       },
-      signal: params.signal,
-      body: JSON.stringify(bodyPayload),
-    },
-    params.retryAttempts ?? 2,
-    params.timeoutMs ?? 90_000
-  );
+      params.retryAttempts ?? 2,
+      connectTimeoutMs
+    );
+  } catch (err) {
+    clearTimeout(maxTimer);
+    throw err;
+  }
 
   if (!response.ok) {
+    clearTimeout(maxTimer);
     const errText = await response.text().catch(() => '');
     if (response.status === 401 || response.status === 403) {
       throw new Error('BankAI authentication failed. Verify BANKAI_API_KEY in Settings > Secrets.');
@@ -548,6 +564,7 @@ export async function streamBankAiChat(params: {
 
   const contentType = response.headers.get('content-type') || '';
   if (!contentType.includes('text/event-stream') || !response.body) {
+    clearTimeout(maxTimer);
     // Non-streaming JSON response fallback
     const json = (await response.json()) as {
       choices?: Array<{ message?: { content?: string } }>;
@@ -608,18 +625,38 @@ export async function streamBankAiChat(params: {
     }
   };
 
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
-    const lines = buffer.split('\n');
-    buffer = lines.pop() ?? '';
-    for (const rawLine of lines) {
-      parseSseLine(rawLine);
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  const resetIdleTimer = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      streamAbort.abort(new Error(`Stream idle timeout (${Math.round(idleTimeoutMs / 1000)}s without data).`));
+    }, idleTimeoutMs);
+  };
+
+  try {
+    resetIdleTimer();
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      resetIdleTimer();
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+      for (const rawLine of lines) {
+        parseSseLine(rawLine);
+      }
     }
-  }
-  if (buffer.trim()) {
-    parseSseLine(buffer);
+    if (buffer.trim()) {
+      parseSseLine(buffer);
+    }
+  } finally {
+    if (idleTimer) clearTimeout(idleTimer);
+    clearTimeout(maxTimer);
+    try {
+      await reader.cancel();
+    } catch {
+      // Reader may already be closed
+    }
   }
 
   if (!hasRealUsage) {

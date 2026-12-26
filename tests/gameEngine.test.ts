@@ -16,7 +16,12 @@ import {
 import { bundleVirtualReactProject } from '../server/reactBundler.ts';
 import { generateGameAsset, getAssetGeneratorStatus } from '../server/gameAssetGenerator.ts';
 import { runGameQaSuite } from '../server/gameQaEngine.ts';
-import { orchestrateBuildRequest, validateGeneratedOutput } from '../server/aiOrchestrator.ts';
+import {
+  buildAutoRepairPrompt,
+  buildCompactRepairSystemInstruction,
+  orchestrateBuildRequest,
+  validateGeneratedOutput,
+} from '../server/aiOrchestrator.ts';
 import {
   evaluateWorkflowStages,
   getGameDesignCatalogSummary,
@@ -441,3 +446,51 @@ test('OpenAIGamesDesigner 5-stage workflow and 16 browser-native design discipli
   assert.ok(staticOrch.systemInstruction.includes('5-STAGE WORKFLOW TARGET'));
   assert.ok(staticOrch.systemInstruction.includes('ACTIVE DESIGN DISCIPLINES'));
 });
+
+test('bundler normalizes Three.js r184 addon extensions, legacy APIs, TS .js imports, and extra game libs', async () => {
+  const res = await bundleVirtualReactProject({
+    'index.html': '<!doctype html><html><body><div id="root"></div></body></html>',
+    'src/game/engine.ts': `
+      import * as THREE from 'three';
+      import { OrbitControls } from 'three/addons/controls/OrbitControls';
+      export function createBox() {
+        const g = new THREE.BoxBufferGeometry(1, 1, 1);
+        const r = new THREE.WebGLRenderer();
+        r.outputEncoding = THREE.sRGBEncoding;
+        return { g, r, OrbitControls };
+      }
+    `,
+    'src/main.ts': `
+      import { createBox } from './game/engine.js';
+      import confetti from 'canvas-confetti';
+      import { create } from 'zustand';
+      import Matter from 'matter-js';
+      console.log(createBox, confetti, create, Matter);
+    `,
+  });
+  assert.equal(res.ok, true, res.diagnostics.join('\n'));
+  assert.ok(res.js && res.js.includes('BoxGeometry'));
+  assert.ok(res.js && !res.js.includes('BoxBufferGeometry'));
+  assert.ok(res.js && res.js.includes('outputColorSpace'));
+  assert.ok(res.html && res.html.includes('OrbitControls.js?external=three'));
+  assert.ok(res.html && res.html.includes('canvas-confetti'));
+  assert.ok(res.html && res.html.includes('zustand'));
+  assert.ok(res.html && res.html.includes('matter-js'));
+
+  const plan = buildGameDirectorPlan({ prompt: 'Buat game horror 3D 5 level dengan monster AI' });
+  const newSys = buildGameDirectorSystemInstruction(plan, false);
+  const editSys = buildGameDirectorSystemInstruction(plan, true);
+  assert.ok(editSys.includes('MODE EDIT CEPAT'));
+  assert.ok(editSys.length < newSys.length, 'Targeted edit prompt should be leaner/faster than full build prompt');
+  assert.ok(newSys.includes('r184'));
+
+  const repairSys = buildCompactRepairSystemInstruction('react-ts');
+  assert.ok(repairSys.includes('BoxGeometry'));
+  const repairPrompt = buildAutoRepairPrompt(
+    [{ severity: 'error', code: 'SYNTAX_ERROR', message: 'Unexpected EOF' }],
+    ['src/game/engine.ts']
+  );
+  assert.ok(repairPrompt.includes('TRUNCATED FILES'));
+  assert.ok(repairPrompt.includes('src/game/engine.ts'));
+});
+

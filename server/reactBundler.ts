@@ -40,6 +40,12 @@ const ALLOWED_EXTERNAL_PACKAGES: Record<string, string> = {
   gsap: 'https://esm.sh/gsap@3.12.5',
   howler: 'https://esm.sh/howler@2.2.4',
   'stats.js': 'https://esm.sh/stats.js@0.17.0',
+  'canvas-confetti': 'https://esm.sh/canvas-confetti@1.9.3',
+  zustand: 'https://esm.sh/zustand@5.0.3?external=react',
+  'matter-js': 'https://esm.sh/matter-js@0.20.0',
+  tinycolor2: 'https://esm.sh/tinycolor2@1.6.0',
+  seedrandom: 'https://esm.sh/seedrandom@3.0.5',
+  tone: 'https://esm.sh/tone@15.0.4',
 };
 
 const ALLOWED_EXTERNAL_META: Record<string, { version: string; external?: string }> = {
@@ -59,26 +65,46 @@ const ALLOWED_EXTERNAL_META: Record<string, { version: string; external?: string
   gsap: { version: '3.12.5' },
   howler: { version: '2.2.4' },
   'stats.js': { version: '0.17.0' },
+  'canvas-confetti': { version: '1.9.3' },
+  zustand: { version: '5.0.3', external: 'react' },
+  'matter-js': { version: '0.20.0' },
+  tinycolor2: { version: '1.6.0' },
+  seedrandom: { version: '3.0.5' },
+  tone: { version: '15.0.4' },
 };
 
+function normalizeThreeAddonSpecifier(spec: string): string {
+  for (const prefix of ['three/addons/', 'three/examples/jsm/']) {
+    if (spec.startsWith(prefix)) {
+      const rest = spec.slice(prefix.length);
+      if (!rest || rest.includes('..') || /[^a-zA-Z0-9._/\-]/.test(rest)) return spec;
+      if (!/\.(?:js|mjs|cjs)$/i.test(rest)) {
+        return `${prefix}${rest}.js`;
+      }
+    }
+  }
+  return spec;
+}
+
 function resolveExternalImportMapUrl(spec: string): string | null {
-  if (spec in ALLOWED_EXTERNAL_PACKAGES) {
-    return ALLOWED_EXTERNAL_PACKAGES[spec];
+  const normalized = normalizeThreeAddonSpecifier(spec);
+  if (normalized in ALLOWED_EXTERNAL_PACKAGES) {
+    return ALLOWED_EXTERNAL_PACKAGES[normalized];
   }
-  if (spec.startsWith('three/addons/')) {
-    const rest = spec.slice('three/addons/'.length);
+  if (normalized.startsWith('three/addons/')) {
+    const rest = normalized.slice('three/addons/'.length);
     if (!rest || rest.includes('..') || /[^a-zA-Z0-9._/\-]/.test(rest)) return null;
     return `https://esm.sh/three@0.184.0/examples/jsm/${rest}?external=three`;
   }
-  if (spec.startsWith('three/examples/jsm/')) {
-    const rest = spec.slice('three/examples/jsm/'.length);
+  if (normalized.startsWith('three/examples/jsm/')) {
+    const rest = normalized.slice('three/examples/jsm/'.length);
     if (!rest || rest.includes('..') || /[^a-zA-Z0-9._/\-]/.test(rest)) return null;
     return `https://esm.sh/three@0.184.0/examples/jsm/${rest}?external=three`;
   }
-  const basePkg = getBasePackageName(spec);
+  const basePkg = getBasePackageName(normalized);
   const meta = ALLOWED_EXTERNAL_META[basePkg];
   if (!meta) return null;
-  const subPath = spec.slice(basePkg.length);
+  const subPath = normalized.slice(basePkg.length);
   if (!subPath.startsWith('/') || subPath.includes('..') || /[^a-zA-Z0-9._/\-]/.test(subPath)) {
     return null;
   }
@@ -517,6 +543,12 @@ function resolveVirtualModule(
       `${clean}/index.js`,
     ];
 
+    // TypeScript ESM style imports often use .js/.jsx/.mjs for .ts/.tsx source files
+    if (/\.(?:m?js|jsx)$/i.test(clean)) {
+      const stripped = clean.replace(/\.(?:m?js|jsx)$/i, '');
+      candidates.push(`${stripped}.ts`, `${stripped}.tsx`, `${stripped}.jsx`, `${stripped}.js`);
+    }
+
     for (const c of candidates) {
       if (Object.prototype.hasOwnProperty.call(fileMap, c)) {
         return c;
@@ -524,6 +556,23 @@ function resolveVirtualModule(
     }
   }
   return null;
+}
+
+const DEPRECATED_THREE_GEOMS =
+  /\b(Box|Sphere|Plane|Cylinder|Cone|Torus|TorusKnot|Ring|Circle|Dodecahedron|Icosahedron|Octahedron|Tetrahedron|Capsule|Tube|Shape|Extrude|Lathe|Edges|Wireframe|Polyhedron)BufferGeometry\b/g;
+
+function normalizeThreeCompat(code: string): string {
+  if (!/from\s+['"]three['"]|three\/addons|three\/examples\/jsm|THREE\./.test(code)) {
+    return code;
+  }
+  return code
+    .replace(DEPRECATED_THREE_GEOMS, '$1Geometry')
+    .replace(/\.outputEncoding\s*=\s*THREE\.sRGBEncoding/g, '.outputColorSpace = THREE.SRGBColorSpace')
+    .replace(/\.outputEncoding\s*=\s*THREE\.LinearEncoding/g, '.outputColorSpace = THREE.LinearSRGBColorSpace')
+    .replace(/\.encoding\s*=\s*THREE\.sRGBEncoding/g, '.colorSpace = THREE.SRGBColorSpace')
+    .replace(/\.encoding\s*=\s*THREE\.LinearEncoding/g, '.colorSpace = THREE.LinearSRGBColorSpace')
+    .replace(/\bTHREE\.sRGBEncoding\b/g, 'THREE.SRGBColorSpace')
+    .replace(/\bTHREE\.LinearEncoding\b/g, 'THREE.LinearSRGBColorSpace');
 }
 
 function loaderForPath(filePath: string): esbuild.Loader {
@@ -760,10 +809,11 @@ export async function bundleVirtualReactProject(
           return { path: resolved, namespace: 'nv' };
         }
 
-        // Allow allowlisted subpaths only when resolvable in esm.sh importmap
-        if (resolveExternalImportMapUrl(spec)) {
-          usedExternals.add(spec);
-          return { path: spec, external: true };
+        // Allow allowlisted subpaths only when resolvable in esm.sh importmap (auto-append .js on three/addons/*)
+        const normalizedSpec = normalizeThreeAddonSpecifier(spec);
+        if (resolveExternalImportMapUrl(normalizedSpec)) {
+          usedExternals.add(normalizedSpec);
+          return { path: normalizedSpec, external: true };
         }
 
         return {
@@ -780,10 +830,12 @@ export async function bundleVirtualReactProject(
         if (typeof content !== 'string') {
           return { errors: [{ text: `File virtual tidak ditemukan: ${args.path}` }] };
         }
-        // Normalize Tailwind v4 directives so Play CDN previews cleanly
+        // Normalize Tailwind v4 directives for CSS and legacy Three.js r152-r162 APIs for JS/TS
         const cleaned = args.path.endsWith('.css')
           ? normalizePreviewCss(content)
-          : content;
+          : /\.(?:[cm]?js|jsx|tsx?)$/i.test(args.path)
+            ? normalizeThreeCompat(content)
+            : content;
         return {
           contents: cleaned,
           loader: loaderForPath(args.path),

@@ -761,14 +761,34 @@ export async function validateGeneratedOutput(params: {
   };
 }
 
-export function buildAutoRepairPrompt(errors: ValidationIssue[]): string {
+export function buildCompactRepairSystemInstruction(targetStack: TargetStack): string {
+  const allowed =
+    targetStack === 'react-ts'
+      ? 'react, react-dom/client, three, three/addons/*.js, lil-gui, cannon-es, simplex-noise, gsap, howler, stats.js, canvas-confetti, zustand, matter-js, lucide-react, clsx, tailwind-merge'
+      : 'Pure HTML/CSS/vanilla JS (no bundler imports).';
+
+  return `You are NgeeVibe Debugging Specialist performing a fast, surgical repair inside a ${targetStack} browser project.
+RULES:
+1. Fix ALL reported compile/syntax/import/secret errors completely while preserving every working feature and UI.
+2. Emit ONLY the fixed/missing file(s) using raw <file path="...">...</file> tags (complete file contents, NO markdown code fences, NO "// ... rest of code").
+3. Allowed packages: ${allowed}. Never import Node.js built-ins (fs, path, crypto, etc.).
+4. For Three.js r184: use BoxGeometry/SphereGeometry/PlaneGeometry (never *BufferGeometry), outputColorSpace = THREE.SRGBColorSpace, and append .js to three/addons/*.js imports.
+5. Ensure every relative import matches an existing or emitted file path and default/named exports match.`;
+}
+
+export function buildAutoRepairPrompt(errors: ValidationIssue[], truncatedFiles: string[] = []): string {
   const details = errors
-    .slice(0, 10)
+    .slice(0, 12)
     .map((e, i) => `${i + 1}. [${e.code}] ${e.message}`)
     .join('\n');
+  const truncNote =
+    truncatedFiles.length > 0
+      ? `\n\nTRUNCATED FILES (finish completely without cutting off):\n${truncatedFiles.map((f) => `- ${f}`).join('\n')}`
+      : '';
   return (
-    `AUTOMATIC VALIDATION / COMPILE ERRORS DETECTED:\n${details}\n\n` +
+    `AUTOMATIC VALIDATION / COMPILE ERRORS DETECTED:\n${details}${truncNote}\n\n` +
     `As the Debugging Specialist, fix ALL errors above cleanly. ` +
-    `Emit ONLY the corrected file(s) with complete contents, preserving all working UI and features.`
+    `Emit ONLY the corrected/finished file(s) with complete contents, preserving all working UI and features.`
   );
 }
+

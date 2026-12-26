@@ -31,6 +31,7 @@ import {
 } from './server/neetpay.ts';
 import {
   buildAutoRepairPrompt,
+  buildCompactRepairSystemInstruction,
   orchestrateBuildRequest,
   SPECIALIST_PROFILES,
   validateGeneratedOutput,
@@ -100,8 +101,12 @@ function extractTag(raw: string, tag: string): string {
   return match ? match[1].trim() : '';
 }
 
-function parseGeneratedFiles(raw: string): Record<string, string> {
+function parseGeneratedFilesDetailed(raw: string): {
+  files: Record<string, string>;
+  truncatedFiles: string[];
+} {
   const files: Record<string, string> = {};
+  const truncatedFiles: string[] = [];
   const normalizeBody = (body: string) => {
     let content = body;
     if (content.startsWith('\r\n')) content = content.slice(2);
@@ -112,29 +117,107 @@ function parseGeneratedFiles(raw: string): Record<string, string> {
     return content;
   };
 
-  const fileRegex = /<file\b[^>]*\bpath=["']([^"']+)["'][^>]*>([\s\S]*?)<\/file>/gi;
+  const fileRegex = /<file\b[^>]*\bpath=(?:["']([^"']+)["']|([^\s>"']+))[^>]*>([\s\S]*?)<\/file>/gi;
   let match: RegExpExecArray | null;
   let lastIndex = 0;
   while ((match = fileRegex.exec(raw)) !== null) {
-    const filePath = match[1].trim().replace(/^\/+/, '');
+    const filePath = (match[1] || match[2] || '').trim().replace(/^\/+/, '');
     lastIndex = fileRegex.lastIndex;
     if (!filePath || filePath.includes('..')) continue;
-    files[filePath] = normalizeBody(match[2]);
+    files[filePath] = normalizeBody(match[3]);
   }
 
   // Recover a trailing unclosed <file path="..."> block if output truncated near EOF
   const tail = raw.slice(lastIndex);
-  const unclosedMatch = tail.match(/<file\b[^>]*\bpath=["']([^"']+)["'][^>]*>([\s\S]+)$/i);
+  const unclosedMatch = tail.match(/<file\b[^>]*\bpath=(?:["']([^"']+)["']|([^\s>"']+))[^>]*>([\s\S]+)$/i);
   if (unclosedMatch) {
-    const filePath = unclosedMatch[1].trim().replace(/^\/+/, '');
+    const filePath = (unclosedMatch[1] || unclosedMatch[2] || '').trim().replace(/^\/+/, '');
     if (filePath && !filePath.includes('..') && !(filePath in files)) {
-      const cleaned = normalizeBody(unclosedMatch[2].replace(/<\/(?:suggestions|summary|title)>[\s\S]*$/i, ''));
+      const cleaned = normalizeBody(
+        unclosedMatch[3].replace(/<\/(?:suggestions|summary|title)>[\s\S]*$/i, '')
+      );
       if (cleaned.length > 0) {
         files[filePath] = cleaned;
+        truncatedFiles.push(filePath);
       }
     }
   }
-  return files;
+  return { files, truncatedFiles };
+}
+
+function parseGeneratedFiles(raw: string): Record<string, string> {
+  return parseGeneratedFilesDetailed(raw).files;
+}
+
+function ensureMinimalProjectScaffold(
+  files: Record<string, string>,
+  targetStack: 'react-ts' | 'static-web',
+  title?: string
+): { files: Record<string, string>; addedPaths: string[] } {
+  const next = { ...files };
+  const addedPaths: string[] = [];
+  const safeTitle = (title || 'NgeeVibe Game').replace(/[<>]/g, '').slice(0, 60);
+
+  if (targetStack === 'react-ts') {
+    const hasAppTsx = 'src/App.tsx' in next || 'src/App.jsx' in next;
+    const hasMain =
+      'src/main.tsx' in next ||
+      'src/main.ts' in next ||
+      'src/main.jsx' in next ||
+      'src/main.js' in next ||
+      'src/index.tsx' in next ||
+      'src/index.jsx' in next;
+
+    if (hasAppTsx && !('index.html' in next)) {
+      next['index.html'] = `<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>${safeTitle}</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>`;
+      addedPaths.push('index.html');
+    }
+
+    if (hasAppTsx && !('src/index.css' in next)) {
+      next['src/index.css'] = `html, body, #root { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #090b10; color: #f8fafc; font-family: system-ui, sans-serif; }`;
+      addedPaths.push('src/index.css');
+    }
+
+    if (hasAppTsx && !hasMain) {
+      next['src/main.tsx'] = `import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import App from './App';
+import './index.css';
+
+const container = document.getElementById('root');
+if (container) {
+  createRoot(container).render(
+    <StrictMode>
+      <App />
+    </StrictMode>
+  );
+}`;
+      addedPaths.push('src/main.tsx');
+    }
+
+    const appKey = 'src/App.tsx' in next ? 'src/App.tsx' : 'src/App.jsx' in next ? 'src/App.jsx' : '';
+    if (
+      appKey &&
+      !/\bexport\s+default\b/.test(next[appKey]) &&
+      /\bexport\s+(?:function|const|class)\s+App\b/.test(next[appKey])
+    ) {
+      next[appKey] = `${next[appKey]}\nexport default App;\n`;
+      addedPaths.push(appKey);
+    }
+  }
+
+  return { files: next, addedPaths };
 }
 
 function parseSuggestions(
@@ -247,8 +330,20 @@ function buildTextPrompt(body: BuildRequestBody): string {
   const sections: string[] = [];
 
   if (hasExistingFiles) {
-    const entries = Object.entries(currentFiles).slice(0, 20);
-    const MAX_CONTEXT_CHARS = 48_000;
+    const errorLower = errorContext.toLowerCase();
+    const filePriority = (filePath: string) => {
+      const lower = filePath.toLowerCase();
+      if (errorLower && errorLower.includes(lower)) return 0;
+      if (/^(?:index\.html|src\/main\.[tj]sx?|src\/app\.[tj]sx?)$/.test(lower)) return 1;
+      if (lower.startsWith('src/game/')) return 2;
+      if (lower.startsWith('src/components/') || lower === 'app.js') return 3;
+      if (lower.endsWith('.css')) return 4;
+      return 5;
+    };
+    const entries = Object.entries(currentFiles)
+      .sort(([a], [b]) => filePriority(a) - filePriority(b) || a.localeCompare(b))
+      .slice(0, 32);
+    const MAX_CONTEXT_CHARS = 72_000;
     let usedChars = 0;
     const chunks: string[] = [];
     for (const [filePath, content] of entries) {
@@ -1141,7 +1236,9 @@ async function startServer() {
         return;
       }
 
-      const generatedFiles = parseGeneratedFiles(fullText);
+      const parsedInitial = parseGeneratedFilesDetailed(fullText);
+      const generatedFiles = parsedInitial.files;
+      let truncatedFiles = parsedInitial.truncatedFiles;
       let changedFiles = Object.keys(generatedFiles);
 
       if (changedFiles.length === 0) {
@@ -1159,8 +1256,17 @@ async function startServer() {
         }
       }
 
+      const prelimTitle = extractTag(fullText, 'title') || undefined;
       let mergedFiles = { ...currentFiles, ...generatedFiles };
       let entryAutoRepaired = false;
+
+      const initialScaffold = ensureMinimalProjectScaffold(mergedFiles, plan.targetStack, prelimTitle);
+      if (initialScaffold.addedPaths.length > 0) {
+        mergedFiles = initialScaffold.files;
+        changedFiles = Array.from(new Set([...changedFiles, ...initialScaffold.addedPaths]));
+        entryAutoRepaired = true;
+      }
+
       const initialEntryFix = repairReactEntryInFiles(mergedFiles);
       if (initialEntryFix.repairedPath) {
         mergedFiles = initialEntryFix.files;
@@ -1171,7 +1277,7 @@ async function startServer() {
       }
 
       const hasReactFiles = isReactProjectFiles(mergedFiles);
-      const effectiveStack =
+      let effectiveStack =
         plan.targetStack === 'react-ts' && !hasReactFiles && 'index.html' in mergedFiles
           ? 'static-web'
           : plan.targetStack;
@@ -1191,24 +1297,28 @@ async function startServer() {
         targetStack: effectiveStack,
       });
 
-      // Automatic single self-repair pass with Debugging Specialist if compile/syntax/secret errors occur
+      // Fast targeted self-repair loop (up to 2 passes with compact Debugging system prompt)
       let autoRepaired = false;
-      if (!validation.ok && !clientClosed) {
+      const maxRepairPasses = 2;
+      for (let pass = 1; pass <= maxRepairPasses; pass++) {
+        if (validation.ok || clientClosed) break;
+        if (pass === 2 && Date.now() - startedAt > 120_000) break;
+        const prevErrorCount = validation.errors.length;
         writeSse(res, {
           type: 'status',
-          message: `Debugging Specialist memperbaiki ${validation.errors.length} error secara otomatis...`,
+          message: `Debugging Specialist memperbaiki ${prevErrorCount} error otomatis (tahap ${pass}/${maxRepairPasses})...`,
         });
 
         try {
           const repairPrompt = buildTextPrompt({
             ...body,
             currentFiles: mergedFiles,
-            errorContext: buildAutoRepairPrompt(validation.errors),
-            prompt: 'Fix every validation and compile error reported above completely.',
+            errorContext: buildAutoRepairPrompt(validation.errors, pass === 1 ? truncatedFiles : []),
+            prompt: 'Fix every validation and compile error reported above completely. Emit ONLY fixed/missing files.',
           });
           const repairResult = await runModelGeneration(
             repairPrompt,
-            plan.systemInstruction,
+            buildCompactRepairSystemInstruction(effectiveStack),
             false,
             false
           );
@@ -1217,34 +1327,46 @@ async function startServer() {
           totalTokens += repairResult.totalTokens;
           estimatedUsage = estimatedUsage || repairResult.estimatedUsage;
 
-          const repairedFiles = parseGeneratedFiles(repairResult.fullText);
-          const repairedKeys = Object.keys(repairedFiles);
-          if (repairedKeys.length > 0) {
-            mergedFiles = { ...mergedFiles, ...repairedFiles };
-            const postRepairEntryFix = repairReactEntryInFiles(mergedFiles);
-            if (postRepairEntryFix.repairedPath) {
-              mergedFiles = postRepairEntryFix.files;
-              if (!repairedKeys.includes(postRepairEntryFix.repairedPath)) {
-                repairedKeys.push(postRepairEntryFix.repairedPath);
-              }
-              entryAutoRepaired = true;
+          const parsedRepair = parseGeneratedFilesDetailed(repairResult.fullText);
+          truncatedFiles = parsedRepair.truncatedFiles;
+          const repairedKeys = Object.keys(parsedRepair.files);
+          if (repairedKeys.length === 0) break;
+
+          mergedFiles = { ...mergedFiles, ...parsedRepair.files };
+          const postScaffold = ensureMinimalProjectScaffold(mergedFiles, effectiveStack, prelimTitle);
+          if (postScaffold.addedPaths.length > 0) {
+            mergedFiles = postScaffold.files;
+            for (const p of postScaffold.addedPaths) {
+              if (!repairedKeys.includes(p)) repairedKeys.push(p);
             }
-            changedFiles = Array.from(new Set([...changedFiles, ...repairedKeys]));
-            const postRepairReact = isReactProjectFiles(mergedFiles);
-            const postRepairStack =
-              plan.targetStack === 'react-ts' && !postRepairReact && 'index.html' in mergedFiles
-                ? 'static-web'
-                : plan.targetStack;
-            validation = await validateGeneratedOutput({
-              mergedFiles,
-              changedFiles,
-              previousFiles: currentFiles,
-              targetStack: postRepairStack,
-            });
-            autoRepaired = true;
+            entryAutoRepaired = true;
           }
+          const postRepairEntryFix = repairReactEntryInFiles(mergedFiles);
+          if (postRepairEntryFix.repairedPath) {
+            mergedFiles = postRepairEntryFix.files;
+            if (!repairedKeys.includes(postRepairEntryFix.repairedPath)) {
+              repairedKeys.push(postRepairEntryFix.repairedPath);
+            }
+            entryAutoRepaired = true;
+          }
+          changedFiles = Array.from(new Set([...changedFiles, ...repairedKeys]));
+          const postRepairReact = isReactProjectFiles(mergedFiles);
+          effectiveStack =
+            plan.targetStack === 'react-ts' && !postRepairReact && 'index.html' in mergedFiles
+              ? 'static-web'
+              : plan.targetStack;
+          validation = await validateGeneratedOutput({
+            mergedFiles,
+            changedFiles,
+            previousFiles: currentFiles,
+            targetStack: effectiveStack,
+          });
+          autoRepaired = true;
+          // Stop early if pass made zero progress on error count
+          if (validation.errors.length >= prevErrorCount && pass >= 2) break;
         } catch (repairErr) {
-          console.warn('Auto-repair pass failed:', sanitizeErrorMessage(repairErr));
+          console.warn(`Auto-repair pass ${pass} failed:`, sanitizeErrorMessage(repairErr));
+          break;
         }
       }
 

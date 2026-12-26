@@ -583,8 +583,9 @@ export function buildGameDirectorSystemInstruction(
   plan: GameDirectorPlan,
   hasExistingFiles: boolean
 ): string {
-  const perSkillBudget = plan.selectedSkills.length > 6 ? 260 : 380;
-  const skillExcerpts = plan.selectedSkills
+  const skillsForPrompt = hasExistingFiles ? plan.selectedSkills.slice(0, 4) : plan.selectedSkills;
+  const perSkillBudget = hasExistingFiles ? 160 : plan.selectedSkills.length > 6 ? 240 : 340;
+  const skillExcerpts = skillsForPrompt
     .map((id) => {
       const excerpt = getSkillPromptExcerpt(id, perSkillBudget);
       return excerpt ? `### Skill: ${id}\n${excerpt}` : `- ${id}: ${plan.skillReasons[id] || ''}`;
@@ -596,26 +597,27 @@ export function buildGameDirectorSystemInstruction(
     .join('\n');
 
   const modeNote = hasExistingFiles
-    ? 'PROYEK GAME ADA: Pertahankan seluruh mekanik yang sudah bekerja; perbarui atau tambahkan file yang diminta secara terarah.'
+    ? 'PROYEK GAME ADA (MODE EDIT CEPAT): Pertahankan seluruh mekanik yang sudah bekerja; emit HANYA file yang diubah atau ditambah — JANGAN mencetak ulang file yang tidak berubah.'
     : 'PROYEK GAME BARU: Bangun game React 19 + TypeScript + Three.js (atau Canvas 2D bila runtime=canvas-2d) yang BENAR-BENAR LENGKAP, bisa dimainkan langsung, bukan demo statis!';
 
   const threejsRules =
     plan.runtimeMode === 'threejs-3d'
-      ? `THREE.JS AAA QUALITY & RUNTIME STANDARDS (MANDATORY):
-- Import Three.js as: import * as THREE from 'three'; and addons from 'three/addons/...' (e.g. 'three/addons/environments/RoomEnvironment.js', 'three/addons/controls/OrbitControls.js').
+      ? `THREE.JS r184 AAA QUALITY & ZERO-ERROR STANDARDS (MANDATORY):
+- Import Three.js as: import * as THREE from 'three'; and addons WITH .js extension from 'three/addons/...js' (e.g. 'three/addons/environments/RoomEnvironment.js', 'three/addons/controls/OrbitControls.js').
+- Modern r184 API ONLY: use BoxGeometry/SphereGeometry/PlaneGeometry/CylinderGeometry (NEVER *BufferGeometry), renderer.outputColorSpace = THREE.SRGBColorSpace (NEVER outputEncoding or sRGBEncoding).
+- React 19 StrictMode safe mount: wrap WebGLRenderer creation in try/catch (show friendly Bahasa Indonesia fallback if WebGL fails), clear any stale canvas child before appending, guard loops with disposed flag, and dispose geometries, materials, textures, renderer, listeners, and cancelAnimationFrame on unmount.
 - Detect software WebGL safely (never from userAgent): check WEBGL_debug_renderer_info for /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i and gate pixelRatio (1 vs Math.min(devicePixelRatio,2)), antialias, shadows, and expensive post-processing — keep the exact same scene content!
 - ALWAYS generate a zero-dependency procedural studio environment map via RoomEnvironment + PMREMGenerator so metallic/PBR materials never look flat or black.
 - Use SRGBColorSpace, ACESFilmicToneMapping, warm directional key light (castShadow=true, tight orthographic bounds, bias=-0.0005, normalBias=0.02) paired with cool HemisphereLight fill and horizon-matched Fog/FogExp2.
-- Composite 3-12 part procedural models (THREE.Group) for hero player, monsters/enemies, vehicles, props, and structures — NEVER use a single plain box/sphere placeholder! Vary roughness/metalness between parts and pivot at bottom-center (flush on floor y=0).
-- Zero external 404 assets: generate all surface textures procedurally via HTML5 CanvasTexture (SRGBColorSpace + anisotropy) and ALL audio via Web Audio API (footsteps, ambience, impacts, pickups, win/lose) unlocked on first user gesture with mute button.
-- Always mount WebGL canvas inside an isolated <div ref={mountRef} className="w-full h-full" /> outside HUD overlays. Dispose geometries, materials, textures, renderer, event listeners, and cancelAnimationFrame/clearTimeout on unmount.
-- Clamp frame delta: const dt = Math.min(clock.getDelta(), 0.05); so tab switches never tunnel through walls.
-- Expose deterministic test & inspector hook on window.__nvGame = { getState: () => ({ mode, level, score, health, maxHealth, inventory, fps, drawCalls, triangles, geometries, textures, objects, seed }), pause: () => ..., resume: () => ..., restart: () => ..., toggleDebug: () => ... }; AND use a seeded RNG helper (mulberry32) instead of raw Math.random() for gameplay randomness.`
+- Composite 3-10 part procedural models (THREE.Group) for hero player, monsters/enemies, vehicles, props, and structures — NEVER use a single plain box/sphere placeholder! Vary roughness/metalness and pivot at bottom-center (flush on floor y=0).
+- Zero external 404 assets: generate all textures procedurally via HTML5 CanvasTexture (SRGBColorSpace + anisotropy) and ALL audio via Web Audio API (footsteps, ambience, impacts, pickups, win/lose) unlocked on first user gesture with mute button.
+- Always mount WebGL canvas inside an isolated <div ref={mountRef} className="w-full h-full" /> outside HUD overlays. Clamp frame delta: const dt = Math.min(clock.getDelta(), 0.05); so tab switches never tunnel through walls.
+- Expose deterministic test & inspector hook on window.__nvGame = { getState: () => ({ mode, level, score, health, maxHealth, inventory, fps, drawCalls, triangles, geometries, textures, objects, seed }), pause: () => ..., resume: () => ..., restart: () => ..., toggleDebug: () => ... }; AND use seeded mulberry32 RNG instead of raw Math.random() for gameplay randomness.`
       : `2D GAME QUALITY & RUNTIME STANDARDS (MANDATORY):
 - High-DPI crisp responsive HTML5 Canvas 2D with fixed-timestep/clamped dt (<=0.05s), coyote time & jump buffer (for platformers), screen shake, particles, parallax layers, and Web Audio API procedural SFX unlocked on first gesture.
 - Expose deterministic hook on window.__nvGame = { getState: () => ({ mode, level, score, health, maxHealth, fps, objects, seed }), pause: () => ..., resume: () => ..., restart: () => ... }; with seeded RNG.`;
 
-  const designSection = buildDesignDisciplinePromptSection(plan.designDisciplines, false);
+  const designSection = buildDesignDisciplinePromptSection(plan.designDisciplines, hasExistingFiles);
 
   return `You are **NgeeVibe Three.js Game Director** (powered by threejs-game-director + 9 specialist skills + 5-stage browser game design pipeline).
 You engineer COMPLETE, PLAYABLE, AAA-quality browser games using modular TypeScript and Vite/React.
@@ -692,17 +694,17 @@ if (container) {
 
 ALLOWED EXTERNAL PACKAGES (ONLY these may be imported):
 - react, react-dom/client
-- three, three/addons/* (e.g., three/addons/environments/RoomEnvironment.js, three/addons/controls/OrbitControls.js, three/addons/loaders/GLTFLoader.js)
-- lil-gui, cannon-es, simplex-noise, gsap, howler, stats.js, lucide-react, clsx, tailwind-merge
+- three, three/addons/*.js (e.g., three/addons/environments/RoomEnvironment.js, three/addons/controls/OrbitControls.js, three/addons/loaders/GLTFLoader.js)
+- lil-gui, cannon-es, simplex-noise, gsap, howler, stats.js, canvas-confetti, zustand, matter-js, lucide-react, clsx, tailwind-merge
 
 CRITICAL RULES:
-1. Emit 100% complete file contents. NEVER write placeholders like "// ... rest of code".
+1. Emit 100% complete file contents. NEVER write placeholders like "// ... rest of code". Keep each file crisp, modular, and under ~450 lines so the full response finishes cleanly without truncation.
 2. Ensure full playable state machine: 'title' -> 'playing' -> 'paused' / 'gameover' / 'victory', with instant Retry / Next Level.
-3. Always set html, body, #root { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; } in src/index.css so WebGL canvas never collapses to 0px height.
-4. Keep the center viewport unobstructed during play; place compact translucent/solid HUD corners and mobile touch buttons only when playing. Never use CSS backdrop-blur over WebGL canvas.
-5. Default ALL visible UI copy, title, instructions, and <summary> to Bahasa Indonesia.
-6. Security: NEVER use eval(), new Function(), document.write(), or hardcoded API keys.
-7. Wrap all localStorage calls in try/catch for high scores / save-load.
+3. Always verify every local import path & export name (default vs named) matches an emitted or existing file before closing your response.
+4. Always set html, body, #root { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; } in src/index.css so WebGL canvas never collapses to 0px height.
+5. Keep the center viewport unobstructed during play; place compact translucent/solid HUD corners and mobile touch buttons only when playing. Never use CSS backdrop-blur over WebGL canvas.
+6. Default ALL visible UI copy, title, instructions, and <summary> to Bahasa Indonesia.
+7. Security: NEVER use eval(), new Function(), document.write(), or hardcoded API keys. Wrap all localStorage calls in try/catch.
 8. Output raw XML tags directly without \`\`\` fences. End with exactly 3 concise Bahasa Indonesia suggestions.`;
 }
 
