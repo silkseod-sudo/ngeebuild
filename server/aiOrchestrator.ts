@@ -6,6 +6,10 @@ import {
   normalizeVirtualPath,
 } from './reactBundler.ts';
 import {
+  auditProjectStructure,
+  type ProjectAuditResult,
+} from './projectAudit.ts';
+import {
   buildGameDirectorPlan,
   buildGameDirectorSystemInstruction,
   buildStaticGameDirectorAddendum,
@@ -262,6 +266,7 @@ export interface ValidationIssue {
   code: string;
   file?: string;
   message: string;
+  suggestion?: string;
 }
 
 export interface OutputValidationResult {
@@ -269,6 +274,7 @@ export interface OutputValidationResult {
   errors: ValidationIssue[];
   warnings: ValidationIssue[];
   bundleVerified: boolean;
+  audit?: ProjectAuditResult;
 }
 
 export function analyzeProjectContext(files: Record<string, string>): ProjectContextSummary {
@@ -454,8 +460,14 @@ RULES:
 6. Do NOT use external broken image URLs. Use clean CSS gradients, inline SVG illustrations, or Lucide icons.
 7. Default ALL visible UI copy, <html lang="id">, labels, placeholders, and <summary> to Bahasa Indonesia, using Rupiah (Rp, id-ID locale) for monetary values unless explicitly requested otherwise.
 8. Security: NEVER use eval(), new Function(), document.write(), dangerouslySetInnerHTML with user input, or hardcoded API keys.
-9. Do NOT wrap your response in \`\`\` code fences. Output raw <title>, <summary>, <file path="...">...</file>, and <suggestions> tags directly.
-10. Always end with <suggestions> containing exactly 3 concise, actionable next-step improvements (max 12 words each) in Bahasa Indonesia.`;
+9. ZERO MISSING MODULE & BUILD ERROR PROTOCOL (WAJIB):
+   - NEVER import a local file that has not been created/emitted in this project.
+   - Match file paths & capitalization EXACTLY (e.g. ./components/Header === src/components/Header.tsx).
+   - Verify named vs default exports match across every caller and target module; avoid circular runtime imports.
+   - NEVER write empty files, stub placeholders, universal "any", or delete working features to silence errors.
+   - On edits to existing projects, protect working features, auth, routing, and state using minimal consistent changes.
+10. Do NOT wrap your response in \`\`\` code fences. Output raw <title>, <summary>, <file path="...">...</file>, and <suggestions> tags directly.
+11. Always end with <suggestions> containing exactly 3 concise, actionable next-step improvements (max 12 words each) in Bahasa Indonesia.`;
 }
 
 function buildStaticWebSystemInstruction(
@@ -504,8 +516,9 @@ RULES:
 8. Ensure zero JavaScript runtime errors: guard DOM queries, handle empty localStorage safely, avoid undefined variables.
 9. Default all UI copy, <html lang="id">, labels, placeholders, and <summary> to Bahasa Indonesia, using Indonesian Rupiah (Rp / IDR, id-ID locale) for prices unless asked otherwise.
 10. Security: NEVER use eval(), new Function(), document.write(), or hardcoded API keys.
-11. Do NOT wrap your response in \`\`\` code fences. Output raw <title>, <summary>, <file path="...">...</file>, and <suggestions> tags directly.
-12. Always end with <suggestions> containing exactly 3 short, specific, actionable follow-up feature ideas (max 12 words each) in Bahasa Indonesia.`;
+11. ZERO MISSING MODULE & BUILD ERROR PROTOCOL: Ensure every local <link href>, <script src>, and JS import resolves to an actual emitted/existing file with exact casing; never write empty files/stubs or remove working features on edits.
+12. Do NOT wrap your response in \`\`\` code fences. Output raw <title>, <summary>, <file path="...">...</file>, and <suggestions> tags directly.
+13. Always end with <suggestions> containing exactly 3 short, specific, actionable follow-up feature ideas (max 12 words each) in Bahasa Indonesia.`;
 }
 
 export function orchestrateBuildRequest(params: {
@@ -675,7 +688,19 @@ export async function validateGeneratedOutput(params: {
     });
   }
 
-  // 4. Stack-specific structural validation
+  // 4. Pre-build recursive structure, entry, import, export, casing, dependency & circular audit
+  const audit = auditProjectStructure({
+    files: params.mergedFiles,
+    targetStack: params.targetStack,
+  });
+  for (const issue of audit.errors) {
+    errors.push(issue);
+  }
+  for (const issue of audit.warnings) {
+    warnings.push(issue);
+  }
+
+  // 5. Stack-specific runtime & bundle verification
   const hasReactSrc = isReactProjectFiles(params.mergedFiles);
   const usesReact =
     hasReactSrc ||
@@ -692,6 +717,7 @@ export async function validateGeneratedOutput(params: {
           code: 'EMPTY_ROOT_RENDER',
           file: entryCandidate,
           message: entryIssue,
+          suggestion: `Pastikan createRoot(...).render(<App />) di "${entryCandidate}" tidak kosong.`,
         });
       }
     }
@@ -711,46 +737,6 @@ export async function validateGeneratedOutput(params: {
         warnings.push({ severity: 'warning', code: 'BUNDLE_WARNING', message: w });
       }
     }
-  } else {
-    const html = params.mergedFiles['index.html'];
-    if (!html) {
-      errors.push({
-        severity: 'error',
-        code: 'MISSING_INDEX_HTML',
-        file: 'index.html',
-        message: 'File index.html tidak ditemukan pada proyek static web.',
-      });
-    } else {
-      // Check local relative script/stylesheet links resolve to real files
-      const linkMatches = Array.from(html.matchAll(/<link\b[^>]*rel=["']stylesheet["'][^>]*href=["']([^"']+)["']/gi));
-      for (const m of linkMatches) {
-        const href = m[1].trim();
-        if (/^(https?:)?\/\//i.test(href) || href.startsWith('data:')) continue;
-        const clean = normalizeVirtualPath(href);
-        if (clean && !(clean in params.mergedFiles)) {
-          warnings.push({
-            severity: 'warning',
-            code: 'MISSING_STYLESHEET',
-            file: 'index.html',
-            message: `Stylesheet lokal "${href}" tidak ditemukan di proyek.`,
-          });
-        }
-      }
-      const scriptMatches = Array.from(html.matchAll(/<script\b[^>]*src=["']([^"']+)["']/gi));
-      for (const m of scriptMatches) {
-        const src = m[1].trim();
-        if (/^(https?:)?\/\//i.test(src) || src.startsWith('data:')) continue;
-        const clean = normalizeVirtualPath(src);
-        if (clean && !(clean in params.mergedFiles)) {
-          warnings.push({
-            severity: 'warning',
-            code: 'MISSING_SCRIPT',
-            file: 'index.html',
-            message: `Script lokal "${src}" tidak ditemukan di proyek.`,
-          });
-        }
-      }
-    }
   }
 
   return {
@@ -758,37 +744,46 @@ export async function validateGeneratedOutput(params: {
     errors,
     warnings,
     bundleVerified,
+    audit,
   };
 }
 
 export function buildCompactRepairSystemInstruction(targetStack: TargetStack): string {
   const allowed =
     targetStack === 'react-ts'
-      ? 'react, react-dom/client, three, three/addons/*.js, lil-gui, cannon-es, simplex-noise, gsap, howler, stats.js, canvas-confetti, zustand, matter-js, lucide-react, clsx, tailwind-merge'
-      : 'Pure HTML/CSS/vanilla JS (no bundler imports).';
+      ? 'react, react-dom/client, three, three/addons/*.js, lil-gui, cannon-es, simplex-noise, gsap, howler, stats.js, canvas-confetti, zustand, matter-js, lucide-react, clsx, tailwind-merge, date-fns, framer-motion, zod'
+      : 'Pure HTML/CSS/vanilla JS (and relative local files referenced from index.html).';
 
-  return `You are NgeeVibe Debugging Specialist performing a fast, surgical repair inside a ${targetStack} browser project.
-RULES:
-1. Fix ALL reported compile/syntax/import/secret errors completely while preserving every working feature and UI.
-2. Emit ONLY the fixed/missing file(s) using raw <file path="...">...</file> tags (complete file contents, NO markdown code fences, NO "// ... rest of code").
-3. Allowed packages: ${allowed}. Never import Node.js built-ins (fs, path, crypto, etc.).
-4. For Three.js r184: use BoxGeometry/SphereGeometry/PlaneGeometry (never *BufferGeometry), outputColorSpace = THREE.SRGBColorSpace, and append .js to three/addons/*.js imports.
-5. Ensure every relative import matches an existing or emitted file path and default/named exports match.`;
+  return `You are NgeeVibe Debugging Specialist executing the ZERO MISSING MODULE & BUILD ERROR REPAIR LOOP (AUDIT -> DETECT -> DIAGNOSE -> REPAIR -> RECHECK).
+Target stack: ${targetStack}.
+MANDATORY REPAIR RULES:
+1. Fix ALL reported compile, missing-module, missing-export, case-mismatch, dependency, entry, and security errors in one pass. Do NOT stop after fixing only one error.
+2. AUTOMATIC MISSING FILE RECOVERY: If an imported module/file is missing, check if the symbol already exists in another module; if not, CREATE the missing file with complete working implementation & matching exports, OR fix the import path & exact casing.
+3. FORBIDDEN SHORTCUTS: NEVER create empty stub files, NEVER use "any" as a universal bypass, NEVER remove working features/UI to hide errors, NEVER leave "// ... rest of code".
+4. Emit ONLY the fixed/created files using raw <file path="...">...</file> tags with complete valid contents and NO markdown code fences.
+5. Allowed packages: ${allowed}. NEVER import Node.js built-ins (fs, path, crypto, process, etc.).
+6. For Three.js r184: use BoxGeometry/SphereGeometry/PlaneGeometry (never *BufferGeometry), outputColorSpace = THREE.SRGBColorSpace, and append .js to three/addons/*.js imports.`;
 }
 
 export function buildAutoRepairPrompt(errors: ValidationIssue[], truncatedFiles: string[] = []): string {
   const details = errors
-    .slice(0, 12)
-    .map((e, i) => `${i + 1}. [${e.code}] ${e.message}`)
+    .slice(0, 14)
+    .map((e, i) => {
+      const filePart = e.file ? ` (${e.file})` : '';
+      const hintPart = e.suggestion ? `\n   -> Recovery hint: ${e.suggestion}` : '';
+      return `${i + 1}. [${e.code}]${filePart} ${e.message}${hintPart}`;
+    })
     .join('\n');
   const truncNote =
     truncatedFiles.length > 0
-      ? `\n\nTRUNCATED FILES (finish completely without cutting off):\n${truncatedFiles.map((f) => `- ${f}`).join('\n')}`
+      ? `\n\nTRUNCATED FILES (must be emitted completely without cutting off):\n${truncatedFiles.map((f) => `- ${f}`).join('\n')}`
       : '';
   return (
-    `AUTOMATIC VALIDATION / COMPILE ERRORS DETECTED:\n${details}${truncNote}\n\n` +
-    `As the Debugging Specialist, fix ALL errors above cleanly. ` +
-    `Emit ONLY the corrected/finished file(s) with complete contents, preserving all working UI and features.`
+    `PRE-BUILD AUDIT & COMPILE ERRORS DETECTED (${errors.length} total):\n${details}${truncNote}\n\n` +
+    `As the Debugging Specialist, execute AUDIT -> DIAGNOSE -> REPAIR cleanly:\n` +
+    `- Fix EVERY error listed above, not just the first one.\n` +
+    `- Preserve all existing features, UI, auth, routing, and design.\n` +
+    `- Emit ONLY the corrected or recovered missing file(s) with complete valid contents.`
   );
 }
 

@@ -1465,28 +1465,40 @@ export function AdminDashboard({
           {/* API CONFIG */}
           {section === 'api_config' && (
             <div className="max-w-2xl space-y-5">
-              <div className="bg-white dark:bg-[#13161d] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-2 text-xs">
+              <div className="bg-white dark:bg-[#13161d] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3 text-xs">
                 <div className="font-semibold text-sm text-slate-900 dark:text-white">
-                  Penyimpanan kunci rahasia
+                  Penyimpanan kunci rahasia (Server-Side Secrets)
                 </div>
                 <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                  Kunci API tidak pernah disimpan di database publik maupun peramban. Atur{' '}
-                  <code className="font-mono bg-slate-100 dark:bg-slate-800 px-1 py-0.5 rounded">
-                    BANKAI_API_KEY
-                  </code>{' '}
-                  dan{' '}
-                  <code className="font-mono bg-slate-100 dark:bg-slate-800 px-1 py-0.5 rounded">
-                    BANKAI_BASE_URL
-                  </code>{' '}
-                  di <strong>Settings &gt; Secrets</strong>.
+                  Demi keamanan, seluruh API key hanya disimpan di environment server melalui{' '}
+                  <strong>Settings &gt; Secrets</strong> (tidak pernah dimasukkan atau disimpan di
+                  browser maupun database). Tambahkan variabel berikut sesuai kebutuhan:
                 </p>
-                <div className="pt-2 flex flex-wrap gap-4 font-mono text-[11px]">
-                  <span className={gatewayStatus?.bankaiKeyConfigured ? 'text-emerald-600' : 'text-amber-600'}>
-                    BANKAI_API_KEY: {gatewayStatus?.bankaiKeyConfigured ? 'Terpasang' : 'Belum diisi'}
-                  </span>
-                  <span className={gatewayStatus?.geminiKeyConfigured ? 'text-emerald-600' : 'text-amber-600'}>
-                    GEMINI_API_KEY: {gatewayStatus?.geminiKeyConfigured ? 'Terpasang' : 'Belum diisi'}
-                  </span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 font-mono text-[11px]">
+                  <div className="flex items-center justify-between px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0f131b]">
+                    <span>BANKAI_API_KEY</span>
+                    <span className={gatewayStatus?.bankaiKeyConfigured ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}>
+                      {gatewayStatus?.bankaiKeyConfigured ? 'Terpasang' : 'Belum diisi'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0f131b]">
+                    <span>GEMINI_API_KEY</span>
+                    <span className={gatewayStatus?.geminiKeyConfigured ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}>
+                      {gatewayStatus?.geminiKeyConfigured ? 'Terpasang' : 'Belum diisi'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0f131b]">
+                    <span>TRIPO_API_KEY</span>
+                    <span className={gatewayStatus?.tripoKeyConfigured ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}>
+                      {gatewayStatus?.tripoKeyConfigured ? 'Terpasang' : 'Procedural'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0f131b]">
+                    <span>ELEVENLABS_API_KEY</span>
+                    <span className={gatewayStatus?.elevenLabsKeyConfigured ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}>
+                      {gatewayStatus?.elevenLabsKeyConfigured ? 'Terpasang' : 'Procedural'}
+                    </span>
+                  </div>
                 </div>
               </div>
 

@@ -51,6 +51,7 @@ interface ChatPanelProps {
   inspectEnabled: boolean;
   latestError: RuntimeLogEntry | null;
   onFixError: (error: RuntimeLogEntry) => void;
+  onRepairGateErrors?: (errors: string[]) => void;
   onDismissError: () => void;
   onSendMessage: (text: string, attachment: ChatAttachment | null) => void;
   onStopGeneration: () => void;
@@ -152,6 +153,7 @@ export function ChatPanel({
   inspectEnabled,
   latestError,
   onFixError,
+  onRepairGateErrors,
   onDismissError,
   onSendMessage,
   onStopGeneration,
@@ -509,18 +511,25 @@ export function ChatPanel({
                     )}
                     {msg.validation && (
                       <span
-                        className={`font-mono ${
-                          msg.validation.ok
+                        className={`font-mono font-semibold ${
+                          msg.validation.ok && msg.validation.gateStatus !== 'failed'
                             ? 'text-emerald-600 dark:text-emerald-400'
-                            : 'text-amber-600 dark:text-amber-400'
+                            : 'text-red-600 dark:text-red-400'
                         }`}
                       >
-                        {msg.validation.bundleVerified
-                          ? 'Bundle terverifikasi'
-                          : msg.validation.ok
-                            ? 'Validasi OK'
-                            : `${msg.validation.errorCount} peringatan kompilasi`}
-                        {msg.validation.autoRepaired ? ' · Auto-fix' : ''}
+                        {msg.validation.ok && msg.validation.gateStatus !== 'failed'
+                          ? msg.validation.bundleVerified
+                            ? 'Lolos Build Gate · Bundle OK'
+                            : 'Lolos Build Gate'
+                          : `Build Gate Gagal (${msg.validation.errorCount} error)`}
+                        {msg.validation.autoRepaired
+                          ? ` · Auto-fix${msg.validation.repairPasses ? ` ${msg.validation.repairPasses}x` : ''}`
+                          : ''}
+                      </span>
+                    )}
+                    {msg.validation?.auditSummary && (
+                      <span className="font-mono text-slate-400 dark:text-slate-500">
+                        {msg.validation.auditSummary.checkedFiles} file · {msg.validation.auditSummary.checkedImports} import
                       </span>
                     )}
                     {msg.specialists && msg.specialists.length > 0 && (
@@ -534,6 +543,28 @@ export function ChatPanel({
                       {msg.stackReason}
                     </p>
                   )}
+                  {msg.validation &&
+                    (!msg.validation.ok || msg.validation.gateStatus === 'failed') &&
+                    (msg.validation.errors?.length ?? 0) > 0 && (
+                      <div className="mt-1.5 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/30 p-2 text-[11px] text-red-700 dark:text-red-300 space-y-1">
+                        <div className="font-semibold">Error yang menghalangi Build Gate:</div>
+                        {msg.validation.errors!.slice(0, 3).map((errLine, idx) => (
+                          <div key={idx} className="font-mono text-[10px] leading-snug break-all">
+                            • {errLine}
+                          </div>
+                        ))}
+                        {onRepairGateErrors && !isGenerating && msg.id === latestBuildMsgId && (
+                          <button
+                            type="button"
+                            onClick={() => onRepairGateErrors(msg.validation!.errors || [])}
+                            className="mt-1 inline-flex items-center gap-1 px-2.5 py-1 rounded bg-red-600 hover:bg-red-700 text-white text-[11px] font-semibold transition-colors cursor-pointer"
+                          >
+                            <Wrench className="w-3 h-3" />
+                            <span>Perbaiki Error Gate</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
                 </div>
               )}
 

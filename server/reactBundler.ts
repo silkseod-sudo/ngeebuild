@@ -112,6 +112,18 @@ function resolveExternalImportMapUrl(spec: string): string | null {
   return `https://esm.sh/${basePkg}@${meta.version}${subPath}${qs}`;
 }
 
+export function isAllowedExternalSpecifier(spec: string): boolean {
+  const normalized = normalizeThreeAddonSpecifier(spec);
+  return Boolean(
+    normalized in ALLOWED_EXTERNAL_PACKAGES || resolveExternalImportMapUrl(normalized)
+  );
+}
+
+export function isBlockedNodeBuiltin(spec: string): boolean {
+  const basePkg = getBasePackageName(spec);
+  return BLOCKED_NODE_BUILTINS.has(spec) || BLOCKED_NODE_BUILTINS.has(basePkg);
+}
+
 const BLOCKED_NODE_BUILTINS = new Set([
   'fs',
   'node:fs',
@@ -507,7 +519,7 @@ function getBasePackageName(specifier: string): string {
   return specifier.split('/')[0];
 }
 
-function resolveVirtualModule(
+export function resolveVirtualModule(
   specifier: string,
   importer: string,
   fileMap: Record<string, string>

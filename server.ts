@@ -1359,8 +1359,8 @@ async function startServer() {
         type: 'status',
         message:
           effectiveStack === 'react-ts'
-            ? 'Memvalidasi sintaks, import, dan bundle React + TS...'
-            : 'Memvalidasi struktur dan keamanan file...',
+            ? 'Pre-Build Audit: memeriksa struktur, modul, export, dan bundle React + TS...'
+            : 'Pre-Build Audit: memeriksa struktur, script lokal, sintaks, dan keamanan...',
       });
 
       let validation = await validateGeneratedOutput({
@@ -1370,16 +1370,19 @@ async function startServer() {
         targetStack: effectiveStack,
       });
 
-      // Fast targeted self-repair loop (up to 2 passes with compact Debugging system prompt)
+      // Bounded automatic error repair loop: AUDIT -> DETECT -> DIAGNOSE -> REPAIR -> RECHECK
       let autoRepaired = false;
-      const maxRepairPasses = 2;
+      let repairPasses = 0;
+      const maxRepairPasses = 3;
+      let prevSignature = validation.errors.map((e) => `${e.code}:${e.file ?? ''}:${e.message}`).join('|');
+
       for (let pass = 1; pass <= maxRepairPasses; pass++) {
         if (validation.ok || clientClosed) break;
-        if (pass === 2 && Date.now() - startedAt > 120_000) break;
+        if (pass >= 2 && Date.now() - startedAt > 140_000) break;
         const prevErrorCount = validation.errors.length;
         writeSse(res, {
           type: 'status',
-          message: `Debugging Specialist memperbaiki ${prevErrorCount} error otomatis (tahap ${pass}/${maxRepairPasses})...`,
+          message: `Repair Loop ${pass}/${maxRepairPasses}: memperbaiki ${prevErrorCount} error (${validation.errors[0]?.code || 'COMPILE'})...`,
         });
 
         try {
@@ -1387,7 +1390,8 @@ async function startServer() {
             ...body,
             currentFiles: mergedFiles,
             errorContext: buildAutoRepairPrompt(validation.errors, pass === 1 ? truncatedFiles : []),
-            prompt: 'Fix every validation and compile error reported above completely. Emit ONLY fixed/missing files.',
+            prompt:
+              'Fix EVERY validation, missing-module, missing-export, case-mismatch, and compile error reported above completely while protecting existing features. Emit ONLY fixed/recovered files.',
           });
           const repairResult = await runModelGeneration(
             repairPrompt,
@@ -1405,6 +1409,7 @@ async function startServer() {
           const repairedKeys = Object.keys(parsedRepair.files);
           if (repairedKeys.length === 0) break;
 
+          repairPasses = pass;
           mergedFiles = { ...mergedFiles, ...parsedRepair.files };
           const postScaffold = ensureMinimalProjectScaffold(mergedFiles, effectiveStack, prelimTitle);
           if (postScaffold.addedPaths.length > 0) {
@@ -1435,8 +1440,12 @@ async function startServer() {
             targetStack: effectiveStack,
           });
           autoRepaired = true;
-          // Stop early if pass made zero progress on error count
-          if (validation.errors.length >= prevErrorCount && pass >= 2) break;
+
+          const nextSignature = validation.errors.map((e) => `${e.code}:${e.file ?? ''}:${e.message}`).join('|');
+          if (validation.errors.length >= prevErrorCount && nextSignature === prevSignature && pass >= 2) {
+            break;
+          }
+          prevSignature = nextSignature;
         } catch (repairErr) {
           console.warn(`Auto-repair pass ${pass} failed:`, sanitizeErrorMessage(repairErr));
           break;
@@ -1448,15 +1457,21 @@ async function startServer() {
         return;
       }
 
+      const gatePassed = validation.ok && (effectiveStack !== 'react-ts' || validation.bundleVerified);
       const title = extractTag(fullText, 'title') || undefined;
       const summaryBase =
         extractTag(fullText, 'summary') ||
         (errorContext
-          ? `Error diperbaiki pada ${changedFiles.join(', ')}.`
+          ? `Perubahan diterapkan pada ${changedFiles.join(', ')}.`
           : `Memperbarui ${changedFiles.join(', ')}.`);
-      const summary = (autoRepaired || entryAutoRepaired) && validation.ok
-        ? `${summaryBase} (Perbaikan otomatis sintaks/entry/bundle berhasil.)`
-        : summaryBase;
+      const summary = gatePassed
+        ? autoRepaired || entryAutoRepaired
+          ? `${summaryBase} (Lolos Build Gate setelah ${Math.max(1, repairPasses)} tahap perbaikan otomatis.)`
+          : summaryBase
+        : `${summaryBase}\n\nBuild Completion Gate belum lolos (${validation.errors.length} error tersisa): ${validation.errors
+            .slice(0, 2)
+            .map((e) => `[${e.code}] ${e.message}`)
+            .join(' | ')}. Gunakan tombol "Perbaiki Error Gate" atau coba bangun ulang.`;
 
       const suggestions = parseSuggestions(fullText, {
         errorContext,
@@ -1489,7 +1504,7 @@ async function startServer() {
         plan.gamePlan.checkpoints.push({
           id: `cp_done_${Date.now()}`,
           taskId: 'task_qa',
-          label: qaReport.ok ? 'Build & QA selesai' : 'Build selesai dengan catatan QA',
+          label: gatePassed && qaReport.ok ? 'Build & QA lolos gate' : 'Build selesai dengan catatan gate/QA',
           timestamp: Date.now(),
           fileCount: Object.keys(mergedFiles).length,
           summary: `QA ${qaReport.score}/100 · Scorecard ${qaReport.scorecardAverage}/3 · Tahap ${doneStages}/5`,
@@ -1511,11 +1526,27 @@ async function startServer() {
         ...(qaReport ? { qaReport } : {}),
         validation: {
           ok: validation.ok,
+          gateStatus: gatePassed ? 'passed' : 'failed',
+          repairPasses,
           errorCount: validation.errors.length,
           warningCount: validation.warnings.length,
           bundleVerified: validation.bundleVerified,
           autoRepaired,
+          errors: validation.errors
+            .slice(0, 6)
+            .map((e) => `[${e.code}]${e.file ? ` (${e.file})` : ''} ${e.message}`),
           warnings: validation.warnings.slice(0, 5).map((w) => w.message),
+          ...(validation.audit
+            ? {
+                auditSummary: {
+                  framework: validation.audit.framework,
+                  entryFile: validation.audit.entryFile,
+                  checkedFiles: validation.audit.checkedFiles,
+                  checkedImports: validation.audit.checkedImports,
+                  circularCount: validation.audit.circularDependencies.length,
+                },
+              }
+            : {}),
         },
         providerId: activeProviderId,
         modelId: activeModelId,

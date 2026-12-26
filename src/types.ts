@@ -12,7 +12,17 @@ export interface BuildValidationSummary {
   warningCount: number;
   bundleVerified: boolean;
   autoRepaired?: boolean;
+  gateStatus?: 'passed' | 'failed';
+  repairPasses?: number;
+  errors?: string[];
   warnings?: string[];
+  auditSummary?: {
+    framework: string;
+    entryFile: string | null;
+    checkedFiles: number;
+    checkedImports: number;
+    circularCount: number;
+  };
 }
 
 export interface SelectedElement {
@@ -472,6 +482,8 @@ export interface GatewayStatusResponse {
   bankaiKeyConfigured: boolean;
   bankaiBaseUrl: string;
   geminiKeyConfigured: boolean;
+  tripoKeyConfigured?: boolean;
+  elevenLabsKeyConfigured?: boolean;
   supportedProviders: Array<{
     id: string;
     name: string;

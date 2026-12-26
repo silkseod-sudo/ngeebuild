@@ -62,6 +62,16 @@ export function isGeminiConfigured(): boolean {
   return key.length > 0 && key !== 'MY_GEMINI_API_KEY';
 }
 
+export function isTripoConfigured(): boolean {
+  const key = (process.env.TRIPO_API_KEY || '').trim();
+  return key.length > 0 && !/^MY_|^MASUKKAN_|^YOUR_/.test(key);
+}
+
+export function isElevenLabsConfigured(): boolean {
+  const key = (process.env.ELEVENLABS_API_KEY || '').trim();
+  return key.length > 0 && !/^MY_|^MASUKKAN_|^YOUR_/.test(key);
+}
+
 export async function verifyBearerToken(authHeader?: string): Promise<DecodedIdToken | null> {
   if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
   const token = authHeader.slice(7).trim();
@@ -200,6 +210,8 @@ export interface GatewayStatusPayload {
   bankaiKeyConfigured: boolean;
   bankaiBaseUrl: string;
   geminiKeyConfigured: boolean;
+  tripoKeyConfigured: boolean;
+  elevenLabsKeyConfigured: boolean;
   supportedProviders: Array<{
     id: string;
     name: string;
@@ -212,10 +224,14 @@ export function getGatewayStatus(): GatewayStatusPayload {
   const bankaiBaseUrl = getDefaultBankAiBaseUrl();
   const bankaiOk = isBankAiConfigured();
   const geminiOk = isGeminiConfigured();
+  const tripoOk = isTripoConfigured();
+  const elevenLabsOk = isElevenLabsConfigured();
   return {
     bankaiKeyConfigured: bankaiOk,
     bankaiBaseUrl,
     geminiKeyConfigured: geminiOk,
+    tripoKeyConfigured: tripoOk,
+    elevenLabsKeyConfigured: elevenLabsOk,
     supportedProviders: [
       {
         id: 'bankai',

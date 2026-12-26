@@ -1190,6 +1190,15 @@ function BuilderApp() {
     );
   };
 
+  const handleRepairGateErrors = (gateErrors: string[]) => {
+    if (!activeProject || isGenerating || gateErrors.length === 0) return;
+    void runBuildRequest(
+      activeProject,
+      'Jalankan AUDIT -> DIAGNOSE -> REPAIR -> RECHECK dan perbaiki seluruh error Build Gate (missing module/export/casing/compile) tanpa menghapus fitur yang sudah berjalan.',
+      { errorContext: gateErrors.join('\n') }
+    );
+  };
+
   const handleStopGeneration = () => abortRef.current?.abort();
 
   const handleRefreshSuggestions = useCallback(async () => {
@@ -1841,6 +1850,7 @@ function BuilderApp() {
               inspectEnabled={inspectEnabled}
               latestError={latestError}
               onFixError={handleFixError}
+              onRepairGateErrors={handleRepairGateErrors}
               onDismissError={() => latestError && setDismissedErrorId(latestError.id)}
               onSendMessage={handleSendMessage}
               onStopGeneration={handleStopGeneration}
