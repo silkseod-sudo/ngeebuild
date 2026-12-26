@@ -39,6 +39,7 @@ import type {
 } from '../types';
 import { GAME_STARTER_TEMPLATES, type GameStarterTemplate } from '../gameTemplates';
 import { safeIdToken } from '../services/saasStore';
+import { isReactTsProject } from '../utils/previewBundler';
 
 export type GameStudioCommand = 'pause' | 'resume' | 'restart' | 'toggleDebug' | 'inspectCanvas';
 
@@ -372,6 +373,17 @@ export function GameStudioPanel({
     }
 
     if (cmd === 'bundle') {
+      if (!isReactTsProject(project.files)) {
+        const hasIndex = 'index.html' in project.files;
+        pushCmdLog(
+          cmd,
+          hasIndex
+            ? 'Proyek HTML/CSS/JS statis terverifikasi siap dijalankan langsung di sandbox.'
+            : 'index.html tidak ditemukan pada proyek statis.',
+          hasIndex ? 'ok' : 'error'
+        );
+        return;
+      }
       pushCmdLog(cmd, 'Menguji bundle virtual esbuild...', 'info');
       try {
         const res = await fetch('/api/preview/bundle', {

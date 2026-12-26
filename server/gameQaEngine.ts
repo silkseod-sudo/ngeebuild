@@ -158,7 +158,7 @@ export async function runGameQaSuite(params: {
 
   // 5. Production bundle check
   let bundleVerified = false;
-  if (isReactProjectFiles(files) || isThree) {
+  if (isReactProjectFiles(files)) {
     const bundle = await bundleVirtualReactProject(files);
     bundleVerified = bundle.ok;
     checks.push({

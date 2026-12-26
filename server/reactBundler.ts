@@ -167,20 +167,167 @@ export function normalizeVirtualFileMap(rawFiles: Record<string, string>): {
   return { files, errors };
 }
 
+function isDevToolPath(filePath: string): boolean {
+  return /^(?:scripts|tests|__tests__)\/|(?:\.|^)(?:config|test|spec)\.[cm]?[jt]s$|^package\.json$|^tsconfig\.json$/i.test(
+    filePath
+  );
+}
+
+function findHtmlScriptEntries(
+  files: Record<string, string>,
+  moduleOnly: boolean
+): string[] {
+  const indexHtml = files['index.html'];
+  if (!indexHtml) return [];
+  const lowerMap = new Map<string, string>();
+  for (const key of Object.keys(files)) {
+    lowerMap.set(key.toLowerCase(), key);
+  }
+  const found: string[] = [];
+  const regex = /<script\b([^>]*)src=["']([^"']+)["'][^>]*>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(indexHtml)) !== null) {
+    const attrs = match[1] || '';
+    const src = (match[2] || '').trim();
+    if (!src || /^(https?:)?\/\//i.test(src) || src.startsWith('data:')) continue;
+    const isModule = /\btype=["']module["']/i.test(attrs);
+    if (moduleOnly && !isModule) continue;
+    const norm = normalizeVirtualPath(src);
+    if (!norm) continue;
+    const resolved = norm in files ? norm : lowerMap.get(norm.toLowerCase());
+    if (resolved && !found.includes(resolved)) {
+      found.push(resolved);
+    }
+  }
+  return found;
+}
+
+const KNOWN_ENTRY_FILES = [
+  'src/main.tsx',
+  'src/main.jsx',
+  'src/main.ts',
+  'src/main.js',
+  'src/index.tsx',
+  'src/index.jsx',
+  'src/index.ts',
+  'src/index.js',
+  'src/game/main.tsx',
+  'src/game/main.ts',
+  'src/game/main.js',
+  'src/game/index.tsx',
+  'src/game/index.ts',
+  'src/game/index.js',
+  'main.tsx',
+  'main.jsx',
+  'main.ts',
+  'main.js',
+  'index.tsx',
+  'index.jsx',
+  'index.ts',
+  'index.js',
+];
+
+const KNOWN_APP_FILES = [
+  'src/App.tsx',
+  'src/App.jsx',
+  'src/app.tsx',
+  'src/app.jsx',
+  'src/game/App.tsx',
+  'src/game/App.jsx',
+  'App.tsx',
+  'App.jsx',
+  'app.tsx',
+  'app.jsx',
+];
+
+const FALLBACK_SCRIPT_ENTRIES = [
+  'src/game.tsx',
+  'src/game.ts',
+  'src/game.jsx',
+  'src/game.js',
+  'src/app.ts',
+  'src/app.js',
+  'src/scene.ts',
+  'src/scene.js',
+  'game.ts',
+  'game.js',
+  'app.ts',
+  'app.js',
+];
+
+function findCaseInsensitiveFile(
+  files: Record<string, string>,
+  candidates: string[]
+): string | null {
+  const lowerMap = new Map<string, string>();
+  for (const key of Object.keys(files)) {
+    lowerMap.set(key.toLowerCase(), key);
+  }
+  for (const candidate of candidates) {
+    if (candidate in files) return candidate;
+    const ci = lowerMap.get(candidate.toLowerCase());
+    if (ci) return ci;
+  }
+  return null;
+}
+
+function findExportedReactAppFile(files: Record<string, string>): string | null {
+  const preferred = findCaseInsensitiveFile(files, KNOWN_APP_FILES);
+  if (preferred) return preferred;
+
+  const tsxCandidates = Object.keys(files)
+    .filter((k) => !isDevToolPath(k) && /\.(tsx|jsx)$/i.test(k))
+    .sort((a, b) => a.split('/').length - b.split('/').length);
+
+  // Prefer explicit exported App symbol
+  for (const k of tsxCandidates) {
+    if (/\bexport\s+(?:default\s+)?(?:function|const|class)\s+App\b/.test(files[k])) {
+      return k;
+    }
+  }
+  // Fallback to top-level src/*.tsx / root *.tsx with a default export
+  for (const k of tsxCandidates) {
+    if (k.split('/').length <= 2 && /\bexport\s+default\b/.test(files[k])) {
+      return k;
+    }
+  }
+  return null;
+}
+
 export function isReactProjectFiles(files: Record<string, string>): boolean {
-  return Object.keys(files).some((raw) => {
+  const normalized: Record<string, string> = {};
+  for (const [raw, content] of Object.entries(files)) {
     const k = normalizeVirtualPath(raw);
-    if (!k) return false;
-    return (
-      k === 'src/App.tsx' ||
-      k === 'src/App.jsx' ||
-      k === 'src/main.tsx' ||
-      k === 'src/main.jsx' ||
-      k === 'src/main.ts' ||
-      k === 'src/main.js' ||
-      (k.startsWith('src/') && (k.endsWith('.tsx') || k.endsWith('.ts') || k.endsWith('.jsx')))
-    );
-  });
+    if (k) normalized[k] = content;
+  }
+  const keys = Object.keys(normalized).filter((k) => !isDevToolPath(k));
+  const lowerKeys = new Set(keys.map((k) => k.toLowerCase()));
+
+  // Any explicit React/TSX/JSX source file
+  if (keys.some((k) => /\.(tsx|jsx)$/i.test(k))) {
+    return true;
+  }
+  // Any standard main/index/App entry file (case-insensitive)
+  for (const entry of [...KNOWN_ENTRY_FILES, ...KNOWN_APP_FILES]) {
+    if (lowerKeys.has(entry.toLowerCase())) {
+      // Root plain index.js/app.js without module script is static web
+      if (!entry.includes('/') && entry.endsWith('.js')) continue;
+      return true;
+    }
+  }
+  // index.html referencing a local <script type="module" src="..."> file (e.g., src/game.ts)
+  const moduleEntries = findHtmlScriptEntries(normalized, true);
+  if (moduleEntries.some((m) => /\.(tsx|ts|jsx|mjs)$/i.test(m) || m.startsWith('src/'))) {
+    return true;
+  }
+  // Pure TS project with no static HTML/JS script fallback
+  const hasTsFiles = keys.some((k) => /\.ts$/i.test(k) && !/\.d\.ts$/i.test(k));
+  const hasStaticJs =
+    'index.html' in normalized && findHtmlScriptEntries(normalized, false).some((s) => /\.js$/i.test(s));
+  if (hasTsFiles && !hasStaticJs) {
+    return true;
+  }
+  return false;
 }
 
 const REACT_ENTRY_FILE_PATHS = new Set([
@@ -464,37 +611,85 @@ export async function bundleVirtualReactProject(
     return { ok: false, diagnostics: normErrors, warnings: [] };
   }
 
-  // Determine entry file (supports React TSX/JSX and pure Three.js TypeScript src/main.ts)
+  // Determine entry file resiliently:
+  // 1) <script type="module" src="..."> from index.html
+  // 2) Standard main/index entry paths (case-insensitive, src/, src/game/, or root)
+  // 3) React App component file (synthesizes virtual React 19 mount entry)
+  // 4) Common game/app/scene scripts or any local <script src="..."> in index.html
+  const htmlModuleEntries = findHtmlScriptEntries(files, true);
   let entryFile =
-    ['src/main.tsx', 'src/main.jsx', 'src/main.ts', 'src/main.js', 'src/index.tsx', 'src/index.jsx', 'src/index.ts'].find(
-      (f) => f in files
-    ) || '';
+    htmlModuleEntries[0] ||
+    findCaseInsensitiveFile(files, KNOWN_ENTRY_FILES) ||
+    '';
   const virtualFiles: Record<string, string> = { ...files };
 
   const entryWarnings: string[] = [];
   if (!entryFile) {
-    const appFile = ['src/App.tsx', 'src/App.jsx'].find((f) => f in files);
-    if (!appFile) {
-      return {
-        ok: false,
-        diagnostics: [...normErrors, 'Tidak ditemukan entry point (src/main.tsx atau src/App.tsx).'],
-        warnings: [],
-      };
+    const appFile = findExportedReactAppFile(virtualFiles);
+    if (appFile) {
+      // Ensure named-only export function/const App() also provides a default export
+      const appSrc = virtualFiles[appFile];
+      if (
+        !/\bexport\s+default\b/.test(appSrc) &&
+        /\bexport\s+(?:function|const|class)\s+App\b/.test(appSrc)
+      ) {
+        virtualFiles[appFile] = `${appSrc}\nexport default App;\n`;
+        entryWarnings.push(`${appFile}: Menambahkan export default App otomatis untuk pratinjau.`);
+      }
+      entryFile = '__virtual_entry__.tsx';
+      const cssImports = Object.keys(files)
+        .filter((f) => f.endsWith('.css'))
+        .map((f) => `import './${f}';`)
+        .join('\n');
+      virtualFiles[entryFile] =
+        `import React from 'react';\n` +
+        `import { createRoot } from 'react-dom/client';\n` +
+        `${cssImports}\n` +
+        `import App from './${appFile.replace(/\.(tsx|jsx|ts|js)$/, '')}';\n` +
+        `const rootEl = document.getElementById('root') || document.getElementById('app') || document.body.appendChild(Object.assign(document.createElement('div'), { id: 'root' }));\n` +
+        `createRoot(rootEl).render(<React.StrictMode><App /></React.StrictMode>);\n`;
+      if (appFile !== 'src/App.tsx') {
+        entryWarnings.push(`Entry point virtual dibuat otomatis dari "${appFile}".`);
+      }
+    } else {
+      const fallbackScript =
+        findCaseInsensitiveFile(files, FALLBACK_SCRIPT_ENTRIES) ||
+        findHtmlScriptEntries(files, false)[0] ||
+        '';
+      if (fallbackScript) {
+        entryFile = fallbackScript;
+        entryWarnings.push(`Menggunakan "${fallbackScript}" sebagai entry point otomatis.`);
+      } else if (
+        typeof files['index.html'] === 'string' &&
+        files['index.html'].trim().length > 0 &&
+        !Object.keys(files).some((k) => !isDevToolPath(k) && /\.(tsx|jsx|ts)$/i.test(k) && !/\.d\.ts$/i.test(k))
+      ) {
+        // Pure single-file static HTML project — return cleanly without failing
+        return {
+          ok: true,
+          html: files['index.html'],
+          js: '',
+          css: '',
+          entryFile: 'index.html',
+          externals: [],
+          diagnostics: [],
+          warnings: [...normErrors, 'Proyek static HTML tunggal dipratinjau langsung dari index.html.'],
+        };
+      } else {
+        const available = Object.keys(files).slice(0, 8).join(', ') || 'kosong';
+        return {
+          ok: false,
+          diagnostics: [
+            ...normErrors,
+            `Tidak ditemukan entry point (src/main.tsx, src/main.ts, atau src/App.tsx). File tersedia: ${available}.`,
+          ],
+          warnings: [],
+        };
+      }
     }
-    entryFile = '__virtual_entry__.tsx';
-    const cssImports = Object.keys(files)
-      .filter((f) => f.endsWith('.css'))
-      .map((f) => `import './${f}';`)
-      .join('\n');
-    virtualFiles[entryFile] =
-      `import React from 'react';\n` +
-      `import { createRoot } from 'react-dom/client';\n` +
-      `${cssImports}\n` +
-      `import App from './${appFile.replace(/\.tsx$|\.jsx$/, '')}';\n` +
-      `const rootEl = document.getElementById('root') || document.body.appendChild(Object.assign(document.createElement('div'), { id: 'root' }));\n` +
-      `createRoot(rootEl).render(<React.StrictMode><App /></React.StrictMode>);\n`;
   } else {
-    const hasAppFile = ['src/App.tsx', 'src/App.jsx'].some((f) => f in files);
+    const appPath = findExportedReactAppFile(virtualFiles);
+    const hasAppFile = Boolean(appPath);
     const entryFix = repairBrokenReactEntry(virtualFiles[entryFile], { hasAppFile });
     if (entryFix.repaired) {
       virtualFiles[entryFile] = entryFix.content;
@@ -506,18 +701,16 @@ export async function bundleVirtualReactProject(
     const entryAppName = extractImportedAppName(virtualFiles[entryFile]);
     if (
       entryAppName &&
-      /import\s+[A-Za-z_$][A-Za-z0-9_$]*\s+from\s+['"]\.\/App/.test(virtualFiles[entryFile])
+      /import\s+[A-Za-z_$][A-Za-z0-9_$]*\s+from\s+['"]\.\/App/i.test(virtualFiles[entryFile]) &&
+      appPath
     ) {
-      const appPath = ['src/App.tsx', 'src/App.jsx'].find((f) => f in virtualFiles);
-      if (appPath) {
-        const appSrc = virtualFiles[appPath];
-        if (
-          !/\bexport\s+default\b/.test(appSrc) &&
-          /\bexport\s+(?:function|const|class)\s+App\b/.test(appSrc)
-        ) {
-          virtualFiles[appPath] = `${appSrc}\nexport default App;\n`;
-          entryWarnings.push(`${appPath}: Menambahkan export default App otomatis untuk pratinjau.`);
-        }
+      const appSrc = virtualFiles[appPath];
+      if (
+        !/\bexport\s+default\b/.test(appSrc) &&
+        /\bexport\s+(?:function|const|class)\s+App\b/.test(appSrc)
+      ) {
+        virtualFiles[appPath] = `${appSrc}\nexport default App;\n`;
+        entryWarnings.push(`${appPath}: Menambahkan export default App otomatis untuk pratinjau.`);
       }
     }
   }

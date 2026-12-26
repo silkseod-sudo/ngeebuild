@@ -343,17 +343,67 @@ function escapeInlineScript(js: string): string {
 }
 
 export function isReactTsProject(files: ProjectFileMap): boolean {
-  const keys = Object.keys(files).map(normalizePath);
-  return keys.some(
-    (k) =>
-      k === 'src/App.tsx' ||
-      k === 'src/App.jsx' ||
-      k === 'src/main.tsx' ||
-      k === 'src/main.jsx' ||
-      k === 'src/main.ts' ||
-      k === 'src/main.js' ||
-      (k.startsWith('src/') && (k.endsWith('.tsx') || k.endsWith('.ts') || k.endsWith('.jsx')))
-  );
+  const normalized = new Map<string, string>();
+  for (const [k, v] of Object.entries(files)) {
+    normalized.set(normalizePath(k), v);
+  }
+  const isDevTool = (p: string) =>
+    /^(?:scripts|tests|__tests__)\/|(?:\.|^)(?:config|test|spec)\.[cm]?[jt]s$|^package\.json$|^tsconfig\.json$/i.test(p);
+
+  const keys = Array.from(normalized.keys()).filter((k) => !isDevTool(k));
+  const lowerKeys = new Set(keys.map((k) => k.toLowerCase()));
+
+  if (keys.some((k) => /\.(tsx|jsx)$/i.test(k))) {
+    return true;
+  }
+
+  const entryPaths = [
+    'src/main.tsx',
+    'src/main.jsx',
+    'src/main.ts',
+    'src/main.js',
+    'src/index.tsx',
+    'src/index.jsx',
+    'src/index.ts',
+    'src/index.js',
+    'src/app.tsx',
+    'src/app.jsx',
+    'src/game/main.tsx',
+    'src/game/main.ts',
+    'src/game/index.ts',
+    'main.tsx',
+    'main.jsx',
+    'main.ts',
+    'index.tsx',
+    'index.jsx',
+    'index.ts',
+    'app.tsx',
+    'app.jsx',
+  ];
+  if (entryPaths.some((p) => lowerKeys.has(p))) {
+    return true;
+  }
+
+  const indexHtml = normalized.get('index.html') || '';
+  if (indexHtml) {
+    const modMatches = Array.from(
+      indexHtml.matchAll(/<script\b([^>]*)src=["']([^"']+)["'][^>]*>/gi)
+    );
+    const hasModuleTsOrSrc = modMatches.some((m) => {
+      const isMod = /\btype=["']module["']/i.test(m[1] || '');
+      const src = normalizePath(m[2] || '');
+      return isMod && (/\.(tsx|ts|jsx|mjs)$/i.test(src) || src.startsWith('src/')) && lowerKeys.has(src.toLowerCase());
+    });
+    if (hasModuleTsOrSrc) return true;
+
+    const hasStaticJs = modMatches.some((m) => {
+      const src = normalizePath(m[2] || '');
+      return /\.js$/i.test(src) && lowerKeys.has(src.toLowerCase());
+    });
+    if (hasStaticJs) return false;
+  }
+
+  return keys.some((k) => /\.ts$/i.test(k) && !/\.d\.ts$/i.test(k));
 }
 
 export function buildPreviewBridgeScript(): string {
