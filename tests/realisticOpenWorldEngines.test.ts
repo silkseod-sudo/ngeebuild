@@ -40,6 +40,18 @@ import {
   getNpcSessionHistory,
   resetNpcSession,
 } from '../server/npcConversationEngine.ts';
+import {
+  CAR_CAMERA_PATHS,
+  CAR_VIEWER_REPO_META,
+  generateCarViewerRuntimeModule,
+  validateCarViewerConfig,
+} from '../server/carViewerEngine.ts';
+import {
+  generateGltfSampleLoaderModule,
+  getGltfSampleAssetByName,
+  getGltfSampleAssetsSummary,
+  searchGltfSampleAssets,
+} from '../server/gltfSampleAssetsEngine.ts';
 import { checkFilesSyntax } from '../server/reactBundler.ts';
 
 function buildMinimalValidGlb(): Buffer {
@@ -288,7 +300,66 @@ test('Indonesian AI NPC conversation engine supports 4 personas, reputation memo
   resetNpcSession(pid2, nid);
 });
 
-test('ALL 7 generated Three.js runtime modules pass syntax validation with zero errors', () => {
+test('Cinematic 3D Car Viewer engine exposes 4 camera paths, ISC meta, and safe URL/config validation', () => {
+  assert.equal(CAR_VIEWER_REPO_META.license, 'ISC');
+  assert.equal(CAR_CAMERA_PATHS.length, 4);
+  assert.deepEqual(
+    CAR_CAMERA_PATHS.map((p) => p.name),
+    ['Grand Reveal', 'Low Prowl', 'Rear Drama', 'Orbital Glide']
+  );
+
+  const safeCfg = validateCarViewerConfig({
+    modelUrl: 'https://cdn.mint.gg/owned-artifacts/black-city-car.glb',
+    initialMode: 'cinematic',
+    initialPathIndex: 2,
+    bodyColor: '#dc2626',
+    groundRadius: 24,
+    exposure: 1.35,
+  });
+  assert.equal(safeCfg.valid, true);
+  assert.equal(safeCfg.warnings.length, 0);
+  assert.equal(safeCfg.config.modelUrl, 'https://cdn.mint.gg/owned-artifacts/black-city-car.glb');
+  assert.equal(safeCfg.config.initialPathIndex, 2);
+
+  const ssrfCfg = validateCarViewerConfig({
+    modelUrl: 'http://127.0.0.1:8080/internal.glb',
+    initialPathIndex: 99,
+    bodyColor: 'not-a-color',
+  });
+  assert.equal(ssrfCfg.config.modelUrl, undefined);
+  assert.equal(ssrfCfg.config.initialPathIndex, 3);
+  assert.equal(ssrfCfg.config.bodyColor, '#1d4ed8');
+  assert.ok(ssrfCfg.warnings.length >= 2);
+});
+
+test('Khronos glTF-Sample-Assets catalog indexes 157 models, variant URLs, license README links, and pairs with Car Viewer', () => {
+  const summary = getGltfSampleAssetsSummary();
+  assert.equal(summary.repo, 'KhronosGroup/glTF-Sample-Assets');
+  assert.equal(summary.totalModels, 157);
+  assert.equal(summary.glbBinaryCount, 127);
+  assert.ok(summary.tags.some((t) => t.tag === 'showcase' && t.count >= 25));
+  assert.ok(summary.tags.some((t) => t.tag === 'pbrtest' && t.count >= 15));
+
+  const car = getGltfSampleAssetByName('CarConcept');
+  assert.ok(car);
+  assert.equal(car.hasGlbBinary, true);
+  assert.ok(car.preferredUrl.startsWith('https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/CarConcept/'));
+  assert.ok(car.readmeUrl.endsWith('/CarConcept/README.md'));
+  assert.equal(car.licenseCheckRequired, true);
+
+  // Seamless pairing with Cinematic 3D Car Viewer config validator
+  const paired = validateCarViewerConfig({ modelUrl: car.preferredUrl, bodyColor: '#111827' });
+  assert.equal(paired.valid, true);
+  assert.equal(paired.warnings.length, 0);
+  assert.equal(paired.config.modelUrl, car.preferredUrl);
+
+  const glbShowcase = searchGltfSampleAssets({ tag: 'showcase', glbOnly: true, limit: 20 });
+  assert.ok(glbShowcase.length >= 10);
+  assert.ok(glbShowcase.every((m) => m.hasGlbBinary && m.tags.includes('showcase')));
+  assert.equal(getGltfSampleAssetByName('non-existent-model-xyz'), null);
+});
+
+test('ALL 9 generated Three.js runtime modules pass syntax validation with zero errors', () => {
   const modules = [
     generateGltfRuntimeModule(),
     generateWebsiteShowcaseModule(),
@@ -297,6 +368,8 @@ test('ALL 7 generated Three.js runtime modules pass syntax validation with zero 
     generatePbrPipelineModule(),
     generateGaussianSplatModule(),
     generateNpcConversationRuntimeModule(),
+    generateCarViewerRuntimeModule(),
+    generateGltfSampleLoaderModule(),
   ];
 
   const fileMap: Record<string, string> = {};

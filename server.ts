@@ -89,6 +89,18 @@ import {
   converseWithNpc,
   generateNpcConversationRuntimeModule,
 } from './server/npcConversationEngine.ts';
+import {
+  CAR_CAMERA_PATHS,
+  CAR_VIEWER_REPO_META,
+  generateCarViewerRuntimeModule,
+  validateCarViewerConfig,
+} from './server/carViewerEngine.ts';
+import {
+  generateGltfSampleLoaderModule,
+  getGltfSampleAssetByName,
+  getGltfSampleAssetsSummary,
+  searchGltfSampleAssets,
+} from './server/gltfSampleAssetsEngine.ts';
 import { buildGameDirectorPlan, type GameDirectorPlan } from './server/gameDirector.ts';
 import type { EvidenceBuildReport } from './server/engineeringContracts.ts';
 import { buildContextAwareSuggestions } from './server/postBuildAdvisor.ts';
@@ -1127,6 +1139,60 @@ async function startServer() {
       pbrPipeline: generatePbrPipelineModule(),
       gaussianSplat: generateGaussianSplatModule(),
       npcVoice: generateNpcConversationRuntimeModule(),
+      carViewer: generateCarViewerRuntimeModule(),
+      gltfSampleLoader: generateGltfSampleLoaderModule(),
+    });
+  });
+
+  app.get('/api/game/assets/gltf-samples/summary', (_req, res) => {
+    res.json({ ok: true, ...getGltfSampleAssetsSummary() });
+  });
+
+  app.get('/api/game/assets/gltf-samples/search', (req, res) => {
+    const query = typeof req.query.q === 'string' ? req.query.q.slice(0, 120) : '';
+    const tag = typeof req.query.tag === 'string' ? req.query.tag.slice(0, 40) : undefined;
+    const variant = typeof req.query.variant === 'string' ? req.query.variant.slice(0, 40) : undefined;
+    const glbOnly = req.query.glbOnly === 'true' || req.query.glbOnly === '1';
+    const rawLimit = Number(req.query.limit);
+    const limit = Number.isFinite(rawLimit) ? rawLimit : 24;
+    const results = searchGltfSampleAssets({ query, tag, variant, glbOnly, limit });
+    res.json({ ok: true, total: results.length, results });
+  });
+
+  app.get('/api/game/assets/gltf-samples/:name', (req, res) => {
+    const name = String(req.params.name || '').slice(0, 100);
+    const entry = getGltfSampleAssetByName(name);
+    if (!entry) {
+      res.status(404).json({ ok: false, error: 'Model glTF Sample Asset tidak ditemukan.' });
+      return;
+    }
+    res.json({ ok: true, model: entry });
+  });
+
+  app.get('/api/game/car-viewer/presets', (_req, res) => {
+    res.json({
+      ok: true,
+      repo: CAR_VIEWER_REPO_META,
+      cameraPaths: CAR_CAMERA_PATHS,
+    });
+  });
+
+  app.post('/api/game/car-viewer/config', (req, res) => {
+    const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
+    const rl = checkRateLimit(`car-viewer-cfg:${clientIp}`, 40);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Terlalu banyak permintaan konfigurasi car viewer. Tunggu ${rl.retryAfterSec} detik.` });
+      return;
+    }
+    const result = validateCarViewerConfig(
+      req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {}
+    );
+    res.json({
+      ok: result.valid,
+      repo: CAR_VIEWER_REPO_META,
+      config: result.config,
+      cameraPaths: CAR_CAMERA_PATHS,
+      warnings: result.warnings,
     });
   });
 

@@ -75,15 +75,21 @@ import { VersionDrawer } from './components/VersionDrawer';
 import { CustomerSupportWidget } from './components/CustomerSupportWidget';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import {
+  APP_STATE_STORAGE_KEY,
   buildFallbackSuggestions,
   createEmptyProject,
   createId,
   createProjectFromTemplate,
   createVersionSnapshot,
+  loadAppState,
   loadProjects,
   loadTheme,
+  PROJECTS_STORAGE_KEY,
+  saveAppState,
   saveProjects,
   saveTheme,
+  THEME_STORAGE_KEY,
+  type PersistedAppState,
 } from './utils/storage';
 import {
   exportProjectAsStandaloneHtml,
@@ -191,10 +197,32 @@ export default function App() {
 }
 
 function BuilderApp() {
+  const initialAppStateRef = useRef<PersistedAppState | null>(null);
+  if (!initialAppStateRef.current) {
+    initialAppStateRef.current = loadAppState();
+  }
+  const initialAppState = initialAppStateRef.current;
+
+  const initialProjectsRef = useRef<BuilderProject[] | null>(null);
+  if (!initialProjectsRef.current) {
+    initialProjectsRef.current = loadProjects();
+  }
+  const initialProjects = initialProjectsRef.current;
+
   const [theme, setTheme] = useState<'light' | 'dark'>(() => loadTheme());
-  const [projects, setProjects] = useState<BuilderProject[]>(() => loadProjects());
-  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
-  const [appView, setAppView] = useState<AppView>('home');
+  const [projects, setProjects] = useState<BuilderProject[]>(() => initialProjects);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(() => {
+    const savedId = initialAppState.activeProjectId;
+    if (!savedId) return null;
+    return initialProjects.some((p) => p.id === savedId) ? savedId : null;
+  });
+  const [appView, setAppView] = useState<AppView>(() => {
+    if (initialAppState.appView === 'builder') {
+      const savedId = initialAppState.activeProjectId;
+      return savedId && initialProjects.some((p) => p.id === savedId) ? 'builder' : 'home';
+    }
+    return initialAppState.appView;
+  });
 
   // Firebase Auth & SaaS state
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
@@ -203,14 +231,18 @@ function BuilderApp() {
   const [creditBalance, setCreditBalance] = useState<CreditBalance | null>(null);
   const [models, setModels] = useState<AiModel[]>([]);
   const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
-  const [selectedModelDocId, setSelectedModelDocId] = useState<string>('');
+  const [selectedModelDocId, setSelectedModelDocId] = useState<string>(
+    () => initialAppState.selectedModelDocId
+  );
   const [supportWhatsapp, setSupportWhatsapp] = useState<string>(DEFAULT_SUPPORT_WHATSAPP);
   const [supportHours, setSupportHours] = useState<string>(DEFAULT_SUPPORT_HOURS);
 
   // Workspace UI state
-  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('preview');
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>(
+    () => initialAppState.workspaceTab
+  );
   const [mobilePane, setMobilePane] = useState<'chat' | 'preview' | 'code' | 'game_studio'>('chat');
-  const [viewport, setViewport] = useState<ViewportMode>('desktop');
+  const [viewport, setViewport] = useState<ViewportMode>(() => initialAppState.viewport);
   const [inspectEnabled, setInspectEnabled] = useState(false);
   const [selectedElement, setSelectedElement] = useState<SelectedElement | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -224,10 +256,10 @@ function BuilderApp() {
   const [dismissedErrorId, setDismissedErrorId] = useState<string | null>(null);
 
   // Game Studio live state
-  const [gameMode, setGameMode] = useState(false);
+  const [gameMode, setGameMode] = useState(() => initialAppState.gameMode);
   const [preferredGameRuntime, setPreferredGameRuntime] = useState<
     'auto' | 'threejs-3d' | 'phaser-2d' | 'pixijs-2d' | 'canvas-2d' | 'multi-runtime'
-  >('auto');
+  >(() => initialAppState.preferredGameRuntime);
   const [gameTelemetry, setGameTelemetry] = useState<GameTelemetrySnapshot | null>(null);
   const [gameCommand, setGameCommand] = useState<PreviewGameCommand | null>(null);
   const gameCmdCounterRef = useRef(1);
@@ -238,15 +270,22 @@ function BuilderApp() {
   const [activeStreamFile, setActiveStreamFile] = useState('');
   const [streamCharCount, setStreamCharCount] = useState(0);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
-  const [reviewBeforeBuild, setReviewBeforeBuild] = useState(true);
+  const [reviewBeforeBuild, setReviewBeforeBuild] = useState(
+    () => initialAppState.reviewBeforeBuild
+  );
   const [activeAutoStack, setActiveAutoStack] = useState<TargetStack | null>(null);
   const [activeStackReason, setActiveStackReason] = useState('');
   const [activeSpecialists, setActiveSpecialists] = useState<SpecialistBadge[]>([]);
   const [isRefreshingSuggestions, setIsRefreshingSuggestions] = useState(false);
-  const [projectSuggestionsMap, setProjectSuggestionsMap] = useState<Record<string, string[]>>({});
+  const [projectSuggestionsMap, setProjectSuggestionsMap] = useState<Record<string, string[]>>(
+    () => initialAppState.projectSuggestionsMap
+  );
 
   const abortRef = useRef<AbortController | null>(null);
   const exportMenuRef = useRef<HTMLDivElement>(null);
+  const projectsRef = useRef(projects);
+  const isGeneratingRef = useRef(isGenerating);
+  const persistedStateRef = useRef<PersistedAppState>(initialAppState);
 
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
 
@@ -342,13 +381,90 @@ function BuilderApp() {
     saveTheme(theme);
   }, [theme]);
 
+  // Keep latest refs for synchronous flush on reload/close and cross-tab sync
+  useEffect(() => {
+    projectsRef.current = projects;
+  }, [projects]);
+
+  useEffect(() => {
+    isGeneratingRef.current = isGenerating;
+  }, [isGenerating]);
+
   // Debounced persistence for local project drafts (avoids blocking keystrokes/streaming)
   useEffect(() => {
     const timer = window.setTimeout(() => {
       saveProjects(projects);
-    }, 400);
+    }, 350);
     return () => window.clearTimeout(timer);
   }, [projects]);
+
+  // Automatic persistence for safe application state (excludes auth/admin/secrets)
+  useEffect(() => {
+    const safeView: PersistedAppState['appView'] =
+      appView === 'admin_dashboard' ? 'home' : appView;
+    const nextState: PersistedAppState = {
+      activeProjectId,
+      appView: safeView,
+      workspaceTab,
+      viewport,
+      selectedModelDocId,
+      reviewBeforeBuild,
+      gameMode,
+      preferredGameRuntime,
+      projectSuggestionsMap,
+    };
+    persistedStateRef.current = nextState;
+    const timer = window.setTimeout(() => {
+      saveAppState(nextState);
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [
+    activeProjectId,
+    appView,
+    workspaceTab,
+    viewport,
+    selectedModelDocId,
+    reviewBeforeBuild,
+    gameMode,
+    preferredGameRuntime,
+    projectSuggestionsMap,
+  ]);
+
+  // Flush latest projects & app state synchronously before tab reload/close + sync across tabs
+  useEffect(() => {
+    const flushToStorage = () => {
+      saveProjects(projectsRef.current);
+      saveAppState(persistedStateRef.current);
+    };
+    const onStorageSync = (e: StorageEvent) => {
+      if (e.key === THEME_STORAGE_KEY && (e.newValue === 'light' || e.newValue === 'dark')) {
+        setTheme(e.newValue);
+        return;
+      }
+      if (e.key === PROJECTS_STORAGE_KEY && !isGeneratingRef.current) {
+        setProjects(loadProjects());
+        return;
+      }
+      if (e.key === APP_STATE_STORAGE_KEY && !isGeneratingRef.current) {
+        const synced = loadAppState();
+        setWorkspaceTab(synced.workspaceTab);
+        setViewport(synced.viewport);
+        setSelectedModelDocId(synced.selectedModelDocId);
+        setReviewBeforeBuild(synced.reviewBeforeBuild);
+        setGameMode(synced.gameMode);
+        setPreferredGameRuntime(synced.preferredGameRuntime);
+        setProjectSuggestionsMap(synced.projectSuggestionsMap);
+      }
+    };
+    window.addEventListener('pagehide', flushToStorage);
+    window.addEventListener('beforeunload', flushToStorage);
+    window.addEventListener('storage', onStorageSync);
+    return () => {
+      window.removeEventListener('pagehide', flushToStorage);
+      window.removeEventListener('beforeunload', flushToStorage);
+      window.removeEventListener('storage', onStorageSync);
+    };
+  }, []);
 
   useEffect(() => {
     if (!exportOpen) return;

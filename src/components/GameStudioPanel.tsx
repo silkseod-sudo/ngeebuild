@@ -647,7 +647,8 @@ export function GameStudioPanel({
   const handleProbeAndActivateWebgl = () => {
     onSendGameCommand('checkWebgl');
     try {
-      const probeCanvas = document.createElement('canvas');
+      const probeCanvas = document.createElement('canvas') as HTMLCanvasElement & { __nvProbeCanvas?: boolean };
+      probeCanvas.__nvProbeCanvas = true;
       probeCanvas.width = 1;
       probeCanvas.height = 1;
       const gl2 = probeCanvas.getContext('webgl2', { failIfMajorPerformanceCaveat: false });

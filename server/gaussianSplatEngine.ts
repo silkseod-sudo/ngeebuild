@@ -285,7 +285,23 @@ export async function createPreferred3dgsRenderer(
   }
 
   try {
-    const renderer = new THREE.WebGLRenderer({ canvas, antialias: profile === 'desktop', powerPreference: 'high-performance' });
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        canvas,
+        antialias: profile === 'desktop',
+        powerPreference: 'high-performance',
+        failIfMajorPerformanceCaveat: false,
+      });
+    } catch {
+      renderer = new THREE.WebGLRenderer({
+        canvas,
+        antialias: false,
+        powerPreference: 'default',
+        failIfMajorPerformanceCaveat: false,
+      });
+    }
+    canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); }, false);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, profile === 'mobile' ? 1.5 : 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;

@@ -1734,7 +1734,23 @@ export function createShowcase(container: HTMLElement, opts: ShowcaseOptions): S
     window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
   container.style.touchAction = 'pan-y';
-  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: false });
+  const renderer = new THREE.WebGLRenderer({
+    antialias: true,
+    alpha: true,
+    preserveDrawingBuffer: false,
+    failIfMajorPerformanceCaveat: false,
+  });
+  let contextLost = false;
+  const onContextLost = (e: Event) => {
+    e.preventDefault();
+    contextLost = true;
+  };
+  const onContextRestored = () => {
+    contextLost = false;
+    redraw();
+  };
+  renderer.domElement.addEventListener('webglcontextlost', onContextLost, false);
+  renderer.domElement.addEventListener('webglcontextrestored', onContextRestored, false);
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -1783,7 +1799,7 @@ export function createShowcase(container: HTMLElement, opts: ShowcaseOptions): S
 
   const renderOnce = () => {
     raf = 0;
-    if (disposed) return;
+    if (disposed || contextLost) return;
     const moving = controls.update();
     if (dirty || moving || controls.autoRotate) {
       dirty = false;
@@ -1886,10 +1902,15 @@ export function createShowcase(container: HTMLElement, opts: ShowcaseOptions): S
       observer?.disconnect();
       window.removeEventListener('resize', onResize);
       container.removeEventListener('keydown', onKeyDown);
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost, false);
+      renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored, false);
       controls.dispose();
       envTex.dispose();
+      const dom = renderer.domElement as HTMLCanvasElement & { __nvDisposedCanvas?: boolean };
+      dom.__nvDisposedCanvas = true;
+      dom.remove();
       renderer.dispose();
-      renderer.domElement.remove();
+      try { renderer.forceContextLoss(); } catch { /* ignore if already lost */ }
     },
   };
 }

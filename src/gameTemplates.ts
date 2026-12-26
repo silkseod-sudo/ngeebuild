@@ -512,6 +512,7 @@ export class HorrorGameEngine {
   private emitTimer = 0;
   private debugOn = false;
   private disposed = false;
+  private contextLost = false;
   private seed = 2026;
   private isSoftwareGl: boolean;
   private woodTex: THREE.CanvasTexture;
@@ -524,21 +525,34 @@ export class HorrorGameEngine {
     this.onState = onState;
     this.loadProgress();
 
-    this.isSoftwareGl = (() => {
-      const probe = document.createElement('canvas').getContext('webgl2');
-      if (!probe) return true;
-      const ext = probe.getExtension('WEBGL_debug_renderer_info');
-      const gpu = String(probe.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : probe.RENDERER));
-      probe.getExtension('WEBGL_lose_context')?.loseContext();
-      return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-    })();
-
     try {
-      this.renderer = new THREE.WebGLRenderer({ antialias: !this.isSoftwareGl, powerPreference: 'high-performance' });
+      this.renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        powerPreference: 'high-performance',
+        failIfMajorPerformanceCaveat: false,
+      });
     } catch {
-      container.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;width:100%;height:100%;background:#07090f;color:#e2e8f0;font-family:sans-serif;padding:24px;text-align:center;font-size:13px;">WebGL tidak tersedia di perangkat atau browser ini. Aktifkan akselerasi perangkat keras untuk memainkan game 3D.</div>';
-      throw new Error('WebGLRenderer tidak dapat diinisialisasi.');
+      try {
+        this.renderer = new THREE.WebGLRenderer({
+          antialias: false,
+          powerPreference: 'default',
+          failIfMajorPerformanceCaveat: false,
+        });
+      } catch {
+        container.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;width:100%;height:100%;background:#07090f;color:#e2e8f0;font-family:sans-serif;padding:24px;text-align:center;font-size:13px;">WebGL tidak tersedia di perangkat atau browser ini. Aktifkan akselerasi perangkat keras untuk memainkan game 3D.</div>';
+        throw new Error('WebGLRenderer tidak dapat diinisialisasi.');
+      }
     }
+    this.isSoftwareGl = (() => {
+      try {
+        const gl = this.renderer.getContext();
+        const ext = gl.getExtension('WEBGL_debug_renderer_info');
+        const gpu = String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
+        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+      } catch {
+        return true;
+      }
+    })();
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.25;
@@ -861,11 +875,23 @@ export class HorrorGameEngine {
   private onPointerUp = () => { this.dragging = false; };
 
   private onResize = () => {
+    if (this.disposed || this.contextLost) return;
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
+    if (w <= 0 || h <= 0) return;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+  };
+
+  private onContextLost = (e: Event) => {
+    e.preventDefault();
+    this.contextLost = true;
+  };
+
+  private onContextRestored = () => {
+    this.contextLost = false;
+    this.clock.getDelta();
   };
 
   private bindEvents() {
@@ -873,6 +899,8 @@ export class HorrorGameEngine {
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('resize', this.onResize);
     this.renderer.domElement.addEventListener('pointerdown', this.onPointerDown);
+    this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLost, false);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.onContextRestored, false);
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
   }
@@ -1058,6 +1086,10 @@ export class HorrorGameEngine {
 
   private tick = () => {
     if (this.disposed) return;
+    if (this.contextLost) {
+      this.frameId = requestAnimationFrame(this.tick);
+      return;
+    }
     const dt = Math.min(this.clock.getDelta(), 0.05);
     this.update(dt);
     this.renderer.render(this.scene, this.camera);
@@ -1115,6 +1147,9 @@ export class HorrorGameEngine {
     window.removeEventListener('resize', this.onResize);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
+    this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLost, false);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.onContextRestored, false);
     this.woodTex.dispose();
     this.wallTex.dispose();
     this.particleTex.dispose();
@@ -1126,10 +1161,17 @@ export class HorrorGameEngine {
     this.volumetricBeam.geometry.dispose();
     (this.volumetricBeam.material as THREE.Material).dispose();
     this.audio.dispose();
-    this.renderer.dispose();
-    if (this.renderer.domElement.parentNode === this.container) {
-      this.container.removeChild(this.renderer.domElement);
+    if (this.scene.environment) {
+      this.scene.environment.dispose();
+      this.scene.environment = null;
     }
+    const dom = this.renderer.domElement as HTMLCanvasElement & { __nvDisposedCanvas?: boolean };
+    dom.__nvDisposedCanvas = true;
+    if (dom.parentNode === this.container) {
+      this.container.removeChild(dom);
+    }
+    this.renderer.dispose();
+    try { this.renderer.forceContextLoss(); } catch { /* ignore if already lost */ }
   }
 }`,
   'src/App.tsx': `import { useEffect, useRef, useState } from 'react';
@@ -1446,6 +1488,7 @@ export class RacingGameEngine {
   private fpsCount = 0;
   private fpsTime = 0;
   private disposed = false;
+  private contextLost = false;
 
   private playTone(freq: number, dur = 0.09, type: OscillatorType = 'triangle') {
     if (this.muted) return;
@@ -1483,21 +1526,34 @@ export class RacingGameEngine {
       // ignore localStorage restrictions
     }
 
-    const isSw = (() => {
-      const gl = document.createElement('canvas').getContext('webgl2');
-      if (!gl) return true;
-      const ext = gl.getExtension('WEBGL_debug_renderer_info');
-      const gpu = String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
-      gl.getExtension('WEBGL_lose_context')?.loseContext();
-      return /SwiftShader|llvmpipe|softpipe|Software/i.test(gpu);
-    })();
-
     try {
-      this.renderer = new THREE.WebGLRenderer({ antialias: !isSw, powerPreference: 'high-performance' });
+      this.renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        powerPreference: 'high-performance',
+        failIfMajorPerformanceCaveat: false,
+      });
     } catch {
-      container.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;width:100%;height:100%;background:#070b1a;color:#e2e8f0;font-family:sans-serif;padding:24px;text-align:center;font-size:13px;">WebGL tidak tersedia di perangkat atau browser ini.</div>';
-      throw new Error('WebGLRenderer tidak dapat diinisialisasi.');
+      try {
+        this.renderer = new THREE.WebGLRenderer({
+          antialias: false,
+          powerPreference: 'default',
+          failIfMajorPerformanceCaveat: false,
+        });
+      } catch {
+        container.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;width:100%;height:100%;background:#070b1a;color:#e2e8f0;font-family:sans-serif;padding:24px;text-align:center;font-size:13px;">WebGL tidak tersedia di perangkat atau browser ini.</div>';
+        throw new Error('WebGLRenderer tidak dapat diinisialisasi.');
+      }
     }
+    const isSw = (() => {
+      try {
+        const gl = this.renderer.getContext();
+        const ext = gl.getExtension('WEBGL_debug_renderer_info');
+        const gpu = String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
+        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+      } catch {
+        return true;
+      }
+    })();
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.setPixelRatio(isSw ? 1 : Math.min(window.devicePixelRatio, 2));
@@ -1680,6 +1736,8 @@ export class RacingGameEngine {
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('resize', this.onResize);
+    this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLost, false);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.onContextRestored, false);
     (window as unknown as Record<string, unknown>).__nvGame = {
       getState: () => this.getState(),
       pause: () => this.setMode('paused'),
@@ -1731,8 +1789,10 @@ export class RacingGameEngine {
   private onKeyDown = (e: KeyboardEvent) => { this.keys.add(e.code); };
   private onKeyUp = (e: KeyboardEvent) => { this.keys.delete(e.code); };
   private onResize = () => {
+    if (this.disposed || this.contextLost) return;
     const w = this.container.clientWidth || 800;
     const h = this.container.clientHeight || 500;
+    if (w <= 0 || h <= 0) return;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
@@ -1759,8 +1819,21 @@ export class RacingGameEngine {
 
   private emit() { this.onState(this.getState()); }
 
+  private onContextLost = (e: Event) => {
+    e.preventDefault();
+    this.contextLost = true;
+  };
+  private onContextRestored = () => {
+    this.contextLost = false;
+    this.clock.getDelta();
+  };
+
   private tick = () => {
     if (this.disposed) return;
+    if (this.contextLost) {
+      this.frameId = requestAnimationFrame(this.tick);
+      return;
+    }
     const dt = Math.min(this.clock.getDelta(), 0.05);
     const activeSpeed = this.mode === 'playing' ? this.speed : 12;
     const t = this.clock.elapsedTime;
@@ -1883,6 +1956,8 @@ export class RacingGameEngine {
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('resize', this.onResize);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLost, false);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.onContextRestored, false);
     this.nitroTex.dispose();
     this.smokeTex.dispose();
     this.warpTex.dispose();
@@ -1904,8 +1979,11 @@ export class RacingGameEngine {
       if (Array.isArray(m.material)) m.material.forEach((mat) => mat.dispose());
       else if (m.material) m.material.dispose();
     });
+    const dom = this.renderer.domElement as HTMLCanvasElement & { __nvDisposedCanvas?: boolean };
+    dom.__nvDisposedCanvas = true;
+    if (dom.parentNode === this.container) this.container.removeChild(dom);
     this.renderer.dispose();
-    if (this.renderer.domElement.parentNode === this.container) this.container.removeChild(this.renderer.domElement);
+    try { this.renderer.forceContextLoss(); } catch { /* ignore if already lost */ }
   }
 }`,
   'src/App.tsx': `import { useEffect, useRef, useState } from 'react';
@@ -4229,6 +4307,7 @@ export class AetherSentinelEngine {
   private audio = new AetherAudio();
   private clock = new THREE.Clock();
   private disposed = false;
+  private contextLost = false;
   private rafId: number | null = null;
   private isSoftwareGl = false;
   private rendererBackend = 'WebGL';
@@ -4325,25 +4404,22 @@ export class AetherSentinelEngine {
   private initRendererAndWorld(width: number, height: number) {
     try {
       this.container.innerHTML = '';
-      const probeRenderer = new THREE.WebGLRenderer({
-        antialias: true,
-        powerPreference: 'high-performance',
-        failIfMajorPerformanceCaveat: false,
-      });
-      const glInfo = detectSoftwareWebGL(probeRenderer);
-      this.isSoftwareGl = glInfo.isSoftwareGl;
-      this.rendererBackend = glInfo.rendererName;
-
-      if (this.isSoftwareGl) {
-        probeRenderer.dispose();
+      try {
+        this.renderer = new THREE.WebGLRenderer({
+          antialias: true,
+          powerPreference: 'high-performance',
+          failIfMajorPerformanceCaveat: false,
+        });
+      } catch {
         this.renderer = new THREE.WebGLRenderer({
           antialias: false,
           powerPreference: 'default',
           failIfMajorPerformanceCaveat: false,
         });
-      } else {
-        this.renderer = probeRenderer;
       }
+      const glInfo = detectSoftwareWebGL(this.renderer);
+      this.isSoftwareGl = glInfo.isSoftwareGl;
+      this.rendererBackend = glInfo.rendererName;
 
       const dpr = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2);
       this.renderer.setPixelRatio(dpr);
@@ -5129,12 +5205,22 @@ export class AetherSentinelEngine {
   };
 
   private handleResize = () => {
-    if (!this.renderer || this.disposed) return;
+    if (!this.renderer || this.disposed || this.contextLost) return;
     const w = Math.max(320, this.container.clientWidth || 960);
     const h = Math.max(240, this.container.clientHeight || 540);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+  };
+
+  private onContextLost = (e: Event) => {
+    e.preventDefault();
+    this.contextLost = true;
+  };
+
+  private onContextRestored = () => {
+    this.contextLost = false;
+    this.clock.getDelta();
   };
 
   private bindEvents() {
@@ -5144,6 +5230,8 @@ export class AetherSentinelEngine {
     const canvas = this.renderer?.domElement;
     if (canvas) {
       canvas.addEventListener('pointerdown', this.onPointerDown);
+      canvas.addEventListener('webglcontextlost', this.onContextLost, false);
+      canvas.addEventListener('webglcontextrestored', this.onContextRestored, false);
       window.addEventListener('pointermove', this.onPointerMove);
       window.addEventListener('pointerup', this.onPointerUp);
     }
@@ -5178,6 +5266,10 @@ export class AetherSentinelEngine {
 
   private tick = () => {
     if (this.disposed) return;
+    if (this.contextLost) {
+      this.scheduleNextTick();
+      return;
+    }
     const rawDt = this.clock.getDelta();
     const dt = Math.min(rawDt, 0.05);
     this.animTime += dt;
@@ -5492,6 +5584,8 @@ export class AetherSentinelEngine {
     window.removeEventListener('pointerup', this.onPointerUp);
     if (this.renderer?.domElement) {
       this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown);
+      this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLost, false);
+      this.renderer.domElement.removeEventListener('webglcontextrestored', this.onContextRestored, false);
     }
     this.audio.dispose();
     for (const d of this.disposables) {
@@ -5511,10 +5605,13 @@ export class AetherSentinelEngine {
       this.pmrem = null;
     }
     if (this.renderer) {
-      this.renderer.dispose();
-      if (this.renderer.domElement.parentNode === this.container) {
-        this.container.removeChild(this.renderer.domElement);
+      const dom = this.renderer.domElement as HTMLCanvasElement & { __nvDisposedCanvas?: boolean };
+      dom.__nvDisposedCanvas = true;
+      if (dom.parentNode === this.container) {
+        this.container.removeChild(dom);
       }
+      this.renderer.dispose();
+      try { this.renderer.forceContextLoss(); } catch { /* ignore if already lost */ }
       this.renderer = null;
     }
   }

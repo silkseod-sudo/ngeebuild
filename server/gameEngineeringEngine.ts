@@ -331,6 +331,8 @@ export function buildGameEngineeringBlueprint(params: {
           'Seamless PBR Material Generator: Albedo/Normal/Roughness/Displacement/AO toroidal wrapping, VRAM budget, ekspor glTF & Blender Python + fallback tanpa API',
           'Open-World Chunk Streaming + opsional Gaussian-Splat-Lite 3DGS (PLY/SPZ/SOG/RAD, WebGPU-first/WebGL2-fallback, collider proxy terpisah)',
           'Indonesian AI NPC Conversation Engine (NPCTalk concept): STT/TTS id-ID, lip-sync, 4 persona regional, memori reputasi, anti-repetisi & allowlisted actions',
+          'Cinematic 3D Car Viewer & Showroom (Omid2831/threejs-3d-car-viewer, ISC): 4 cinematic camera paths, handheld drift, OrbitControls re-entry blend, HSL underglow, circular metallic ground & zero-404 procedural car fallback',
+          'Khronos glTF 2.0 Sample Assets Catalog (157 model resmi, 127 varian GLB binary, Draco/KTX/Meshopt, showcase & pbrtest dengan tautan lisensi per model)',
         ];
 
   const gameplayCapabilities = [

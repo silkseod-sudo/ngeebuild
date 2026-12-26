@@ -247,13 +247,27 @@ function buildBridgeScript(): string {
     }
   }
 
+  function isProbeCanvas(el) {
+    if (!el) return true;
+    if (el.__nvProbeCanvas || el.__nvDisposedCanvas) return true;
+    if (!el.isConnected && el.width <= 2 && el.height <= 2) return true;
+    return false;
+  }
+
   function probeWebglSupport() {
+    var existing = findPrimaryCanvas();
+    var existingMeta = (existing && canvasContextMap) ? canvasContextMap.get(existing) : null;
+    if (existingMeta && existingMeta.isWebgl) {
+      cachedWebglProbe = { supported: true, version: existingMeta.version, renderer: existingMeta.renderer };
+      return cachedWebglProbe;
+    }
     if (cachedWebglProbe) return cachedWebglProbe;
     var supported = false;
     var version = 'None';
     var rendererName = undefined;
     try {
       var p = document.createElement('canvas');
+      p.__nvProbeCanvas = true;
       p.width = 1;
       p.height = 1;
       var gl2 = p.getContext('webgl2', { failIfMajorPerformanceCaveat: false });
@@ -311,7 +325,7 @@ function buildBridgeScript(): string {
             try { ctx = origGetContext.call(this, 'webgl', relaxed); } catch (e) {}
           }
         }
-        if (ctx && typeof contextType === 'string') {
+        if (ctx && typeof contextType === 'string' && !isProbeCanvas(this)) {
           var normalized = normType;
           var prev = canvasContextMap.get(this);
           if (!prev) {
@@ -323,25 +337,52 @@ function buildBridgeScript(): string {
               isWebgl: isGl2 || isGl1,
               version: isGl2 ? 'WebGL 2' : (isGl1 ? 'WebGL 1' : 'None'),
               renderer: (isGl2 || isGl1) ? readRendererLabel(ctx) : undefined,
-              lost: false
+              lost: false,
+              lostTimer: null
             };
             canvasContextMap.set(this, meta);
             if (isGl2 || isGl1) {
               var canvasRef = this;
               canvasRef.addEventListener('webglcontextlost', function(evt) {
-                var currentMeta = canvasContextMap.get(canvasRef);
-                if (currentMeta) currentMeta.lost = true;
-                postLog('error', ['WebGL context terputus (webglcontextlost). Coba muat ulang pratinjau.'], { source: 'webgl' });
-                sampleCanvasMetrics(false);
                 if (evt && typeof evt.preventDefault === 'function') evt.preventDefault();
+                if (isProbeCanvas(canvasRef) || !canvasRef.isConnected) return;
+                var currentMeta = canvasContextMap.get(canvasRef);
+                if (!currentMeta) return;
+                currentMeta.lost = true;
+                sampleCanvasMetrics(false);
+                if (currentMeta.lostTimer) clearTimeout(currentMeta.lostTimer);
+                currentMeta.lostTimer = setTimeout(function() {
+                  var latest = canvasContextMap.get(canvasRef);
+                  var stillLost = Boolean(
+                    latest &&
+                    latest.lost &&
+                    canvasRef.isConnected &&
+                    !isProbeCanvas(canvasRef) &&
+                    (!latest.context || typeof latest.context.isContextLost !== 'function' || latest.context.isContextLost())
+                  );
+                  if (stillLost) {
+                    postLog('error', ['WebGL context terputus (webglcontextlost). Coba muat ulang pratinjau.'], { source: 'webgl' });
+                  } else if (latest && latest.lost && (!latest.context || (typeof latest.context.isContextLost === 'function' && !latest.context.isContextLost()))) {
+                    latest.lost = false;
+                  }
+                }, 1500);
               }, false);
               canvasRef.addEventListener('webglcontextrestored', function() {
                 var currentMeta = canvasContextMap.get(canvasRef);
-                if (currentMeta) currentMeta.lost = false;
-                postLog('info', ['WebGL context pulih dan kembali aktif.'], { source: 'webgl' });
-                sampleCanvasMetrics(false);
+                if (currentMeta) {
+                  if (currentMeta.lostTimer) {
+                    clearTimeout(currentMeta.lostTimer);
+                    currentMeta.lostTimer = null;
+                  }
+                  currentMeta.lost = false;
+                }
+                if (!isProbeCanvas(canvasRef) && canvasRef.isConnected) {
+                  postLog('info', ['WebGL context pulih dan kembali aktif.'], { source: 'webgl' });
+                  sampleCanvasMetrics(false);
+                }
               }, false);
               canvasRef.addEventListener('webglcontextcreationerror', function(evt) {
+                if (isProbeCanvas(canvasRef)) return;
                 postLog('error', ['Gagal membuat konteks WebGL: ' + ((evt && evt.statusMessage) || 'tidak diketahui')], { source: 'webgl' });
               }, false);
             }
@@ -423,7 +464,7 @@ function buildBridgeScript(): string {
           isBlank = res2d.isBlank;
         }
       } catch (e) {}
-      if ((isBlank === true || pixelVariance === undefined) && meta && meta.isWebgl && meta.context && !meta.lost) {
+      if ((isBlank === true || pixelVariance === undefined) && meta && meta.isWebgl && meta.context && !meta.lost && canvas.isConnected) {
         try {
           var gl = meta.context;
           var sampleW = Math.min(32, Math.max(1, width));
