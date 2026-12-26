@@ -43,6 +43,25 @@ import {
   DEFAULT_SUPPORT_HOURS,
   DEFAULT_SUPPORT_WHATSAPP,
 } from '../types';
+import {
+  formatFirestoreActionError,
+  getUtf8ByteLength,
+  isValidCustomDomain,
+  isValidPublishSlug,
+  MAX_PUBLISH_BYTES,
+  normalizeCustomDomain,
+  slugifyProjectName,
+} from '../utils/publishUtils';
+
+export {
+  formatFirestoreActionError,
+  getUtf8ByteLength,
+  isValidCustomDomain,
+  isValidPublishSlug,
+  MAX_PUBLISH_BYTES,
+  normalizeCustomDomain,
+  slugifyProjectName,
+};
 
 export const BOOTSTRAP_SUPER_ADMIN_EMAIL = 'ezzaheni@gmail.com';
 
@@ -658,20 +677,6 @@ export async function syncProjectToFirestore(
 }
 
 // --- Published Live Sites ---
-export function slugifyProjectName(name: string): string {
-  const cleaned = name
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 48);
-  if (cleaned.length >= 3) return cleaned;
-  return `${cleaned || 'app'}-${Math.random().toString(36).slice(2, 6)}`;
-}
-
-export function isValidPublishSlug(slug: string): boolean {
-  return slug.length >= 3 && slug.length <= 64 && /^[a-z0-9][a-z0-9-]*[a-z0-9]$/.test(slug);
-}
 
 export async function fetchPublishedSite(slug: string): Promise<PublishedSite | null> {
   const clean = slug.trim().toLowerCase();
@@ -710,21 +715,39 @@ export async function publishProjectSite(params: {
   if (!params.html.trim()) {
     throw new Error('Tidak ada HTML yang dapat dipublikasikan.');
   }
-  if (params.html.length > 395_000) {
+  if (getUtf8ByteLength(params.html) > MAX_PUBLISH_BYTES) {
     throw new Error('Ukuran hasil build melebihi batas publikasi (395 KB).');
   }
 
   const siteRef = doc(db, 'published_sites', cleanSlug);
-  const existing = await getDoc(siteRef);
-
-  if (existing.exists() && existing.data().ownerId !== params.ownerId) {
-    throw new Error(`URL "/sites/${cleanSlug}" sudah dipakai pengguna lain. Silakan pilih slug lain.`);
-  }
-
-  const title = (params.project.name || 'Published App').trim().slice(0, 120);
+  const title = (params.project.name || '').trim().slice(0, 120) || 'Published App';
   const versionNumber = Math.max(1, params.project.versions.length);
+  const prevSlug = params.previousSlug?.trim().toLowerCase();
 
   try {
+    const existing = await getDoc(siteRef);
+
+    if (existing.exists() && existing.data().ownerId !== params.ownerId) {
+      throw new Error(`URL "/sites/${cleanSlug}" sudah dipakai pengguna lain. Silakan pilih slug lain.`);
+    }
+
+    let carriedCustomDomain: string | undefined =
+      existing.exists() && typeof existing.data().customDomain === 'string' && existing.data().customDomain
+        ? String(existing.data().customDomain)
+        : undefined;
+
+    if (!carriedCustomDomain && prevSlug && prevSlug !== cleanSlug && isValidPublishSlug(prevSlug)) {
+      const prevSnap = await getDoc(doc(db, 'published_sites', prevSlug)).catch(() => null);
+      if (
+        prevSnap?.exists() &&
+        prevSnap.data().ownerId === params.ownerId &&
+        typeof prevSnap.data().customDomain === 'string' &&
+        prevSnap.data().customDomain
+      ) {
+        carriedCustomDomain = String(prevSnap.data().customDomain);
+      }
+    }
+
     // Ensure project record exists in Firestore before updating publishedSlug
     await syncProjectToFirestore(params.ownerId, {
       ...params.project,
@@ -737,6 +760,7 @@ export async function publishProjectSite(params: {
         html: params.html,
         projectId: params.project.id,
         versionNumber,
+        ...(carriedCustomDomain ? { customDomain: carriedCustomDomain } : {}),
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -747,15 +771,27 @@ export async function publishProjectSite(params: {
         title,
         html: params.html,
         versionNumber,
+        ...(carriedCustomDomain ? { customDomain: carriedCustomDomain } : {}),
         publishedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     }
 
-    // If user renamed their slug, remove the old published record if they own it
-    if (params.previousSlug && params.previousSlug !== cleanSlug && isValidPublishSlug(params.previousSlug)) {
+    // Migrate custom domain pointer and clean up old published record if user renamed slug
+    if (prevSlug && prevSlug !== cleanSlug && isValidPublishSlug(prevSlug)) {
       try {
-        const oldRef = doc(db, 'published_sites', params.previousSlug);
+        if (carriedCustomDomain && isValidCustomDomain(carriedCustomDomain)) {
+          const domRef = doc(db, 'custom_domains', normalizeCustomDomain(carriedCustomDomain));
+          const domSnap = await getDoc(domRef);
+          if (domSnap.exists() && domSnap.data().ownerId === params.ownerId) {
+            await updateDoc(domRef, {
+              slug: cleanSlug,
+              projectId: params.project.id,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+        const oldRef = doc(db, 'published_sites', prevSlug);
         const oldSnap = await getDoc(oldRef);
         if (oldSnap.exists() && oldSnap.data().ownerId === params.ownerId) {
           await deleteDoc(oldRef);
@@ -772,10 +808,14 @@ export async function publishProjectSite(params: {
       title,
       html: params.html,
       versionNumber,
+      customDomain: carriedCustomDomain,
       publishedAt: existing.exists() ? toMillis(existing.data().publishedAt) : Date.now(),
       updatedAt: Date.now(),
     };
   } catch (err) {
+    if (err instanceof Error && err.message.startsWith('URL "/sites/')) {
+      throw err;
+    }
     handleFirestoreError(err, OperationType.WRITE, `published_sites/${cleanSlug}`);
   }
 }
@@ -799,24 +839,6 @@ export async function unpublishProjectSite(projectId: string, slug: string): Pro
 }
 
 // --- Custom Domains ---
-export function normalizeCustomDomain(raw: string): string {
-  return raw
-    .trim()
-    .toLowerCase()
-    .replace(/^https?:\/\//, '')
-    .replace(/\/.*$/, '')
-    .replace(/:\d+$/, '')
-    .replace(/\.$/, '');
-}
-
-export function isValidCustomDomain(domain: string): boolean {
-  const clean = normalizeCustomDomain(domain);
-  if (clean.length < 4 || clean.length > 120) return false;
-  if (clean === 'localhost' || clean.endsWith('.local') || /^\d+\.\d+\.\d+\.\d+$/.test(clean)) {
-    return false;
-  }
-  return /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/.test(clean);
-}
 
 function generateVerificationToken(): string {
   const bytes = new Uint8Array(12);
@@ -893,17 +915,18 @@ export async function saveCustomDomain(params: {
   }
 
   const domainRef = doc(db, 'custom_domains', cleanDomain);
-  const existing = await getDoc(domainRef);
-  if (existing.exists() && existing.data().ownerId !== params.ownerId) {
-    throw new Error(`Domain "${cleanDomain}" sudah terhubung ke akun lain.`);
-  }
-
-  const verificationToken =
-    existing.exists() && typeof existing.data().verificationToken === 'string'
-      ? existing.data().verificationToken
-      : generateVerificationToken();
 
   try {
+    const existing = await getDoc(domainRef);
+    if (existing.exists() && existing.data().ownerId !== params.ownerId) {
+      throw new Error(`Domain "${cleanDomain}" sudah terhubung ke akun lain.`);
+    }
+
+    const verificationToken =
+      existing.exists() && typeof existing.data().verificationToken === 'string'
+        ? existing.data().verificationToken
+        : generateVerificationToken();
+
     if (existing.exists()) {
       await updateDoc(domainRef, {
         slug: cleanSlug,
@@ -962,6 +985,9 @@ export async function saveCustomDomain(params: {
       updatedAt: Date.now(),
     };
   } catch (err) {
+    if (err instanceof Error && err.message.startsWith('Domain "')) {
+      throw err;
+    }
     handleFirestoreError(err, OperationType.WRITE, `custom_domains/${cleanDomain}`);
   }
 }
