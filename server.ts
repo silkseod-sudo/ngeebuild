@@ -46,6 +46,8 @@ import {
   getUnifiedGameSkillPackSummary,
   readGameSkillFile,
   setGameSkillEnabled,
+  validateAllGameSkills,
+  validateSingleGameSkill,
 } from './server/gameSkillsRegistry.ts';
 import {
   generateGameAsset,
@@ -61,7 +63,11 @@ import {
   evaluateWorkflowStages,
   getGameDesignCatalogSummary,
 } from './server/gameDesignStudio.ts';
-import { runGameQaSuite, type LiveCanvasMetrics } from './server/gameQaEngine.ts';
+import {
+  runGameQaSuite,
+  auditProjectEngineCompatibility,
+  type LiveCanvasMetrics,
+} from './server/gameQaEngine.ts';
 import {
   getBuildCheckpoint,
   listUserCheckpoints,
@@ -571,6 +577,20 @@ async function startServer() {
     res.json(getUnifiedGameSkillPackSummary());
   });
 
+  app.get('/api/game/skills/validate-all', (_req, res) => {
+    res.json({ ok: true, ...validateAllGameSkills() });
+  });
+
+  app.get('/api/game/skills/:id/validate', (req, res) => {
+    const skillId = String(req.params.id || '').trim();
+    const report = validateSingleGameSkill(skillId);
+    if (!report) {
+      res.status(404).json({ error: `Skill "${skillId}" tidak ditemukan.` });
+      return;
+    }
+    res.json({ ok: true, report });
+  });
+
   app.post('/api/game/router', async (req, res) => {
     const decoded = await verifyBearerToken(req.headers.authorization);
     if (!decoded) {
@@ -588,6 +608,20 @@ async function startServer() {
 
   app.get('/api/game/toolchains', (_req, res) => {
     res.json({ ok: true, toolchains: getAllNativeToolchainsStatus() });
+  });
+
+  app.post('/api/game/engine-compatibility', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const files =
+      req.body?.files && typeof req.body.files === 'object' && !Array.isArray(req.body.files)
+        ? (req.body.files as Record<string, string>)
+        : {};
+    const result = auditProjectEngineCompatibility(files);
+    res.json(result);
   });
 
   app.get('/api/game/design-catalog', (_req, res) => {

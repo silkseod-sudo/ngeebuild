@@ -692,3 +692,138 @@ export function getGameSkillPackSummary() {
     },
   };
 }
+
+export interface SkillValidationReport {
+  skillId: string;
+  name: string;
+  packId: GameSkillPackId;
+  valid: boolean;
+  metadataValid: boolean;
+  dependenciesValid: boolean;
+  compatibilityValid: boolean;
+  checks: Array<{
+    id: string;
+    label: string;
+    status: 'pass' | 'warn' | 'fail';
+    message: string;
+  }>;
+  validatedAt: number;
+}
+
+export function validateSingleGameSkill(skillId: string): SkillValidationReport | null {
+  const skill = getGameSkill(skillId);
+  if (!skill) return null;
+  const skillDir = skillDirIndex.get(skillId);
+  if (!skillDir || !fs.existsSync(skillDir)) {
+    return {
+      skillId,
+      name: skill.name,
+      packId: skill.packId,
+      valid: false,
+      metadataValid: false,
+      dependenciesValid: false,
+      compatibilityValid: false,
+      checks: [
+        { id: 'dir_exists', label: 'Direktori Skill', status: 'fail', message: 'Direktori fisik skill tidak ditemukan.' },
+      ],
+      validatedAt: Date.now(),
+    };
+  }
+
+  const checks: SkillValidationReport['checks'] = [];
+
+  // 1. Metadata check (YAML frontmatter name, description, version, phase)
+  const skillMdPath = path.join(skillDir, 'SKILL.md');
+  const hasSkillMd = fs.existsSync(skillMdPath);
+  let rawMd = '';
+  if (hasSkillMd) {
+    rawMd = fs.readFileSync(skillMdPath, 'utf8');
+  }
+  const parsed = parseSkillFrontmatter(rawMd);
+  const metadataValid = Boolean(hasSkillMd && parsed.name && parsed.description && skill.version && skill.phase);
+  checks.push({
+    id: 'metadata_yaml',
+    label: 'Metadata & Frontmatter YAML',
+    status: metadataValid ? 'pass' : 'fail',
+    message: !hasSkillMd
+      ? 'SKILL.md tidak ditemukan.'
+      : !parsed.name || !parsed.description
+        ? 'Frontmatter YAML name atau description kosong.'
+        : `Metadata valid (${parsed.name}, phase: ${skill.phase}, v${skill.version}).`,
+  });
+
+  // 2. Dependencies & File Structure check (scripts, references, assets, security)
+  const missingCoreFiles = !hasSkillMd;
+  const dependenciesValid = !missingCoreFiles && skill.security.safe;
+  checks.push({
+    id: 'dependencies_structure',
+    label: 'Dependensi & Struktur Berkas',
+    status: dependenciesValid ? (skill.security.findings.length > 0 ? 'warn' : 'pass') : 'fail',
+    message: missingCoreFiles
+      ? 'File dependensi inti SKILL.md hilang.'
+      : `Struktur valid: ${skill.references.length} ref, ${skill.scripts.length} script, ${skill.assets.length} aset. Security safe=${skill.security.safe}.`,
+  });
+
+  // 3. Compatibility & Engine/Dimension routing check
+  const compatibilityValid = skill.engines.length > 0 && skill.dimensions.length > 0;
+  checks.push({
+    id: 'compatibility_routing',
+    label: 'Kompatibilitas Engine & Dimensi',
+    status: compatibilityValid ? 'pass' : 'fail',
+    message: compatibilityValid
+      ? `Kompatibel dengan engine [${skill.engines.join(', ')}] & dimensi [${skill.dimensions.join(', ')}].`
+      : 'Target engine atau dimensi skill tidak terdefinisi dengan jelas.',
+  });
+
+  // 4. Content integrity hash check
+  checks.push({
+    id: 'content_hash',
+    label: 'Integritas Konten SHA-256',
+    status: skill.contentHash ? 'pass' : 'fail',
+    message: skill.contentHash ? `SHA-256 hash valid (${skill.contentHash})` : 'Hash konten gagal dihitung.',
+  });
+
+  const valid = checks.every((c) => c.status !== 'fail');
+  return {
+    skillId,
+    name: skill.name,
+    packId: skill.packId,
+    valid,
+    metadataValid,
+    dependenciesValid,
+    compatibilityValid,
+    checks,
+    validatedAt: Date.now(),
+  };
+}
+
+export function validateAllGameSkills(): {
+  totalValidated: number;
+  allValid: number;
+  failedCount: number;
+  metadataValidCount: number;
+  dependenciesValidCount: number;
+  compatibilityValidCount: number;
+  reports: SkillValidationReport[];
+} {
+  const skills = discoverUnifiedGameSkills();
+  const reports: SkillValidationReport[] = [];
+  for (const s of skills) {
+    const rep = validateSingleGameSkill(s.id);
+    if (rep) reports.push(rep);
+  }
+  const allValid = reports.filter((r) => r.valid).length;
+  const metadataValidCount = reports.filter((r) => r.metadataValid).length;
+  const dependenciesValidCount = reports.filter((r) => r.dependenciesValid).length;
+  const compatibilityValidCount = reports.filter((r) => r.compatibilityValid).length;
+
+  return {
+    totalValidated: reports.length,
+    allValid,
+    failedCount: reports.length - allValid,
+    metadataValidCount,
+    dependenciesValidCount,
+    compatibilityValidCount,
+    reports,
+  };
+}

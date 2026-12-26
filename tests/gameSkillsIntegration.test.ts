@@ -888,3 +888,38 @@ export default function App() {
   assert.equal(pipeline.evidenceReport.gatePassed, true);
   assert.equal(pipeline.evidenceReport.runtime.startupVerified, true);
 });
+
+test('automated skill validation endpoints validate all 92 skills successfully', async () => {
+  const { validateAllGameSkills, validateSingleGameSkill } = await import('../server/gameSkillsRegistry.ts');
+  const summary = validateAllGameSkills();
+  assert.equal(summary.totalValidated, 92);
+  assert.equal(summary.failedCount, 0);
+  assert.equal(summary.allValid, 92);
+
+  const single = validateSingleGameSkill('phaser-core');
+  assert.ok(single);
+  assert.equal(single.valid, true);
+  assert.ok(single.checks.length >= 4);
+});
+
+test('auditEngineCompatibility verifies Phaser, Three.js, and Ebitengine rules correctly', async () => {
+  const { auditEngineCompatibility } = await import('../server/gameQaEngine.ts');
+
+  const threeLegacy = auditEngineCompatibility({
+    'src/game.ts': 'import * as THREE from "three"; const r = new THREE.WebGLRenderer(); r.outputEncoding = THREE.sRGBEncoding; const g = new THREE.BoxBufferGeometry(1,1,1);',
+  });
+  assert.equal(threeLegacy.engine, 'threejs');
+  assert.equal(threeLegacy.compatible, false);
+  assert.ok(threeLegacy.issues.length >= 2);
+
+  const phaserOk = auditEngineCompatibility({
+    'src/main.ts': 'import Phaser from "phaser"; const game = new Phaser.Game({ type: Phaser.AUTO });',
+  });
+  assert.equal(phaserOk.engine, 'phaser');
+  assert.equal(phaserOk.compatible, true);
+
+  const ebitenMissing = auditEngineCompatibility({
+    'main.go': 'package main\nfunc main() {}',
+  });
+  assert.equal(ebitenMissing.engine, 'generic');
+});

@@ -347,3 +347,84 @@ export async function runGameQaSuite(params: {
     generatedAt: Date.now(),
   };
 }
+
+export interface EngineCompatibilityReport {
+  engine: 'threejs' | 'phaser' | 'ebitengine' | 'generic';
+  compatible: boolean;
+  issues: string[];
+  warnings: string[];
+}
+
+export function auditEngineCompatibility(files: Record<string, string>): EngineCompatibilityReport {
+  const combined = Object.values(files || {}).join('\n');
+  const issues: string[] = [];
+  const warnings: string[] = [];
+
+  const isThree = /from\s+['"]three['"]|three\/addons|THREE\./.test(combined);
+  const isPhaser = /from\s+['"]phaser['"]|Phaser\.Game/.test(combined);
+  const isEbiten = /github\.com\/hajimehoshi\/ebiten\/v2/.test(combined);
+
+  if (isThree) {
+    if (!/outputColorSpace\s*=\s*THREE\.SRGBColorSpace/.test(combined)) {
+    }
+    if (/outputEncoding\s*=\s*THREE\.sRGBEncoding/.test(combined)) {
+      issues.push('Three.js r184 legacy outputEncoding ditemukan; gunakan renderer.outputColorSpace = THREE.SRGBColorSpace.');
+    }
+    if (/BoxBufferGeometry/.test(combined)) {
+      issues.push('Three.js r184 legacy BoxBufferGeometry ditemukan; gunakan BoxGeometry.');
+    }
+    return {
+      engine: 'threejs',
+      compatible: issues.length === 0,
+      issues,
+      warnings,
+    };
+  }
+
+  if (isPhaser) {
+    if (!/type\s*:\s*Phaser\.(?:AUTO|CANVAS|WEBGL)/.test(combined)) {
+      warnings.push('Phaser game config sebaiknya mendeklarasikan type (Phaser.AUTO).');
+    }
+    if (/Phaser\.Scale\.FIT/.test(combined)) {
+      warnings.push('Pastikan scale mode Phaser merespons perubahan ukuran viewport mobile/desktop.');
+    }
+    return {
+      engine: 'phaser',
+      compatible: issues.length === 0,
+      issues,
+      warnings,
+    };
+  }
+
+  if (isEbiten) {
+    if (!/ebiten\.RunGame/.test(combined)) {
+      issues.push('Ebitengine go project wajib memanggil ebiten.RunGame(game).');
+    }
+    return {
+      engine: 'ebitengine',
+      compatible: issues.length === 0,
+      issues,
+      warnings,
+    };
+  }
+
+  return {
+    engine: 'generic',
+    compatible: true,
+    issues: [],
+    warnings: [],
+  };
+}
+
+export function auditProjectEngineCompatibility(files: Record<string, string>): {
+  ok: boolean;
+  engine: string;
+  report: EngineCompatibilityReport;
+} {
+  const report = auditEngineCompatibility(files);
+  return {
+    ok: report.compatible,
+    engine: report.engine,
+    report,
+  };
+}
