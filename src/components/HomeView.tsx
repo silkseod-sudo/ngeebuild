@@ -33,6 +33,7 @@ import { BrandLogo } from './BrandLogo';
 const NEON_TS_STUDIO_IMG = '/src/assets/images/ngeevibe_modern_studio_1798223438528.jpg';
 
 const GAME_ARTWORK_BY_ID: Record<string, string> = {
+  'aether-sentinel-3d': '/src/assets/images/showcase_aether_3d_1798279273658.jpg',
   'horror-3d-mansion': '/src/assets/images/showcase_horror_3d_1798275172140.jpg',
   'neon-ridge-3d': '/src/assets/images/showcase_racing_3d_1798275173445.jpg',
   'sky-runner-phaser-2d': '/src/assets/images/showcase_phaser_2d_1798275172542.jpg',
@@ -57,18 +58,18 @@ const PLATFORM_UPDATES: ReadonlyArray<{
   {
     index: '02',
     date: 'Terbaru',
-    title: '11 Runtime & 107 Skill Aktif',
+    title: '11 Runtime & 157 Skill Aktif',
     summary:
-      'Orkestrator otomatis mengaktifkan 92 skill game dev dan 15 skill engineering beserta 12 spesialis sesuai kebutuhan web, aplikasi, atau game.',
-    detail: 'React · Next.js · Vue · Python · Laravel · WebGL',
+      'Orkestrator otomatis mengaktifkan 142 skill game dev (termasuk CloudAI-X, Full-Stack & Alton47 Three.js) dan 15 skill engineering web.',
+    detail: 'Three.js · Phaser · PixiJS · React · WebGL',
   },
   {
     index: '03',
     date: 'Pembaruan 3D',
     title: 'Shader Pencahayaan & Partikel WebGL',
     summary:
-      'Template Three.js r184 dilengkapi senter volumetrik GLSL, aura fresnel monster, debu & bara api melayang, serta asap drift dan warp speed lines.',
-    detail: 'Rumah Gelap 3D · Neon Ridge Drift 3D',
+      'Template Three.js r184 dilengkapi PBR RoomEnvironment, custom GLSL onBeforeCompile, InstancedMesh, AI telegraph, serta partikel aditif.',
+    detail: 'Aether Sentinel 3D · Rumah Gelap 3D · Neon Ridge 3D',
   },
   {
     index: '04',

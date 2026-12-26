@@ -574,10 +574,11 @@ export function orchestrateBuildRequest(params: {
       targetStack,
       context,
     });
-    const stackReason = `Track Game Dev: mengaktifkan ${gamePlan.genreLabel} (${gamePlan.runtimeMode}, ${gamePlan.complexity}) dengan 92 skill game dev terpisah dari 100x Engineer.`;
+    const totalSkillsCount = gamePlan.unifiedSkills?.totalSkills ?? 142;
+    const stackReason = `Track Game Dev: mengaktifkan ${gamePlan.genreLabel} (${gamePlan.runtimeMode}, ${gamePlan.complexity}) dengan ${totalSkillsCount} skill game dev (termasuk 92+ & 3 pack Three.js GitHub) terpisah dari 100x Engineer.`;
     const planSteps = [
       ...gamePlan.tasks.map((t) => `[${t.skillId}] ${t.title}`),
-      `[unified-gamedev-suite] Track Game Dev aktif (92 skill game dev · web builder terpisah)`,
+      `[unified-gamedev-suite] Track Game Dev aktif (${totalSkillsCount} skill game dev · web builder terpisah)`,
     ];
     const systemInstruction =
       targetStack === 'static-web'

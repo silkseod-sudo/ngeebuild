@@ -137,7 +137,7 @@ test('bundleVirtualReactProject bundles pure Three.js src/main.ts entry with add
 });
 
 test('bundleVirtualReactProject bundles all multi-engine Game Starter Templates cleanly', async () => {
-  assert.equal(GAME_STARTER_TEMPLATES.length, 5);
+  assert.equal(GAME_STARTER_TEMPLATES.length, 6);
   const runtimes = new Set(GAME_STARTER_TEMPLATES.map((t) => t.runtime));
   assert.ok(runtimes.has('threejs-3d'));
   assert.ok(runtimes.has('phaser-2d'));

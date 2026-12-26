@@ -274,7 +274,7 @@ export async function runGameQaSuite(params: {
     id: 'canvas_validation',
     step: 8,
     name: 'Validasi Canvas & WebGL',
-    status: !isThree && !isCanvas2d ? 'pass' : canvasOk ? 'pass' : lm?.isBlank ? 'fail' : 'warn',
+    status: !isThree && !isPixi && !isCanvas2d ? 'pass' : canvasOk ? 'pass' : lm?.isBlank ? 'fail' : 'warn',
     details: lm?.canvasFound
       ? `Canvas ${lm.width}×${lm.height}px · WebGL=${Boolean(lm.hasWebgl)} · Variance=${(lm.pixelVariance ?? 0).toFixed(2)} · Blank=${Boolean(lm.isBlank)}`
       : hasCanvas
@@ -326,7 +326,11 @@ export async function runGameQaSuite(params: {
   const drawCalls = lm?.drawCalls ?? 0;
   const triangles = lm?.triangles ?? 0;
   const overBudget = drawCalls > 350 || triangles > 500_000;
-  const hasSoftwareGuard = !isThree || /SwiftShader|llvmpipe|isSoftwareGl|setPixelRatio/i.test(combined);
+  const hasSoftwareGuard = isThree
+    ? /SwiftShader|llvmpipe|isSoftwareGl|setPixelRatio/i.test(combined)
+    : isPixi
+      ? /failIfMajorPerformanceCaveat\s*:\s*false|preference\s*:\s*['"]canvas['"]|resolution\s*:/i.test(combined)
+      : true;
   checks.push({
     id: 'performance',
     step: 12,
@@ -461,6 +465,9 @@ export function auditEngineCompatibility(files: Record<string, string>): EngineC
     }
     if (!/\.destroy\s*\(/.test(combined)) {
       warnings.push('Tambahkan app.destroy(true) saat unmount komponen React.');
+    }
+    if (!/failIfMajorPerformanceCaveat\s*:\s*false/.test(combined)) {
+      warnings.push('Tambahkan failIfMajorPerformanceCaveat: false dan fallback WebGL1/Canvas agar PixiJS v8 tetap jalan di GPU software atau iframe.');
     }
     return {
       engine: 'pixijs',

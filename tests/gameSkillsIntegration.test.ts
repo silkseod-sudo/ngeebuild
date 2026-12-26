@@ -29,7 +29,7 @@ test('all 82 awesome-gamedev-agent-skills + router + Apache-2.0 license import c
   assert.equal(legacyPack.totalSkills, 10);
   assert.equal(legacyPack.expectedCount, 10);
   assert.equal(legacyPack.allExpectedPresent, true);
-  assert.equal(legacyPack.combinedTotalSkills, 92);
+  assert.equal(legacyPack.combinedTotalSkills, 142);
 
   const awesome = getAwesomeGameSkillPackSummary();
   assert.equal(awesome.totalSkills, 82);
@@ -42,10 +42,13 @@ test('all 82 awesome-gamedev-agent-skills + router + Apache-2.0 license import c
   assert.equal(awesome.allExpectedPresent, true);
 
   const unified = getUnifiedGameSkillPackSummary();
-  assert.equal(unified.totalSkills, 92);
-  assert.equal(unified.activeSkills, 92);
+  assert.equal(unified.totalSkills, 142);
+  assert.equal(unified.cloudaiThreejsCount, 18);
+  assert.equal(unified.fullstackThreejsCount, 18);
+  assert.equal(unified.alton47ThreejsCount, 14);
+  assert.equal(unified.activeSkills, 142);
   assert.equal(unified.blockedSkills, 0);
-  assert.equal(new Set(unified.skills.map((s) => s.id)).size, 92);
+  assert.equal(new Set(unified.skills.map((s) => s.id)).size, 142);
 
   // Verify YAML folded description parsing (>) works on imported skills
   const phaserSkill = getGameSkill('phaser-core');
@@ -889,17 +892,23 @@ export default function App() {
   assert.equal(pipeline.evidenceReport.runtime.startupVerified, true);
 });
 
-test('automated skill validation endpoints validate all 92 skills successfully', async () => {
+test('automated skill validation endpoints validate all 142 skills successfully', async () => {
   const { validateAllGameSkills, validateSingleGameSkill } = await import('../server/gameSkillsRegistry.ts');
   const summary = validateAllGameSkills();
-  assert.equal(summary.totalValidated, 92);
+  assert.equal(summary.totalValidated, 142);
   assert.equal(summary.failedCount, 0);
-  assert.equal(summary.allValid, 92);
+  assert.equal(summary.allValid, 142);
 
   const single = validateSingleGameSkill('phaser-core');
   assert.ok(single);
   assert.equal(single.valid, true);
   assert.ok(single.checks.length >= 4);
+
+  for (const id of ['threejs-fundamentals', 'threejs-camera', 'threejs-core', 'alton47-threejs-shaders']) {
+    const rep = validateSingleGameSkill(id);
+    assert.ok(rep, `Expected skill ${id} to exist`);
+    assert.equal(rep.valid, true, `Expected skill ${id} to pass validation`);
+  }
 });
 
 test('auditEngineCompatibility verifies Phaser, Three.js, and Ebitengine rules correctly', async () => {
@@ -971,18 +980,21 @@ test('all game skills are automatically engaged when building 3D games to produc
   // 3D graphics rules must mandate PBR RoomEnvironment, composite models, and Web Audio
   assert.ok(instruction.includes('THREE.JS r184 AAA 3D GRAPHICS & COMPLETE ENGINE STANDARDS'));
   assert.ok(instruction.includes('RoomEnvironment + PMREMGenerator'));
-  assert.ok(instruction.includes('Composite 3-10 part procedural models (THREE.Group)'));
+  assert.ok(instruction.includes('3-12 part composite THREE.Group models'));
   assert.ok(instruction.includes('window.__nvGame'));
 
-  // Smart router must also equip 3D specialist skills and report unified 92 skills
+  // Smart router must also equip 3D specialist skills and report unified 142 skills
   assert.ok(plan.smartRoute);
   assert.equal(plan.smartRoute.dimension, '3d');
   assert.equal(plan.smartRoute.engine, 'threejs');
-  assert.equal(plan.smartRoute.totalSkillsAvailable, 92);
-  assert.equal(plan.smartRoute.activeSkillsAvailable, 92);
+  assert.equal(plan.smartRoute.totalSkillsAvailable, 142);
+  assert.equal(plan.smartRoute.activeSkillsAvailable, 142);
   assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('threejs-scene-setup'));
   assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('threejs-materials-lighting'));
   assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('threejs-gltf-loading'));
+  assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('threejs-fundamentals'));
+  assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('threejs-camera'));
+  assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('threejs-core'));
   assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('shader-programming'));
   assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('camera-systems'));
   assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('game-visuals'));
@@ -991,18 +1003,21 @@ test('all game skills are automatically engaged when building 3D games to produc
   assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('game-ui-ux'));
   assert.ok(plan.smartRoute.selectedAwesomeSkills.includes('web-game-playtest'));
 
-  // Unified 92-skill summary must be populated
+  // Unified 142-skill summary must be populated
   assert.ok(plan.unifiedSkills);
-  assert.equal(plan.unifiedSkills.totalSkills, 92);
+  assert.equal(plan.unifiedSkills.totalSkills, 142);
   assert.equal(plan.unifiedSkills.threejsSkillsCount, 10);
   assert.equal(plan.unifiedSkills.awesomeSkillsCount, 82);
+  assert.equal(plan.unifiedSkills.cloudaiThreejsCount, 18);
+  assert.equal(plan.unifiedSkills.fullstackThreejsCount, 18);
+  assert.equal(plan.unifiedSkills.alton47ThreejsCount, 14);
   assert.equal(plan.unifiedSkills.allActive, true);
-  assert.equal(plan.unifiedSkills.activeCatalog.length, 92);
-  assert.ok(instruction.includes('92-SKILL UNIFIED GAMEDEV SUITE STATUS'));
-  assert.ok(instruction.includes('Total Skills Active: 92 / 92'));
+  assert.equal(plan.unifiedSkills.activeCatalog.length, 142);
+  assert.ok(instruction.includes('142-SKILL UNIFIED GAMEDEV SUITE STATUS'));
+  assert.ok(instruction.includes('Total Skills Active: 142 / 142'));
 });
 
-test('orchestrator and game director automatically engage all 92 game dev skills when requested', async () => {
+test('orchestrator and game director automatically engage all 142 game dev skills when requested', async () => {
   const { orchestrateBuildRequest } = await import('../server/aiOrchestrator.ts');
 
   const orch = orchestrateBuildRequest({
@@ -1013,16 +1028,17 @@ test('orchestrator and game director automatically engage all 92 game dev skills
   assert.equal(orch.targetStack, 'react-ts');
   assert.ok(orch.gamePlan);
   assert.equal(orch.gamePlan.runtimeMode, 'threejs-3d');
+  assert.equal(orch.gamePlan.complexity, 'aaa');
   assert.equal(orch.gamePlan.selectedSkills.length, 10);
   assert.ok(orch.gamePlan.unifiedSkills);
-  assert.equal(orch.gamePlan.unifiedSkills.totalSkills, 92);
+  assert.equal(orch.gamePlan.unifiedSkills.totalSkills, 142);
   assert.equal(orch.gamePlan.unifiedSkills.awesomeSkillsCount, 82);
   assert.equal(orch.gamePlan.unifiedSkills.threejsSkillsCount, 10);
   assert.equal(orch.gamePlan.unifiedSkills.allActive, true);
-  assert.ok(orch.stackReason.includes('92 skill game dev'));
-  assert.ok(orch.planSteps.some((step) => step.includes('92 skill game dev')));
-  assert.ok(orch.systemInstruction.includes('92-SKILL UNIFIED GAMEDEV SUITE STATUS'));
-  assert.ok(orch.systemInstruction.includes('Total Skills Active: 92 / 92'));
+  assert.ok(orch.stackReason.includes('142 skill game dev'));
+  assert.ok(orch.planSteps.some((step) => step.includes('142 skill game dev')));
+  assert.ok(orch.systemInstruction.includes('142-SKILL UNIFIED GAMEDEV SUITE STATUS'));
+  assert.ok(orch.systemInstruction.includes('Total Skills Active: 142 / 142'));
 });
 
 test('multi-runtime game director engages Three.js, Phaser, PixiJS, Canvas 2D and all 16 OpenAI Game Dev disciplines across templates', async () => {
@@ -1062,8 +1078,8 @@ test('multi-runtime game director engages Three.js, Phaser, PixiJS, Canvas 2D an
     assert.ok(p.selectedSkills.length >= 9, `Expected >=9 core skills for ${pref}, got ${p.selectedSkills.length}`);
   }
 
-  // 3. All 5 starter templates pass audit, compatibility, bundle, QA (100/100) and 16/16 OpenAI disciplines
-  assert.equal(GAME_STARTER_TEMPLATES.length, 5);
+  // 3. All 6 starter templates pass audit, compatibility, bundle, QA (100/100) and 16/16 OpenAI disciplines
+  assert.equal(GAME_STARTER_TEMPLATES.length, 6);
   const runtimes = new Set(GAME_STARTER_TEMPLATES.map((t) => t.runtime));
   for (const rt of ['threejs-3d', 'phaser-2d', 'pixijs-2d', 'canvas-2d'] as const) {
     assert.ok(runtimes.has(rt), `Missing starter template for runtime ${rt}`);
@@ -1091,4 +1107,104 @@ test('multi-runtime game director engages Three.js, Phaser, PixiJS, Canvas 2D an
   }
 });
 
+test('PixiJS v8 WebGL initialization uses progressive WebGL2/WebGL1/WebGPU/Canvas fallback and preview bridge relaxes WebGL attrs', async () => {
+  const { GAME_STARTER_TEMPLATES } = await import('../src/gameTemplates.ts');
+  const { injectBridgeIntoHtml } = await import('../src/utils/previewBundler.ts');
+  const { auditEngineCompatibility } = await import('../server/gameQaEngine.ts');
 
+  const pixiTpl = GAME_STARTER_TEMPLATES.find((t) => t.id === 'starlight-arena-pixijs-2d');
+  assert.ok(pixiTpl, 'Missing Starlight Arena PixiJS v8 template');
+  const engineSrc = pixiTpl.files['src/game/engine.ts'] || '';
+  const appSrc = pixiTpl.files['src/App.tsx'] || '';
+
+  // Progressive fallback chain so PixiJS never bricks with "WebGL tidak tersedia"
+  assert.ok(engineSrc.includes("preference: 'webgl'"));
+  assert.ok(engineSrc.includes('preferWebGLVersion: 1'));
+  assert.ok(engineSrc.includes("preference: 'webgpu'"));
+  assert.ok(engineSrc.includes("preference: 'canvas'"));
+  assert.ok(engineSrc.includes('failIfMajorPerformanceCaveat: false'));
+  assert.ok(engineSrc.includes('autoDensity: true'));
+  assert.ok(engineSrc.includes('webglcontextlost'));
+  assert.ok(engineSrc.includes('webglcontextrestored'));
+  assert.ok(engineSrc.includes('ResizeObserver'));
+  assert.ok(!engineSrc.includes('PixiJS WebGL tidak tersedia di perangkat ini.'));
+
+  // HUD/overlays stay inside preview container and touch buttons release on pointer leave/cancel
+  assert.ok(!/\bfixed\s+(?:inset-0|top-|bottom-)/.test(appSrc));
+  assert.ok(appSrc.includes('onPointerLeave'));
+  assert.ok(appSrc.includes('onPointerCancel'));
+
+  const compat = auditEngineCompatibility(pixiTpl.files);
+  assert.equal(compat.engine, 'pixijs');
+  assert.equal(compat.compatible, true);
+  assert.equal(compat.warnings.length, 0, compat.warnings.join('; '));
+
+  // Preview bridge relaxes strict WebGL attrs and prefers active WebGL canvas
+  const bridged = injectBridgeIntoHtml('<!doctype html><html><head></head><body></body></html>');
+  assert.ok(bridged.includes('failIfMajorPerformanceCaveat: false'));
+  assert.ok(bridged.includes('findPrimaryCanvas'));
+  assert.ok(bridged.includes('WebGL2RenderingContext'));
+});
+
+test('Three.js maximized build prompt engages all 5 skill packs and Aether Sentinel 3D showcases full Three.js craftsmanship', async () => {
+  const { GAME_STARTER_TEMPLATES } = await import('../src/gameTemplates.ts');
+  const { auditEngineCompatibility } = await import('../server/gameQaEngine.ts');
+
+  const plan = buildGameDirectorPlan({
+    prompt: 'Bangun game dengan threejs dan maksimalkan semua skill nya',
+  });
+  assert.equal(plan.runtimeMode, 'threejs-3d');
+  assert.equal(plan.complexity, 'aaa');
+  assert.equal(plan.selectedSkills.length, 10);
+  assert.equal(plan.designDisciplines?.length, 16);
+  assert.ok(plan.smartRoute);
+  assert.ok(
+    plan.smartRoute.selectedAwesomeSkills.length >= 25,
+    `Expected >= 25 maximized Three.js specialist skills, got ${plan.smartRoute.selectedAwesomeSkills.length}`
+  );
+  for (const id of [
+    'threejs-fundamentals',
+    'threejs-shaders',
+    'threejs-lighting',
+    'threejs-camera',
+    'threejs-core',
+    'alton47-threejs-shaders',
+    'game-ai',
+    'physics-tuning',
+    'performance-optimization',
+  ]) {
+    assert.ok(plan.smartRoute.selectedAwesomeSkills.includes(id), `Expected maximized skill ${id}`);
+  }
+
+  const prompt = buildGameDirectorSystemInstruction(plan, false);
+  assert.ok(prompt.includes('InstancedMesh'));
+  assert.ok(prompt.includes('MeshPhysicalMaterial'));
+  assert.ok(prompt.includes('onBeforeCompile'));
+  assert.ok(prompt.includes('afterDraw'));
+
+  const aether = GAME_STARTER_TEMPLATES.find((t) => t.id === 'aether-sentinel-3d');
+  assert.ok(aether, 'Missing Aether Sentinel 3D starter template');
+  const engineSrc = aether.files['src/game/engine.ts'] || '';
+  const appSrc = aether.files['src/App.tsx'] || '';
+
+  assert.ok(engineSrc.includes('RoomEnvironment'));
+  assert.ok(engineSrc.includes('MeshPhysicalMaterial'));
+  assert.ok(engineSrc.includes('onBeforeCompile'));
+  assert.ok(engineSrc.includes('InstancedMesh'));
+  assert.ok(engineSrc.includes('computeBoundingSphere'));
+  assert.ok(engineSrc.includes('fenceSync'));
+  assert.ok(!/backdrop-blur/.test(appSrc));
+  assert.ok(!/animate-pulse/.test(appSrc));
+  assert.ok(appSrc.includes('Lipat (H)'));
+
+  const compat = auditEngineCompatibility(aether.files);
+  assert.equal(compat.engine, 'threejs');
+  assert.equal(compat.compatible, true);
+  assert.equal(compat.warnings.length, 0);
+
+  const qa = await runGameQaSuite({ files: aether.files });
+  assert.equal(qa.ok, true);
+  assert.equal(qa.failCount, 0);
+  assert.equal(qa.score, 100);
+  assert.equal(qa.disciplineAudit?.implementedCount, 16);
+});

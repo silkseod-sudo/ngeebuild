@@ -2427,6 +2427,10 @@ export interface PixiHudState {
   objects: number;
   muted: boolean;
   seed: number;
+  hasWebgl: boolean;
+  webglVersion: string;
+  rendererBackend: string;
+  contextLost: boolean;
 }
 
 interface Particle { g: Graphics; vx: number; vy: number; life: number; maxLife: number; }
@@ -2447,9 +2451,10 @@ export class PixiArenaEngine {
   private container: HTMLElement;
   private onState: (s: PixiHudState) => void;
   private app: Application | null = null;
-  private worldLayer = new Container();
-  private fxLayer = new Container();
-  private ship = new Graphics();
+  private worldLayer: Container | null = null;
+  private fxLayer: Container | null = null;
+  private ship: Graphics | null = null;
+  private resizeObserver: ResizeObserver | null = null;
   private stars: Graphics[] = [];
   private bullets: Bullet[] = [];
   private enemies: Enemy[] = [];
@@ -2466,6 +2471,11 @@ export class PixiArenaEngine {
   private spawnTimer = 0;
   private emitTimer = 0;
   private disposed = false;
+  private hasWebgl = false;
+  private webglVersion = 'None';
+  private rendererBackend = 'Initializing...';
+  private contextLost = false;
+  private canvasEl: HTMLCanvasElement | null = null;
 
   constructor(container: HTMLElement, onState: (s: PixiHudState) => void) {
     this.container = container;
@@ -2481,18 +2491,158 @@ export class PixiArenaEngine {
     void this.init();
   }
 
-  private async init() {
-    const app = new Application();
+  private detectRendererInfo(app: Application): { hasWebgl: boolean; version: string; backend: string } {
     try {
-      await app.init({
-        resizeTo: this.container,
-        background: '#050814',
-        antialias: true,
-        preference: 'webgl',
-      });
+      const r = app.renderer as unknown as {
+        name?: string;
+        type?: number;
+        gl?: WebGLRenderingContext | WebGL2RenderingContext;
+        context?: { webGLVersion?: number; gl?: WebGLRenderingContext | WebGL2RenderingContext };
+      };
+      const name = String(r?.name || '').toLowerCase();
+      const gl = r?.gl || r?.context?.gl;
+      if (gl || name.includes('webgl')) {
+        const isGl2 =
+          r?.context?.webGLVersion === 2 ||
+          (typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext);
+        const version = isGl2 ? 'WebGL 2' : 'WebGL 1';
+        return { hasWebgl: true, version, backend: version };
+      }
+      if (name.includes('webgpu')) {
+        return { hasWebgl: false, version: 'None', backend: 'WebGPU' };
+      }
+      return { hasWebgl: false, version: 'None', backend: 'Canvas 2D' };
     } catch {
+      return { hasWebgl: false, version: 'None', backend: 'Canvas 2D' };
+    }
+  }
+
+  private async tryInitApp(): Promise<Application> {
+    const w = Math.max(320, this.container.clientWidth || window.innerWidth || 960);
+    const h = Math.max(240, this.container.clientHeight || window.innerHeight || 540);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    const attempts: Array<{ label: string; options: Record<string, unknown> }> = [
+      {
+        label: 'WebGL2 High-Performance',
+        options: {
+          width: w,
+          height: h,
+          background: '#050814',
+          antialias: true,
+          preference: 'webgl',
+          powerPreference: 'high-performance',
+          failIfMajorPerformanceCaveat: false,
+          preserveDrawingBuffer: false,
+          autoDensity: true,
+          resolution: dpr,
+          clearBeforeRender: true,
+        },
+      },
+      {
+        label: 'WebGL1 Compatibility',
+        options: {
+          width: w,
+          height: h,
+          background: '#050814',
+          antialias: false,
+          preference: 'webgl',
+          preferWebGLVersion: 1,
+          powerPreference: 'default',
+          failIfMajorPerformanceCaveat: false,
+          preserveDrawingBuffer: false,
+          autoDensity: true,
+          resolution: 1,
+          clearBeforeRender: true,
+        },
+      },
+      {
+        label: 'WebGPU',
+        options: {
+          width: w,
+          height: h,
+          background: '#050814',
+          antialias: true,
+          preference: 'webgpu',
+          autoDensity: true,
+          resolution: dpr,
+        },
+      },
+      {
+        label: 'Canvas 2D Fallback',
+        options: {
+          width: w,
+          height: h,
+          background: '#050814',
+          antialias: true,
+          preference: 'canvas',
+          autoDensity: true,
+          resolution: dpr,
+        },
+      },
+    ];
+
+    let lastError: unknown = null;
+    for (const attempt of attempts) {
+      if (this.disposed) throw new Error('Engine disposed');
+      const candidate = new Application();
+      try {
+        await candidate.init(attempt.options);
+        if (this.disposed) {
+          candidate.destroy(true, { children: true });
+          throw new Error('Engine disposed');
+        }
+        return candidate;
+      } catch (err) {
+        lastError = err;
+        console.warn('[PixiArena] Init gagal pada mode ' + attempt.label + ':', err);
+        try {
+          candidate.destroy(true, { children: true });
+        } catch {
+          // ignore partial cleanup errors
+        }
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error(String(lastError || 'Renderer tidak tersedia'));
+  }
+
+  private onContextLost = (e: Event) => {
+    e.preventDefault();
+    this.contextLost = true;
+    console.warn('[PixiArena] WebGL context terputus (webglcontextlost).');
+    this.emit();
+  };
+
+  private onContextRestored = () => {
+    this.contextLost = false;
+    console.info('[PixiArena] WebGL context pulih.');
+    this.emit();
+  };
+
+  private async init() {
+    let app: Application;
+    try {
+      app = await this.tryInitApp();
+    } catch (err) {
       if (!this.disposed) {
-        this.container.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;width:100%;height:100%;background:#050814;color:#e2e8f0;font-family:sans-serif;padding:24px;text-align:center;font-size:13px;">PixiJS WebGL tidak tersedia di perangkat ini.</div>';
+        const msg = err instanceof Error ? err.message : 'Gagal menginisialisasi renderer';
+        this.rendererBackend = 'Unavailable';
+        this.container.innerHTML = '';
+        const box = document.createElement('div');
+        box.style.cssText = 'display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;width:100%;height:100%;background:#050814;color:#e2e8f0;font-family:sans-serif;padding:24px;text-align:center;font-size:13px;';
+        const title = document.createElement('div');
+        title.style.cssText = 'font-weight:700;color:#67e8f9;';
+        title.textContent = 'Renderer PixiJS WebGL tidak tersedia sementara';
+        const detail = document.createElement('div');
+        detail.style.cssText = 'max-width:340px;color:#94a3b8;font-size:12px;';
+        detail.textContent = msg + ' — Aktifkan akselerasi hardware browser atau klik Muat Ulang.';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = 'Coba Lagi';
+        btn.style.cssText = 'padding:8px 16px;border-radius:10px;border:1px solid #06b6d4;background:#0891b2;color:#fff;font-weight:600;cursor:pointer;';
+        btn.addEventListener('click', () => { if (!this.disposed) void this.init(); });
+        box.append(title, detail, btn);
+        this.container.appendChild(box);
       }
       return;
     }
@@ -2500,9 +2650,28 @@ export class PixiArenaEngine {
       app.destroy(true, { children: true });
       return;
     }
+
     this.app = app;
+    const info = this.detectRendererInfo(app);
+    this.hasWebgl = info.hasWebgl;
+    this.webglVersion = info.version;
+    this.rendererBackend = info.backend;
+    this.contextLost = false;
+
+    const canvas = app.canvas as HTMLCanvasElement;
+    this.canvasEl = canvas;
+    canvas.style.width = '100%';
+    canvas.style.height = '100%';
+    canvas.style.display = 'block';
+    canvas.addEventListener('webglcontextlost', this.onContextLost, false);
+    canvas.addEventListener('webglcontextrestored', this.onContextRestored, false);
+
     while (this.container.firstChild) this.container.firstChild.remove();
-    this.container.appendChild(app.canvas);
+    this.container.appendChild(canvas);
+
+    this.worldLayer = new Container();
+    this.fxLayer = new Container();
+    this.ship = new Graphics();
 
     const w = app.screen.width || 960;
     const h = app.screen.height || 540;
@@ -2519,8 +2688,23 @@ export class PixiArenaEngine {
     this.worldLayer.addChild(this.ship);
     app.stage.addChild(this.worldLayer, this.fxLayer);
 
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver((entries) => {
+        if (this.disposed || !this.app) return;
+        const rect = entries[0]?.contentRect;
+        if (rect && rect.width >= 60 && rect.height >= 60) {
+          this.app.renderer.resize(Math.floor(rect.width), Math.floor(rect.height));
+          if (this.ship) {
+            this.ship.x = Math.max(24, Math.min(this.app.screen.width - 24, this.ship.x));
+            this.ship.y = Math.max(60, Math.min(this.app.screen.height - 24, this.ship.y));
+          }
+        }
+      });
+      this.resizeObserver.observe(this.container);
+    }
+
     app.ticker.add((ticker) => {
-      if (this.disposed) return;
+      if (this.disposed || this.contextLost) return;
       const dt = Math.min(ticker.deltaMS / 1000, 0.05);
       this.update(dt);
     });
@@ -2552,11 +2736,12 @@ export class PixiArenaEngine {
   }
 
   private spawnBurst(x: number, y: number, color: number, count = 12) {
+    if (!this.fxLayer) return;
     for (let i = 0; i < count; i += 1) {
       const ang = this.rng() * Math.PI * 2;
       const spd = 60 + this.rng() * 190;
       const g = new Graphics().circle(0, 0, 2 + this.rng() * 2.5).fill({ color });
-      g.blendMode = 'add';
+      g.blendMode = this.hasWebgl ? 'add' : 'normal';
       g.position.set(x, y);
       this.fxLayer.addChild(g);
       this.particles.push({ g, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd, life: 0.4, maxLife: 0.4 });
@@ -2564,7 +2749,7 @@ export class PixiArenaEngine {
   }
 
   private update(dt: number) {
-    if (!this.app) return;
+    if (!this.app || !this.worldLayer || !this.ship) return;
     const w = this.app.screen.width || 960;
     const h = this.app.screen.height || 540;
 
@@ -2600,7 +2785,7 @@ export class PixiArenaEngine {
     if (this.fireTimer <= 0) {
       this.fireTimer = 0.16;
       const b = new Graphics().roundRect(-2.5, -10, 5, 18, 2).fill(0x67e8f9);
-      b.blendMode = 'add';
+      b.blendMode = this.hasWebgl ? 'add' : 'normal';
       b.position.set(this.ship.x, this.ship.y - 20);
       this.worldLayer.addChild(b);
       this.bullets.push({ g: b, vx: 0, vy: -560 });
@@ -2677,7 +2862,7 @@ export class PixiArenaEngine {
     this.bullets = [];
     this.enemies.forEach((e) => e.g.destroy());
     this.enemies = [];
-    if (this.app) {
+    if (this.app && this.ship) {
       this.ship.position.set(this.app.screen.width / 2, this.app.screen.height * 0.78);
     }
     this.mode = 'playing';
@@ -2704,9 +2889,13 @@ export class PixiArenaEngine {
       health: this.health,
       maxHealth: 100,
       fps: Math.round(this.app?.ticker.FPS || 60),
-      objects: this.worldLayer.children.length + this.fxLayer.children.length,
+      objects: (this.worldLayer?.children.length || 0) + (this.fxLayer?.children.length || 0),
       muted: this.muted,
       seed: 808,
+      hasWebgl: this.hasWebgl,
+      webglVersion: this.webglVersion,
+      rendererBackend: this.rendererBackend,
+      contextLost: this.contextLost,
     };
   }
 
@@ -2716,9 +2905,29 @@ export class PixiArenaEngine {
     this.disposed = true;
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
+    if (this.resizeObserver) {
+      this.resizeObserver.disconnect();
+      this.resizeObserver = null;
+    }
+    if (this.canvasEl) {
+      this.canvasEl.removeEventListener('webglcontextlost', this.onContextLost, false);
+      this.canvasEl.removeEventListener('webglcontextrestored', this.onContextRestored, false);
+      this.canvasEl = null;
+    }
     if (this.ctx) { void this.ctx.close().catch(() => {}); this.ctx = null; }
+    this.stars = [];
+    this.bullets = [];
+    this.enemies = [];
+    this.particles = [];
+    this.worldLayer = null;
+    this.fxLayer = null;
+    this.ship = null;
     if (this.app) {
-      this.app.destroy(true, { children: true });
+      try {
+        this.app.destroy(true, { children: true });
+      } catch {
+        // ignore destroy race errors
+      }
       this.app = null;
     }
   }
@@ -2742,14 +2951,23 @@ export default function App() {
   return (
     <div className="relative w-full h-full bg-[#050814] text-white overflow-hidden">
       <div ref={ref} className="w-full h-full" />
+      {hud?.contextLost && (
+        <div className="absolute inset-0 flex items-center justify-center bg-[#050814]/80 p-4 z-20">
+          <div className="max-w-xs w-full rounded-xl bg-[#0b1122] border border-amber-500/50 p-4 text-center space-y-2">
+            <p className="text-sm font-semibold text-amber-300">Koneksi WebGL Terputus</p>
+            <p className="text-xs text-slate-300">Menunggu browser memulihkan konteks grafis...</p>
+          </div>
+        </div>
+      )}
       {hud?.mode === 'playing' && (
         <>
-          <div className="fixed top-3 left-3 flex gap-2 text-xs font-mono">
+          <div className="absolute top-3 left-3 flex flex-wrap gap-2 text-xs font-mono">
             <div className="px-3 py-1.5 rounded-lg bg-[#0b1122]/90 border border-cyan-500/40">Skor {hud.score}</div>
             <div className="px-3 py-1.5 rounded-lg bg-[#0b1122]/90 border border-slate-700">Wave {hud.wave}</div>
             <div className="px-3 py-1.5 rounded-lg bg-[#0b1122]/90 border border-slate-700">HP {hud.health}</div>
+            <div className="px-2.5 py-1.5 rounded-lg bg-[#0b1122]/90 border border-emerald-500/40 text-emerald-300">{hud.rendererBackend}</div>
           </div>
-          <div className="fixed top-3 right-3 flex gap-1.5">
+          <div className="absolute top-3 right-3 flex gap-1.5">
             <button type="button" onClick={() => eng.current?.toggleMute()} className="p-2 rounded-lg bg-[#0b1122]/90 border border-slate-700 cursor-pointer" aria-label="Audio">
               {hud.muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
             </button>
@@ -2757,17 +2975,17 @@ export default function App() {
               <Pause className="w-3.5 h-3.5" />
             </button>
           </div>
-          <div className="fixed bottom-4 inset-x-4 flex justify-between sm:hidden">
-            <button type="button" onPointerDown={() => eng.current?.setTouchDir(-1)} onPointerUp={() => eng.current?.setTouchDir(0)} className="px-6 py-3 rounded-xl bg-slate-900/85 border border-cyan-500/40 text-sm font-bold">◀</button>
-            <button type="button" onPointerDown={() => eng.current?.setTouchDir(1)} onPointerUp={() => eng.current?.setTouchDir(0)} className="px-6 py-3 rounded-xl bg-slate-900/85 border border-cyan-500/40 text-sm font-bold">▶</button>
+          <div className="absolute bottom-4 inset-x-4 flex justify-between sm:hidden">
+            <button type="button" onPointerDown={() => eng.current?.setTouchDir(-1)} onPointerUp={() => eng.current?.setTouchDir(0)} onPointerLeave={() => eng.current?.setTouchDir(0)} onPointerCancel={() => eng.current?.setTouchDir(0)} className="px-6 py-3 rounded-xl bg-slate-900/85 border border-cyan-500/40 text-sm font-bold">◀</button>
+            <button type="button" onPointerDown={() => eng.current?.setTouchDir(1)} onPointerUp={() => eng.current?.setTouchDir(0)} onPointerLeave={() => eng.current?.setTouchDir(0)} onPointerCancel={() => eng.current?.setTouchDir(0)} className="px-6 py-3 rounded-xl bg-slate-900/85 border border-cyan-500/40 text-sm font-bold">▶</button>
           </div>
         </>
       )}
       {hud?.mode === 'title' && (
-        <div className="fixed inset-0 flex items-center justify-center bg-[#050814]/65 p-4">
+        <div className="absolute inset-0 flex items-center justify-center bg-[#050814]/65 p-4">
           <div className="max-w-sm w-full rounded-2xl bg-[#0b1122] border border-cyan-500/40 p-6 text-center space-y-4">
             <h1 className="text-3xl font-bold">Starlight Arena</h1>
-            <p className="text-xs text-slate-300 font-mono">PixiJS v8 · WASD / Panah gerak · Tembak otomatis</p>
+            <p className="text-xs text-slate-300 font-mono">PixiJS v8 · {hud.rendererBackend} · WASD / Panah gerak</p>
             <button type="button" onClick={() => eng.current?.start()} className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold cursor-pointer">
               <Play className="w-4 h-4 fill-current" /> Mulai Arena
             </button>
@@ -2775,7 +2993,7 @@ export default function App() {
         </div>
       )}
       {hud?.mode === 'paused' && (
-        <div className="fixed inset-0 flex items-center justify-center bg-[#050814]/70 p-4">
+        <div className="absolute inset-0 flex items-center justify-center bg-[#050814]/70 p-4">
           <div className="max-w-xs w-full rounded-2xl bg-[#0b1122] border border-slate-700 p-6 text-center space-y-3">
             <h2 className="text-xl font-bold">Dijeda</h2>
             <button type="button" onClick={() => eng.current?.setMode('playing')} className="w-full py-2 rounded-xl bg-cyan-500 text-slate-950 font-bold cursor-pointer">Lanjutkan</button>
@@ -2783,7 +3001,7 @@ export default function App() {
         </div>
       )}
       {hud?.mode === 'gameover' && (
-        <div className="fixed inset-0 flex items-center justify-center bg-[#050814]/75 p-4">
+        <div className="absolute inset-0 flex items-center justify-center bg-[#050814]/75 p-4">
           <div className="max-w-sm w-full rounded-2xl bg-[#0b1122] border border-slate-700 p-6 text-center space-y-4">
             <h2 className="text-2xl font-bold">Arena Selesai</h2>
             <p className="font-mono text-sm text-cyan-300">Skor {hud.score} · Wave {hud.wave}</p>
@@ -3517,7 +3735,2031 @@ export default function App() {
 }`,
 };
 
+const AETHER_SENTINEL_3D_FILES: Record<string, string> = {
+  'index.html': `<!doctype html>
+<html lang="id" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Aether Sentinel 3D</title>
+</head>
+<body class="bg-[#070b14] text-slate-100 overflow-hidden select-none">
+  <div id="root"></div>
+  <script type="module" src="/src/main.tsx"></script>
+</body>
+</html>`,
+  'src/index.css': `html, body, #root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #070b14;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  touch-action: none;
+}`,
+  'src/main.tsx': `import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import App from './App';
+import './index.css';
+
+const rootEl = document.getElementById('root');
+if (rootEl) {
+  createRoot(rootEl).render(
+    <StrictMode>
+      <App />
+    </StrictMode>
+  );
+}`,
+  'src/game/engine.ts': `import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+export type GameMode = 'title' | 'playing' | 'paused' | 'gameover' | 'victory';
+export type CameraPreset = 'follow' | 'tactical' | 'cinematic';
+
+export interface AetherHudState {
+  mode: GameMode;
+  level: number;
+  maxLevels: number;
+  score: number;
+  bestScore: number;
+  health: number;
+  maxHealth: number;
+  dashCharge: number;
+  combo: number;
+  shrinesPurified: number;
+  shrinesTotal: number;
+  enemiesAlive: number;
+  cameraPreset: CameraPreset;
+  muted: boolean;
+  showDebug: boolean;
+  isSoftwareGl: boolean;
+  rendererBackend: string;
+  fps: number;
+  drawCalls: number;
+  triangles: number;
+  geometries: number;
+  textures: number;
+  objects: number;
+  seed: number;
+  bannerText: string;
+}
+
+const BALANCE = {
+  arenaRadius: 23,
+  playerSpeed: 8.6,
+  playerDashSpeed: 21,
+  dashDuration: 0.22,
+  dashCooldown: 1.55,
+  slashCooldown: 0.34,
+  slashRange: 3.7,
+  slashDamage: 34,
+  playerMaxHp: 100,
+  hitIframes: 0.72,
+  shrinePurifyRadius: 3.4,
+  shrinePurifySeconds: 3.2,
+  maxWaves: 3,
+} as const;
+
+const SAVE_KEY = 'nv_aether_sentinel_3d_v1';
+
+// Zero-GC reusable scratch math objects (threejs-math / threejs-performance)
+const _moveDir = new THREE.Vector3();
+const _toTarget = new THREE.Vector3();
+const _knockVec = new THREE.Vector3();
+const _camDesired = new THREE.Vector3();
+const _camLook = new THREE.Vector3();
+const _dummyMatrix = new THREE.Object3D();
+const _instanceColor = new THREE.Color();
+
+function createSeededRng(seed = 2026) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+class AetherAudio {
+  private ctx: AudioContext | null = null;
+  private droneGain: GainNode | null = null;
+  muted = false;
+
+  unlock() {
+    if (this.ctx) {
+      if (this.ctx.state === 'suspended') void this.ctx.resume();
+      return;
+    }
+    const Ctor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctor) return;
+    try {
+      this.ctx = new Ctor();
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.value = 55;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 140;
+      const gain = this.ctx.createGain();
+      gain.gain.value = this.muted ? 0 : 0.028;
+      osc.connect(filter).connect(gain).connect(this.ctx.destination);
+      osc.start();
+      this.droneGain = gain;
+    } catch {
+      this.ctx = null;
+    }
+  }
+
+  setMuted(next: boolean) {
+    this.muted = next;
+    if (this.droneGain && this.ctx) {
+      this.droneGain.gain.setTargetAtTime(next ? 0 : 0.028, this.ctx.currentTime, 0.05);
+    }
+  }
+
+  private tone(freq: number, endFreq: number, dur: number, type: OscillatorType, vol: number) {
+    if (this.muted || !this.ctx) return;
+    if (this.ctx.state === 'suspended') void this.ctx.resume();
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, now);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + dur);
+    gain.gain.setValueAtTime(vol, now);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+    osc.connect(gain).connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + dur + 0.01);
+  }
+
+  playSlash() {
+    this.tone(420, 140, 0.14, 'sawtooth', 0.09);
+    this.tone(660, 260, 0.1, 'triangle', 0.06);
+  }
+
+  playHit() {
+    this.tone(175, 58, 0.14, 'square', 0.1);
+  }
+
+  playDash() {
+    this.tone(240, 560, 0.16, 'sine', 0.08);
+  }
+
+  playShrineChime() {
+    this.tone(523.25, 659.25, 0.25, 'triangle', 0.09);
+    setTimeout(() => this.tone(783.99, 1046.5, 0.34, 'sine', 0.08), 80);
+  }
+
+  playHurt() {
+    this.tone(140, 44, 0.22, 'sawtooth', 0.13);
+  }
+
+  playVictory() {
+    [440, 554.37, 659.25, 880].forEach((f, idx) => {
+      setTimeout(() => this.tone(f, f * 1.02, 0.26, 'triangle', 0.08), idx * 95);
+    });
+  }
+
+  dispose() {
+    if (this.ctx) {
+      void this.ctx.close().catch(() => {});
+      this.ctx = null;
+      this.droneGain = null;
+    }
+  }
+}
+
+interface EnemyEntity {
+  group: THREE.Group;
+  telegraphRing: THREE.Mesh;
+  coreMat: THREE.MeshStandardMaterial;
+  hp: number;
+  maxHp: number;
+  speed: number;
+  state: 'patrol' | 'chase' | 'telegraph' | 'strike' | 'recover';
+  stateTimer: number;
+  vx: number;
+  vz: number;
+  lungeX: number;
+  lungeZ: number;
+  flashTimer: number;
+  isBoss: boolean;
+  orbitAngle: number;
+}
+
+interface ShrineEntity {
+  group: THREE.Group;
+  crystal: THREE.Mesh;
+  halo: THREE.Mesh;
+  zoneRing: THREE.Mesh;
+  light: THREE.PointLight;
+  x: number;
+  z: number;
+  progress: number;
+  purified: boolean;
+}
+
+interface ParticleSlot {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  life: number;
+  maxLife: number;
+}
+
+function detectSoftwareWebGL(renderer: THREE.WebGLRenderer): {
+  isSoftwareGl: boolean;
+  rendererName: string;
+} {
+  try {
+    const gl = renderer.getContext();
+    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+    const raw = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : '';
+    const isSoftwareGl = /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(raw);
+    return {
+      isSoftwareGl,
+      rendererName: raw || (renderer.capabilities.isWebGL2 ? 'WebGL2 Hardware' : 'WebGL1'),
+    };
+  } catch {
+    return { isSoftwareGl: false, rendererName: 'WebGL' };
+  }
+}
+
+function createSanctuaryStoneTextures(maxAniso: number): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} {
+  const size = 512;
+  const cColor = document.createElement('canvas');
+  cColor.width = size;
+  cColor.height = size;
+  const ctx = cColor.getContext('2d')!;
+
+  ctx.fillStyle = '#151c29';
+  ctx.fillRect(0, 0, size, size);
+
+  const cBump = document.createElement('canvas');
+  cBump.width = size;
+  cBump.height = size;
+  const btx = cBump.getContext('2d')!;
+  btx.fillStyle = '#808080';
+  btx.fillRect(0, 0, size, size);
+
+  const rng = createSeededRng(4207);
+  const step = 64;
+  for (let y = 0; y < size; y += step) {
+    const offset = ((y / step) % 2) * (step * 0.5);
+    for (let x = -step; x < size + step; x += step) {
+      const shade = 22 + Math.floor(rng() * 14);
+      ctx.fillStyle = \`rgb(\${shade}, \${shade + 7}, \${shade + 17})\`;
+      ctx.fillRect(x + offset + 3, y + 3, step - 6, step - 6);
+
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.12)';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(x + offset + 3.5, y + 3.5, step - 7, step - 7);
+
+      const bVal = 115 + Math.floor(rng() * 32);
+      btx.fillStyle = \`rgb(\${bVal},\${bVal},\${bVal})\`;
+      btx.fillRect(x + offset + 3, y + 3, step - 6, step - 6);
+    }
+  }
+
+  for (let i = 0; i < 420; i += 1) {
+    const px = rng() * size;
+    const py = rng() * size;
+    const r = 1 + rng() * 2.5;
+    ctx.fillStyle = rng() > 0.5 ? 'rgba(148,163,184,0.08)' : 'rgba(2,6,23,0.22)';
+    ctx.beginPath();
+    ctx.arc(px, py, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const map = new THREE.CanvasTexture(cColor);
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(9, 9);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = Math.min(8, maxAniso);
+
+  const bumpMap = new THREE.CanvasTexture(cBump);
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.repeat.set(9, 9);
+  bumpMap.anisotropy = Math.min(8, maxAniso);
+
+  return { map, bumpMap };
+}
+
+function createRadialShadowTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  const grad = ctx.createRadialGradient(64, 64, 6, 64, 64, 60);
+  grad.addColorStop(0, 'rgba(2, 6, 16, 0.72)');
+  grad.addColorStop(0.55, 'rgba(2, 6, 16, 0.34)');
+  grad.addColorStop(1, 'rgba(2, 6, 16, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createSparkSpriteTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d')!;
+  const grad = ctx.createRadialGradient(32, 32, 1, 32, 32, 30);
+  grad.addColorStop(0, 'rgba(255,255,255,1)');
+  grad.addColorStop(0.32, 'rgba(125,249,255,0.85)');
+  grad.addColorStop(1, 'rgba(14,165,233,0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 64, 64);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export class AetherSentinelEngine {
+  private container: HTMLElement;
+  private onHudUpdate: (hud: AetherHudState) => void;
+  private onError: (msg: string) => void;
+
+  private renderer: THREE.WebGLRenderer | null = null;
+  private scene = new THREE.Scene();
+  private camera: THREE.PerspectiveCamera;
+  private pmrem: THREE.PMREMGenerator | null = null;
+  private envRT: THREE.WebGLRenderTarget | null = null;
+
+  private disposables: Array<{ dispose: () => void }> = [];
+  private audio = new AetherAudio();
+  private clock = new THREE.Clock();
+  private disposed = false;
+  private rafId: number | null = null;
+  private isSoftwareGl = false;
+  private rendererBackend = 'WebGL';
+
+  // Entities & scene rigs
+  private heroGroup = new THREE.Group();
+  private heroBodyMat!: THREE.MeshPhysicalMaterial;
+  private heroWeaponPivot = new THREE.Group();
+  private slashArcMesh!: THREE.Mesh;
+  private slashArcMat!: THREE.MeshBasicMaterial;
+  private shrineShaderUniforms = { uTime: { value: 0 } };
+  private enemies: EnemyEntity[] = [];
+  private shrines: ShrineEntity[] = [];
+  private shadowTex!: THREE.CanvasTexture;
+
+  // Pooled additive VFX particle buffer
+  private readonly maxParticles = 160;
+  private particles: ParticleSlot[] = [];
+  private particlePositions = new Float32Array(160 * 3);
+  private particleColors = new Float32Array(160 * 3);
+  private particleGeo!: THREE.BufferGeometry;
+
+  // Input state
+  private keys = new Set<string>();
+  private touchMoveX = 0;
+  private touchMoveZ = 0;
+  private cameraPreset: CameraPreset = 'follow';
+  private dragYawOffset = 0;
+  private isDraggingCamera = false;
+  private lastPointerX = 0;
+
+  // Simulation state
+  private seed = 202604;
+  private rng = createSeededRng(202604);
+  private mode: GameMode = 'title';
+  private level = 1;
+  private score = 0;
+  private bestScore = 0;
+  private health = BALANCE.playerMaxHp;
+  private combo = 1;
+  private comboTimer = 0;
+  private heroX = 0;
+  private heroZ = 6;
+  private heroYaw = Math.PI;
+  private slashTimer = 0;
+  private slashCooldown = 0;
+  private dashTimer = 0;
+  private dashCooldown = 0;
+  private iframeTimer = 0;
+  private hitstopTimer = 0;
+  private shakeTrauma = 0;
+  private animTime = 0;
+  private bannerText = 'Lindungi dan murnikan seluruh Menara Rune!';
+  private bannerTimer = 3.2;
+
+  private showDebug = false;
+  private fpsSmooth = 60;
+  private hudEmitAccum = 0;
+
+  constructor(
+    container: HTMLElement,
+    onHudUpdate: (hud: AetherHudState) => void,
+    onError: (msg: string) => void
+  ) {
+    this.container = container;
+    this.onHudUpdate = onHudUpdate;
+    this.onError = onError;
+
+    const w = Math.max(320, container.clientWidth || 960);
+    const h = Math.max(240, container.clientHeight || 540);
+    this.camera = new THREE.PerspectiveCamera(48, w / h, 0.25, 160);
+    this.camera.position.set(0, 12.5, 18.5);
+    this.camera.lookAt(0, 1.2, 4);
+
+    try {
+      const saved = localStorage.getItem(SAVE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as { bestScore?: number };
+        if (typeof parsed.bestScore === 'number' && Number.isFinite(parsed.bestScore)) {
+          this.bestScore = parsed.bestScore;
+        }
+      }
+    } catch {
+      // ignore localStorage restrictions
+    }
+
+    this.initRendererAndWorld(w, h);
+    this.bindEvents();
+    this.setupWave(1, true);
+    this.emitHud();
+    this.scheduleNextTick();
+  }
+
+  private initRendererAndWorld(width: number, height: number) {
+    try {
+      this.container.innerHTML = '';
+      const probeRenderer = new THREE.WebGLRenderer({
+        antialias: true,
+        powerPreference: 'high-performance',
+        failIfMajorPerformanceCaveat: false,
+      });
+      const glInfo = detectSoftwareWebGL(probeRenderer);
+      this.isSoftwareGl = glInfo.isSoftwareGl;
+      this.rendererBackend = glInfo.rendererName;
+
+      if (this.isSoftwareGl) {
+        probeRenderer.dispose();
+        this.renderer = new THREE.WebGLRenderer({
+          antialias: false,
+          powerPreference: 'default',
+          failIfMajorPerformanceCaveat: false,
+        });
+      } else {
+        this.renderer = probeRenderer;
+      }
+
+      const dpr = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+      this.renderer.setPixelRatio(dpr);
+      this.renderer.setSize(width, height);
+      this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = 1.08;
+      this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+      this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      this.renderer.domElement.style.display = 'block';
+      this.renderer.domElement.style.width = '100%';
+      this.renderer.domElement.style.height = '100%';
+      this.container.appendChild(this.renderer.domElement);
+
+      // Studio RoomEnvironment IBL + PMREM reflections
+      const roomEnv = new RoomEnvironment();
+      this.pmrem = new THREE.PMREMGenerator(this.renderer);
+      this.pmrem.compileEquirectangularShader();
+      this.envRT = this.pmrem.fromScene(roomEnv, 0.04);
+      this.scene.environment = this.envRT.texture;
+      this.scene.environmentIntensity = 0.72;
+      roomEnv.dispose();
+    } catch (err) {
+      this.onError(
+        err instanceof Error
+          ? \`Inisialisasi WebGL gagal: \${err.message}\`
+          : 'WebGL tidak tersedia di perangkat ini.'
+      );
+      return;
+    }
+
+    this.scene.background = new THREE.Color(0x0b1220);
+    this.scene.fog = new THREE.FogExp2(0x0b1220, 0.0175);
+
+    // Key sun light + cool hemisphere fill
+    const hemi = new THREE.HemisphereLight(0x88c4ff, 0x161d2b, 0.85);
+    this.scene.add(hemi);
+
+    const sun = new THREE.DirectionalLight(0xffe7c2, 2.35);
+    sun.position.set(16, 26, 12);
+    if (!this.isSoftwareGl) {
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(1024, 1024);
+      sun.shadow.camera.near = 2;
+      sun.shadow.camera.far = 70;
+      sun.shadow.camera.left = -28;
+      sun.shadow.camera.right = 28;
+      sun.shadow.camera.top = 28;
+      sun.shadow.camera.bottom = -28;
+      sun.shadow.bias = -0.0005;
+      sun.shadow.normalBias = 0.02;
+    }
+    this.scene.add(sun);
+
+    this.shadowTex = createRadialShadowTexture();
+    this.disposables.push(this.shadowTex);
+
+    this.buildArenaAndPerimeter();
+    this.buildHeroComposite();
+    this.buildParticleSystem();
+  }
+
+  private buildArenaAndPerimeter() {
+    const maxAniso = this.renderer?.capabilities.getMaxAnisotropy() || 1;
+    const { map, bumpMap } = createSanctuaryStoneTextures(maxAniso);
+    this.disposables.push(map, bumpMap);
+
+    // Stepped sanctuary clearing ground (y=0)
+    const floorGeo = new THREE.CylinderGeometry(BALANCE.arenaRadius + 4, BALANCE.arenaRadius + 7, 1.4, 48);
+    const floorMat = new THREE.MeshStandardMaterial({
+      map,
+      bumpMap,
+      bumpScale: 0.08,
+      roughness: 0.86,
+      metalness: 0.08,
+    });
+    const floor = new THREE.Mesh(floorGeo, floorMat);
+    floor.position.y = -0.7;
+    floor.receiveShadow = !this.isSoftwareGl;
+    this.scene.add(floor);
+    this.disposables.push(floorGeo, floorMat);
+
+    // Ancient inlay boundary rune ring flush on floor
+    const ringGeo = new THREE.RingGeometry(BALANCE.arenaRadius - 0.3, BALANCE.arenaRadius + 0.12, 64);
+    ringGeo.rotateX(-Math.PI / 2);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.35,
+      depthWrite: false,
+    });
+    const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+    ringMesh.position.y = 0.02;
+    this.scene.add(ringMesh);
+    this.disposables.push(ringGeo, ringMat);
+
+    // InstancedMesh natural basalt cliff boulders & ruins encircling outdoor sanctuary (no void wall!)
+    const cliffCount = 36;
+    const rockGeo = new THREE.DodecahedronGeometry(1.45, 0);
+    const rockMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.9,
+      metalness: 0.08,
+    });
+    const rockInst = new THREE.InstancedMesh(rockGeo, rockMat, cliffCount);
+    rockInst.castShadow = !this.isSoftwareGl;
+    rockInst.receiveShadow = !this.isSoftwareGl;
+
+    const rockRng = createSeededRng(9102);
+    for (let i = 0; i < cliffCount; i += 1) {
+      const theta = (i / cliffCount) * Math.PI * 2 + (rockRng() - 0.5) * 0.14;
+      const dist = BALANCE.arenaRadius + 2.4 + rockRng() * 5.8;
+      const sx = 0.95 + (rockRng() - 0.5) * 0.3;
+      const sy = 1.1 + rockRng() * 2.2;
+      const sz = 0.95 + (rockRng() - 0.5) * 0.3;
+      _dummyMatrix.position.set(Math.cos(theta) * dist, sy * 0.65, Math.sin(theta) * dist);
+      _dummyMatrix.rotation.set((rockRng() - 0.5) * 0.25, rockRng() * Math.PI * 2, (rockRng() - 0.5) * 0.25);
+      _dummyMatrix.scale.set(sx, sy, sz);
+      _dummyMatrix.updateMatrix();
+      rockInst.setMatrixAt(i, _dummyMatrix.matrix);
+
+      const tint = 0.12 + rockRng() * 0.12;
+      _instanceColor.setRGB(tint, tint + 0.03, tint + 0.08);
+      rockInst.setColorAt(i, _instanceColor);
+    }
+    rockInst.instanceMatrix.needsUpdate = true;
+    if (rockInst.instanceColor) rockInst.instanceColor.needsUpdate = true;
+    rockInst.computeBoundingSphere();
+    this.scene.add(rockInst);
+    this.disposables.push(rockGeo, rockMat);
+  }
+
+  private buildHeroComposite() {
+    this.heroGroup = new THREE.Group();
+    // Contrast material delta: clearcoated metallic armor vs matte charcoal joints
+    this.heroBodyMat = new THREE.MeshPhysicalMaterial({
+      color: 0x1e3a5f,
+      metalness: 0.72,
+      roughness: 0.24,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.12,
+    });
+    const trimMat = new THREE.MeshStandardMaterial({
+      color: 0x94a3b8,
+      metalness: 0.84,
+      roughness: 0.28,
+    });
+    const jointMat = new THREE.MeshStandardMaterial({
+      color: 0x0f172a,
+      metalness: 0.2,
+      roughness: 0.82,
+    });
+    const glowMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x22d3ee,
+      emissiveIntensity: 2.1,
+      roughness: 0.2,
+      metalness: 0.1,
+    });
+
+    // Grounded boots & legs (pivot at y=0)
+    const bootGeo = new THREE.BoxGeometry(0.28, 0.34, 0.42);
+    const legL = new THREE.Mesh(bootGeo, jointMat);
+    legL.position.set(-0.24, 0.36, 0);
+    const legR = new THREE.Mesh(bootGeo, jointMat);
+    legR.position.set(0.24, 0.36, 0);
+
+    // Armored torso + chest core
+    const torsoGeo = new THREE.CylinderGeometry(0.42, 0.3, 0.88, 8);
+    const torso = new THREE.Mesh(torsoGeo, this.heroBodyMat);
+    torso.position.y = 1.05;
+    torso.castShadow = !this.isSoftwareGl;
+
+    const coreGeo = new THREE.OctahedronGeometry(0.18, 0);
+    const core = new THREE.Mesh(coreGeo, glowMat);
+    core.position.set(0, 1.15, 0.34);
+
+    // Shoulder pauldrons
+    const pauldronGeo = new THREE.ConeGeometry(0.26, 0.48, 5);
+    const paulL = new THREE.Mesh(pauldronGeo, trimMat);
+    paulL.position.set(-0.56, 1.42, 0);
+    paulL.rotation.z = 0.55;
+    const paulR = new THREE.Mesh(pauldronGeo, trimMat);
+    paulR.position.set(0.56, 1.42, 0);
+    paulR.rotation.z = -0.55;
+
+    // Visor Helm
+    const helmGeo = new THREE.BoxGeometry(0.42, 0.44, 0.44);
+    const helm = new THREE.Mesh(helmGeo, this.heroBodyMat);
+    helm.position.set(0, 1.72, 0);
+    const visorGeo = new THREE.BoxGeometry(0.36, 0.12, 0.12);
+    const visor = new THREE.Mesh(visorGeo, glowMat);
+    visor.position.set(0, 1.73, 0.21);
+
+    // Thruster pack
+    const packGeo = new THREE.BoxGeometry(0.46, 0.54, 0.22);
+    const pack = new THREE.Mesh(packGeo, jointMat);
+    pack.position.set(0, 1.15, -0.36);
+
+    // ExtrudeGeometry crystalline Aether Halberd blade
+    const bladeShape = new THREE.Shape();
+    bladeShape.moveTo(0, 0);
+    bladeShape.lineTo(0.24, 0.45);
+    bladeShape.lineTo(0.06, 1.18);
+    bladeShape.lineTo(-0.08, 0.52);
+    bladeShape.closePath();
+    const bladeGeo = new THREE.ExtrudeGeometry(bladeShape, {
+      depth: 0.06,
+      bevelEnabled: true,
+      bevelSize: 0.02,
+      bevelThickness: 0.02,
+      bevelSegments: 2,
+    });
+    const shaftGeo = new THREE.CylinderGeometry(0.045, 0.045, 1.85, 8);
+    const shaft = new THREE.Mesh(shaftGeo, trimMat);
+    shaft.position.set(0, 0.4, 0);
+    shaft.rotation.x = Math.PI * 0.42;
+    const blade = new THREE.Mesh(bladeGeo, glowMat);
+    blade.position.set(-0.03, 0.58, 0.85);
+    blade.rotation.x = Math.PI * 0.42;
+
+    this.heroWeaponPivot = new THREE.Group();
+    this.heroWeaponPivot.position.set(0.54, 1.12, 0.15);
+    this.heroWeaponPivot.add(shaft, blade);
+
+    // Contact shadow disc
+    const cShadowGeo = new THREE.PlaneGeometry(1.75, 1.75);
+    cShadowGeo.rotateX(-Math.PI / 2);
+    const cShadowMat = new THREE.MeshBasicMaterial({
+      map: this.shadowTex,
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.85,
+    });
+    const contactShadow = new THREE.Mesh(cShadowGeo, cShadowMat);
+    contactShadow.position.y = 0.03;
+
+    // Crescent slash arc VFX attached to hero
+    const arcGeo = new THREE.RingGeometry(1.35, 3.35, 24, 1, -Math.PI * 0.42, Math.PI * 0.84);
+    arcGeo.rotateX(-Math.PI / 2);
+    this.slashArcMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.slashArcMesh = new THREE.Mesh(arcGeo, this.slashArcMat);
+    this.slashArcMesh.position.y = 1.05;
+    this.slashArcMesh.rotation.y = Math.PI / 2;
+
+    this.heroGroup.add(
+      legL,
+      legR,
+      torso,
+      core,
+      paulL,
+      paulR,
+      helm,
+      visor,
+      pack,
+      this.heroWeaponPivot,
+      contactShadow,
+      this.slashArcMesh
+    );
+    this.scene.add(this.heroGroup);
+
+    this.disposables.push(
+      this.heroBodyMat,
+      trimMat,
+      jointMat,
+      glowMat,
+      bootGeo,
+      torsoGeo,
+      coreGeo,
+      pauldronGeo,
+      helmGeo,
+      visorGeo,
+      packGeo,
+      bladeGeo,
+      shaftGeo,
+      cShadowGeo,
+      cShadowMat,
+      arcGeo,
+      this.slashArcMat
+    );
+  }
+
+  private buildParticleSystem() {
+    const sparkTex = createSparkSpriteTexture();
+    this.disposables.push(sparkTex);
+    this.particleGeo = new THREE.BufferGeometry();
+    for (let i = 0; i < this.maxParticles; i += 1) {
+      this.particles.push({ active: false, x: 0, y: -20, z: 0, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 1 });
+      this.particlePositions[i * 3 + 1] = -20;
+      this.particleColors[i * 3] = 0.3;
+      this.particleColors[i * 3 + 1] = 0.9;
+      this.particleColors[i * 3 + 2] = 1.0;
+    }
+    this.particleGeo.setAttribute('position', new THREE.BufferAttribute(this.particlePositions, 3));
+    this.particleGeo.setAttribute('color', new THREE.BufferAttribute(this.particleColors, 3));
+    const pMat = new THREE.PointsMaterial({
+      size: 0.52,
+      map: sparkTex,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const points = new THREE.Points(this.particleGeo, pMat);
+    points.frustumCulled = false;
+    this.scene.add(points);
+    this.disposables.push(this.particleGeo, pMat);
+  }
+
+  private spawnBurst(x: number, y: number, z: number, count: number, r: number, g: number, b: number, speed = 5.5) {
+    let spawned = 0;
+    for (let i = 0; i < this.maxParticles && spawned < count; i += 1) {
+      const p = this.particles[i];
+      if (!p.active) {
+        const ang = this.rng() * Math.PI * 2;
+        const spd = speed * (0.4 + this.rng() * 0.85);
+        p.active = true;
+        p.x = x;
+        p.y = y;
+        p.z = z;
+        p.vx = Math.cos(ang) * spd;
+        p.vy = 1.6 + this.rng() * 3.6;
+        p.vz = Math.sin(ang) * spd;
+        p.maxLife = 0.38 + this.rng() * 0.35;
+        p.life = p.maxLife;
+        this.particleColors[i * 3] = r;
+        this.particleColors[i * 3 + 1] = g;
+        this.particleColors[i * 3 + 2] = b;
+        spawned += 1;
+      }
+    }
+  }
+
+  private createShrineModel(x: number, z: number): ShrineEntity {
+    const group = new THREE.Group();
+    group.position.set(x, 0, z);
+
+    const stoneMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.84, metalness: 0.16 });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.3, metalness: 0.8 });
+
+    // Custom LatheGeometry stepped chalice pedestal
+    const lathePts = [
+      new THREE.Vector2(0.01, 0),
+      new THREE.Vector2(1.25, 0),
+      new THREE.Vector2(1.15, 0.32),
+      new THREE.Vector2(0.74, 0.55),
+      new THREE.Vector2(0.62, 1.32),
+      new THREE.Vector2(0.92, 1.52),
+      new THREE.Vector2(0.01, 1.55),
+    ];
+    const baseGeo = new THREE.LatheGeometry(lathePts, 8);
+    const baseMesh = new THREE.Mesh(baseGeo, stoneMat);
+    baseMesh.castShadow = !this.isSoftwareGl;
+    baseMesh.receiveShadow = !this.isSoftwareGl;
+
+    // Custom onBeforeCompile GLSL pulse/rim shader on relic crystal!
+    const crystalGeo = new THREE.OctahedronGeometry(0.55, 0);
+    const crystalMat = new THREE.MeshPhysicalMaterial({
+      color: 0x22d3ee,
+      emissive: 0x0ea5e9,
+      emissiveIntensity: 1.5,
+      roughness: 0.15,
+      metalness: 0.15,
+      clearcoat: 1.0,
+    });
+    crystalMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = this.shrineShaderUniforms.uTime;
+      shader.vertexShader = \`uniform float uTime;\\n\${shader.vertexShader}\`.replace(
+        '#include <begin_vertex>',
+        \`#include <begin_vertex>
+         transformed.y += sin(uTime * 3.0 + position.x * 4.0) * 0.05;
+         transformed.xz *= 1.0 + sin(uTime * 4.2 + position.y * 5.0) * 0.06;\`
+      );
+    };
+    const crystal = new THREE.Mesh(crystalGeo, crystalMat);
+    crystal.position.y = 2.42;
+
+    const haloGeo = new THREE.TorusGeometry(0.95, 0.055, 8, 28);
+    const halo = new THREE.Mesh(haloGeo, trimMat);
+    halo.position.y = 2.42;
+
+    const zoneGeo = new THREE.RingGeometry(BALANCE.shrinePurifyRadius - 0.18, BALANCE.shrinePurifyRadius, 36);
+    zoneGeo.rotateX(-Math.PI / 2);
+    const zoneMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.42,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const zoneRing = new THREE.Mesh(zoneGeo, zoneMat);
+    zoneRing.position.y = 0.04;
+
+    const light = new THREE.PointLight(0x38bdf8, 4.5, 11);
+    light.position.y = 2.6;
+
+    group.add(baseMesh, crystal, halo, zoneRing, light);
+    this.scene.add(group);
+    this.disposables.push(baseGeo, stoneMat, trimMat, crystalGeo, crystalMat, haloGeo, zoneGeo, zoneMat);
+
+    return { group, crystal, halo, zoneRing, light, x, z, progress: 0, purified: false };
+  }
+
+  private createEnemyModel(x: number, z: number, isBoss: boolean): EnemyEntity {
+    const group = new THREE.Group();
+    group.position.set(x, 0, z);
+    const s = isBoss ? 1.48 : 1.0;
+
+    const bodyMat = new THREE.MeshStandardMaterial({
+      color: isBoss ? 0x2d183b : 0x1e1b2e,
+      roughness: 0.78,
+      metalness: 0.25,
+    });
+    const coreMat = new THREE.MeshStandardMaterial({
+      color: isBoss ? 0xf97316 : 0xf43f5e,
+      emissive: isBoss ? 0xea580c : 0xe11d48,
+      emissiveIntensity: 1.9,
+      roughness: 0.22,
+      metalness: 0.1,
+    });
+
+    // Multi-part Shadow Golem (7 parts grounded at y=0)
+    const torsoGeo = new THREE.DodecahedronGeometry(0.58 * s, 0);
+    const torso = new THREE.Mesh(torsoGeo, bodyMat);
+    torso.position.y = 1.05 * s;
+    torso.castShadow = !this.isSoftwareGl;
+
+    const headGeo = new THREE.BoxGeometry(0.42 * s, 0.36 * s, 0.42 * s);
+    const head = new THREE.Mesh(headGeo, bodyMat);
+    head.position.set(0, 1.65 * s, 0.08 * s);
+
+    const hornGeo = new THREE.ConeGeometry(0.11 * s, 0.36 * s, 5);
+    const hornL = new THREE.Mesh(hornGeo, coreMat);
+    hornL.position.set(-0.18 * s, 1.92 * s, 0.05 * s);
+    hornL.rotation.z = 0.28;
+    const hornR = new THREE.Mesh(hornGeo, coreMat);
+    hornR.position.set(0.18 * s, 1.92 * s, 0.05 * s);
+    hornR.rotation.z = -0.28;
+
+    const fistGeo = new THREE.BoxGeometry(0.28 * s, 0.34 * s, 0.32 * s);
+    const fistL = new THREE.Mesh(fistGeo, coreMat);
+    fistL.position.set(-0.74 * s, 0.95 * s, 0.2 * s);
+    const fistR = new THREE.Mesh(fistGeo, coreMat);
+    fistR.position.set(0.74 * s, 0.95 * s, 0.2 * s);
+
+    // Ground telegraph ring (combat design visibility before strike!)
+    const telGeo = new THREE.RingGeometry(0.75 * s, 1.15 * s, 24);
+    telGeo.rotateX(-Math.PI / 2);
+    const telMat = new THREE.MeshBasicMaterial({
+      color: 0xf43f5e,
+      transparent: true,
+      opacity: 0.14,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const telegraphRing = new THREE.Mesh(telGeo, telMat);
+    telegraphRing.position.y = 0.045;
+
+    const shadowGeo = new THREE.PlaneGeometry(1.8 * s, 1.8 * s);
+    shadowGeo.rotateX(-Math.PI / 2);
+    const shadowMat = new THREE.MeshBasicMaterial({
+      map: this.shadowTex,
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.78,
+    });
+    const shadow = new THREE.Mesh(shadowGeo, shadowMat);
+    shadow.position.y = 0.025;
+
+    group.add(torso, head, hornL, hornR, fistL, fistR, telegraphRing, shadow);
+    this.scene.add(group);
+    this.disposables.push(bodyMat, coreMat, torsoGeo, headGeo, hornGeo, fistGeo, telGeo, telMat, shadowGeo, shadowMat);
+
+    const maxHp = isBoss ? 180 + this.level * 40 : 62 + this.level * 14;
+    return {
+      group,
+      telegraphRing,
+      coreMat,
+      hp: maxHp,
+      maxHp,
+      speed: isBoss ? 4.4 : 4.9 + this.level * 0.35,
+      state: 'chase',
+      stateTimer: 0,
+      vx: 0,
+      vz: 0,
+      lungeX: 0,
+      lungeZ: 1,
+      flashTimer: 0,
+      isBoss,
+      orbitAngle: this.rng() * Math.PI * 2,
+    };
+  }
+
+  private clearDynamicEntities() {
+    for (const e of this.enemies) {
+      this.scene.remove(e.group);
+    }
+    this.enemies = [];
+    for (const s of this.shrines) {
+      this.scene.remove(s.group);
+    }
+    this.shrines = [];
+  }
+
+  private setupWave(waveNum: number, resetHero: boolean) {
+    this.clearDynamicEntities();
+    this.level = waveNum;
+    this.rng = createSeededRng(this.seed + waveNum * 131);
+
+    if (resetHero) {
+      this.heroX = 0;
+      this.heroZ = 8;
+      this.heroYaw = Math.PI;
+      this.heroGroup.position.set(this.heroX, 0, this.heroZ);
+    }
+
+    // Spawn 2..3 shrines on Wave 1..3
+    const shrineCount = waveNum === 1 ? 2 : 3;
+    for (let i = 0; i < shrineCount; i += 1) {
+      const ang = (i / shrineCount) * Math.PI * 2 + 0.45;
+      const rad = 11.5;
+      this.shrines.push(this.createShrineModel(Math.cos(ang) * rad, Math.sin(ang) * rad));
+    }
+
+    // Spawn Shadow Golems + Boss on Wave 3
+    const enemyCount = 3 + waveNum * 2;
+    for (let i = 0; i < enemyCount; i += 1) {
+      const ang = (i / enemyCount) * Math.PI * 2;
+      const rad = 14 + this.rng() * 5;
+      const isBoss = waveNum === BALANCE.maxWaves && i === 0;
+      this.enemies.push(this.createEnemyModel(Math.cos(ang) * rad, Math.sin(ang) * rad, isBoss));
+    }
+
+    this.bannerText =
+      waveNum === BALANCE.maxWaves
+        ? 'Gelombang Final: Kalahkan Titan & Murnikan 3 Menara Rune!'
+        : \`Gelombang \${waveNum}: Berdiri di Lingkaran Rune untuk Memurnikan!\`;
+    this.bannerTimer = 3.2;
+  }
+
+  private persistBestScore() {
+    if (this.score > this.bestScore) {
+      this.bestScore = this.score;
+      try {
+        localStorage.setItem(SAVE_KEY, JSON.stringify({ bestScore: this.bestScore }));
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }
+
+  startGame() {
+    this.audio.unlock();
+    this.score = 0;
+    this.health = BALANCE.playerMaxHp;
+    this.combo = 1;
+    this.comboTimer = 0;
+    this.dashCooldown = 0;
+    this.slashCooldown = 0;
+    this.iframeTimer = 0;
+    this.mode = 'playing';
+    this.setupWave(1, true);
+    this.emitHud();
+  }
+
+  restartGame() {
+    this.seed = 202604 + ((this.seed + 17) % 997);
+    this.startGame();
+  }
+
+  pauseGame() {
+    if (this.mode === 'playing') {
+      this.mode = 'paused';
+      this.emitHud();
+    }
+  }
+
+  resumeGame() {
+    this.audio.unlock();
+    if (this.mode === 'paused') {
+      this.mode = 'playing';
+      this.clock.getDelta();
+      this.emitHud();
+    }
+  }
+
+  togglePause() {
+    if (this.mode === 'playing') this.pauseGame();
+    else if (this.mode === 'paused') this.resumeGame();
+  }
+
+  setTouchMove(x: number, z: number) {
+    this.touchMoveX = THREE.MathUtils.clamp(x, -1, 1);
+    this.touchMoveZ = THREE.MathUtils.clamp(z, -1, 1);
+  }
+
+  setCameraPreset(preset: CameraPreset) {
+    this.cameraPreset = preset;
+    this.emitHud();
+  }
+
+  toggleMute() {
+    this.audio.unlock();
+    this.audio.setMuted(!this.audio.muted);
+    this.emitHud();
+  }
+
+  toggleDebug() {
+    this.showDebug = !this.showDebug;
+    this.emitHud();
+    return this.showDebug;
+  }
+
+  triggerSlash() {
+    this.audio.unlock();
+    if (this.mode !== 'playing' || this.slashCooldown > 0) return;
+    this.slashCooldown = BALANCE.slashCooldown;
+    this.slashTimer = 0.2;
+    this.audio.playSlash();
+
+    const fx = Math.sin(this.heroYaw);
+    const fz = Math.cos(this.heroYaw);
+    let landedHit = false;
+
+    for (let i = this.enemies.length - 1; i >= 0; i -= 1) {
+      const e = this.enemies[i];
+      _toTarget.set(e.group.position.x - this.heroX, 0, e.group.position.z - this.heroZ);
+      const dist = _toTarget.length();
+      if (dist <= BALANCE.slashRange + (e.isBoss ? 0.65 : 0)) {
+        const dot = dist > 0.001 ? (_toTarget.x * fx + _toTarget.z * fz) / dist : 1;
+        if (dot > -0.15) {
+          landedHit = true;
+          const dmg = BALANCE.slashDamage + Math.min(18, (this.combo - 1) * 4);
+          e.hp -= dmg;
+          e.flashTimer = 0.14;
+          e.state = 'recover';
+          e.stateTimer = 0.36;
+          _knockVec.copy(_toTarget).normalize().multiplyScalar(e.isBoss ? 5.5 : 10.5);
+          e.vx = _knockVec.x;
+          e.vz = _knockVec.z;
+          this.spawnBurst(e.group.position.x, 1.15, e.group.position.z, 16, 0.25, 0.9, 1.0, 7.2);
+
+          if (e.hp <= 0) {
+            this.spawnBurst(e.group.position.x, 1.2, e.group.position.z, 26, 1.0, 0.45, 0.2, 8.8);
+            this.scene.remove(e.group);
+            this.enemies.splice(i, 1);
+            this.combo = Math.min(8, this.combo + 1);
+            this.comboTimer = 4.0;
+            this.score += (e.isBoss ? 450 : 120) * this.combo;
+            this.persistBestScore();
+          } else {
+            this.score += 25;
+          }
+        }
+      }
+    }
+
+    if (landedHit) {
+      this.audio.playHit();
+      this.hitstopTimer = 0.032;
+      this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.34);
+    }
+  }
+
+  triggerDash() {
+    this.audio.unlock();
+    if (this.mode !== 'playing' || this.dashCooldown > 0) return;
+    this.dashCooldown = BALANCE.dashCooldown;
+    this.dashTimer = BALANCE.dashDuration;
+    this.iframeTimer = Math.max(this.iframeTimer, BALANCE.dashDuration + 0.12);
+    this.audio.playDash();
+    this.spawnBurst(this.heroX, 0.7, this.heroZ, 18, 0.2, 0.95, 1.0, 5.2);
+  }
+
+  getStateSnapshot() {
+    const info = this.renderer?.info;
+    return {
+      mode: this.mode,
+      level: this.level,
+      score: this.score,
+      health: this.health,
+      maxHealth: BALANCE.playerMaxHp,
+      inventory: {
+        shrinesPurified: this.shrines.filter((s) => s.purified).length,
+        shrinesTotal: this.shrines.length,
+        combo: this.combo,
+      },
+      fps: Math.round(this.fpsSmooth),
+      drawCalls: info?.render.calls ?? 0,
+      triangles: info?.render.triangles ?? 0,
+      geometries: info?.memory.geometries ?? 0,
+      textures: info?.memory.textures ?? 0,
+      objects: this.enemies.length + this.shrines.length + 1,
+      seed: this.seed,
+      rendererBackend: this.rendererBackend,
+    };
+  }
+
+  private emitHud() {
+    const snap = this.getStateSnapshot();
+    this.onHudUpdate({
+      mode: this.mode,
+      level: this.level,
+      maxLevels: BALANCE.maxWaves,
+      score: this.score,
+      bestScore: this.bestScore,
+      health: this.health,
+      maxHealth: BALANCE.playerMaxHp,
+      dashCharge: Math.max(0, Math.min(1, 1 - this.dashCooldown / BALANCE.dashCooldown)),
+      combo: this.combo,
+      shrinesPurified: snap.inventory.shrinesPurified,
+      shrinesTotal: snap.inventory.shrinesTotal,
+      enemiesAlive: this.enemies.length,
+      cameraPreset: this.cameraPreset,
+      muted: this.audio.muted,
+      showDebug: this.showDebug,
+      isSoftwareGl: this.isSoftwareGl,
+      rendererBackend: this.rendererBackend,
+      fps: snap.fps,
+      drawCalls: snap.drawCalls,
+      triangles: snap.triangles,
+      geometries: snap.geometries,
+      textures: snap.textures,
+      objects: snap.objects,
+      seed: this.seed,
+      bannerText: this.bannerTimer > 0 ? this.bannerText : '',
+    });
+  }
+
+  private onKeyDown = (e: KeyboardEvent) => {
+    const code = e.code;
+    this.keys.add(code);
+    if (code === 'Space' || code === 'KeyJ') {
+      e.preventDefault();
+      if (this.mode === 'title') this.startGame();
+      else this.triggerSlash();
+    } else if (code === 'ShiftLeft' || code === 'ShiftRight' || code === 'KeyK') {
+      this.triggerDash();
+    } else if (code === 'KeyP' || code === 'Escape') {
+      this.togglePause();
+    } else if (code === 'KeyR') {
+      this.restartGame();
+    } else if (code === 'KeyM') {
+      this.toggleMute();
+    } else if (code === 'Digit1') {
+      this.setCameraPreset('follow');
+    } else if (code === 'Digit2') {
+      this.setCameraPreset('tactical');
+    } else if (code === 'Digit3') {
+      this.setCameraPreset('cinematic');
+    }
+  };
+
+  private onKeyUp = (e: KeyboardEvent) => {
+    this.keys.delete(e.code);
+  };
+
+  private onPointerDown = (e: PointerEvent) => {
+    if (e.button === 0 && this.mode === 'playing') {
+      this.triggerSlash();
+    }
+    this.isDraggingCamera = true;
+    this.lastPointerX = e.clientX;
+  };
+
+  private onPointerMove = (e: PointerEvent) => {
+    if (!this.isDraggingCamera) return;
+    const dx = e.clientX - this.lastPointerX;
+    this.lastPointerX = e.clientX;
+    this.dragYawOffset = THREE.MathUtils.clamp(this.dragYawOffset - dx * 0.005, -1.1, 1.1);
+  };
+
+  private onPointerUp = () => {
+    this.isDraggingCamera = false;
+  };
+
+  private handleResize = () => {
+    if (!this.renderer || this.disposed) return;
+    const w = Math.max(320, this.container.clientWidth || 960);
+    const h = Math.max(240, this.container.clientHeight || 540);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  };
+
+  private bindEvents() {
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('resize', this.handleResize);
+    const canvas = this.renderer?.domElement;
+    if (canvas) {
+      canvas.addEventListener('pointerdown', this.onPointerDown);
+      window.addEventListener('pointermove', this.onPointerMove);
+      window.addEventListener('pointerup', this.onPointerUp);
+    }
+  }
+
+  private scheduleNextTick() {
+    if (this.disposed) return;
+    this.rafId = requestAnimationFrame(this.tick);
+  }
+
+  private afterDraw() {
+    if (this.disposed || !this.renderer) return;
+    if (this.isSoftwareGl) {
+      // Wait smoothly when running on SwiftShader/llvmpipe so Chromium main thread breathes cleanly
+      try {
+        const gl = this.renderer.getContext() as WebGL2RenderingContext;
+        if (typeof gl.fenceSync === 'function') {
+          const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+          if (sync) {
+            gl.flush();
+            gl.deleteSync(sync);
+          }
+        }
+      } catch {
+        // ignore if WebGL1 context
+      }
+      setTimeout(() => this.scheduleNextTick(), 16);
+      return;
+    }
+    this.scheduleNextTick();
+  }
+
+  private tick = () => {
+    if (this.disposed) return;
+    const rawDt = this.clock.getDelta();
+    const dt = Math.min(rawDt, 0.05);
+    this.animTime += dt;
+    this.shrineShaderUniforms.uTime.value = this.animTime;
+
+    if (rawDt > 0) {
+      this.fpsSmooth = THREE.MathUtils.lerp(this.fpsSmooth, Math.min(120, 1 / rawDt), 0.1);
+    }
+
+    if (this.bannerTimer > 0) this.bannerTimer = Math.max(0, this.bannerTimer - dt);
+
+    if (this.mode === 'playing') {
+      if (this.hitstopTimer > 0) {
+        this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
+      } else {
+        this.stepSimulation(dt);
+      }
+    } else {
+      // Idle showcase camera orbit on title/victory/gameover
+      for (const s of this.shrines) {
+        s.crystal.rotation.y += dt * 0.9;
+        s.halo.rotation.x += dt * 0.7;
+        s.halo.rotation.y -= dt * 0.8;
+      }
+      const angle = this.animTime * 0.22;
+      _camDesired.set(Math.sin(angle) * 18, 10.5, Math.cos(angle) * 18);
+      this.camera.position.lerp(_camDesired, 0.06);
+      this.camera.lookAt(0, 1.4, 0);
+    }
+
+    this.stepParticles(dt);
+
+    if (this.renderer) {
+      this.renderer.render(this.scene, this.camera);
+    }
+
+    this.hudEmitAccum += dt;
+    if (this.hudEmitAccum >= 0.08) {
+      this.hudEmitAccum = 0;
+      this.emitHud();
+    }
+
+    this.afterDraw();
+  };
+
+  private stepSimulation(dt: number) {
+    this.slashCooldown = Math.max(0, this.slashCooldown - dt);
+    this.dashCooldown = Math.max(0, this.dashCooldown - dt);
+    this.iframeTimer = Math.max(0, this.iframeTimer - dt);
+    this.shakeTrauma = Math.max(0, this.shakeTrauma - dt * 1.9);
+
+    if (this.comboTimer > 0) {
+      this.comboTimer -= dt;
+      if (this.comboTimer <= 0) this.combo = 1;
+    }
+
+    // 1. Player movement & dash
+    let ix = this.touchMoveX;
+    let iz = this.touchMoveZ;
+    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) iz -= 1;
+    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) iz += 1;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) ix -= 1;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) ix += 1;
+
+    _moveDir.set(ix, 0, iz);
+    if (_moveDir.lengthSq() > 0.01) {
+      _moveDir.normalize();
+      const targetYaw = Math.atan2(_moveDir.x, _moveDir.z);
+      let diff = targetYaw - this.heroYaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      this.heroYaw += diff * Math.min(1, dt * 13);
+    }
+
+    const activeDash = this.dashTimer > 0;
+    if (activeDash) {
+      this.dashTimer = Math.max(0, this.dashTimer - dt);
+      this.heroX += Math.sin(this.heroYaw) * BALANCE.playerDashSpeed * dt;
+      this.heroZ += Math.cos(this.heroYaw) * BALANCE.playerDashSpeed * dt;
+    } else if (_moveDir.lengthSq() > 0.01) {
+      this.heroX += _moveDir.x * BALANCE.playerSpeed * dt;
+      this.heroZ += _moveDir.z * BALANCE.playerSpeed * dt;
+    }
+
+    const heroRadius = Math.hypot(this.heroX, this.heroZ);
+    if (heroRadius > BALANCE.arenaRadius - 1.1) {
+      const clampScale = (BALANCE.arenaRadius - 1.1) / heroRadius;
+      this.heroX *= clampScale;
+      this.heroZ *= clampScale;
+    }
+
+    this.heroGroup.position.set(this.heroX, activeDash ? 0.14 : Math.sin(this.animTime * 9) * (_moveDir.lengthSq() > 0.1 ? 0.06 : 0.015), this.heroZ);
+    this.heroGroup.rotation.y = this.heroYaw;
+    this.heroBodyMat.emissive.setHex(this.iframeTimer > 0 ? 0x0ea5e9 : 0x000000);
+    this.heroBodyMat.emissiveIntensity = this.iframeTimer > 0 ? 0.55 : 0;
+
+    // Weapon swing & crescent arc animation
+    if (this.slashTimer > 0) {
+      this.slashTimer = Math.max(0, this.slashTimer - dt);
+      const t = 1 - this.slashTimer / 0.2;
+      this.heroWeaponPivot.rotation.y = THREE.MathUtils.lerp(-1.2, 1.35, t);
+      this.slashArcMat.opacity = Math.sin(t * Math.PI) * 0.72;
+      this.slashArcMesh.rotation.y = THREE.MathUtils.lerp(-0.4, 0.7, t);
+    } else {
+      this.heroWeaponPivot.rotation.y = THREE.MathUtils.damp(this.heroWeaponPivot.rotation.y, 0, 10, dt);
+      this.slashArcMat.opacity = 0;
+    }
+
+    // 2. Shrines purification
+    let purifiedCount = 0;
+    for (const s of this.shrines) {
+      s.crystal.rotation.y += dt * (s.purified ? 2.4 : 1.1);
+      s.halo.rotation.x += dt * 0.9;
+      s.halo.rotation.z -= dt * 1.1;
+
+      if (!s.purified) {
+        const dist = Math.hypot(this.heroX - s.x, this.heroZ - s.z);
+        if (dist <= BALANCE.shrinePurifyRadius) {
+          s.progress = Math.min(1, s.progress + dt / BALANCE.shrinePurifySeconds);
+          (s.zoneRing.material as THREE.MeshBasicMaterial).color.setHex(0x34d399);
+          (s.zoneRing.material as THREE.MeshBasicMaterial).opacity = 0.55 + s.progress * 0.35;
+          if (s.progress >= 1) {
+            s.purified = true;
+            this.score += 350 * this.level;
+            this.health = Math.min(BALANCE.playerMaxHp, this.health + 18);
+            this.persistBestScore();
+            this.audio.playShrineChime();
+            this.spawnBurst(s.x, 2.2, s.z, 28, 0.2, 1.0, 0.65, 6.5);
+            s.light.color.setHex(0x34d399);
+            (s.crystal.material as THREE.MeshPhysicalMaterial).color.setHex(0x34d399);
+            (s.crystal.material as THREE.MeshPhysicalMaterial).emissive.setHex(0x10b981);
+            this.bannerText = 'Menara Rune Dimurnikan! (+18 HP)';
+            this.bannerTimer = 2.0;
+          }
+        } else {
+          (s.zoneRing.material as THREE.MeshBasicMaterial).color.setHex(0x38bdf8);
+          (s.zoneRing.material as THREE.MeshBasicMaterial).opacity = 0.35;
+        }
+      }
+      if (s.purified) purifiedCount += 1;
+    }
+
+    // Check wave completion
+    if (purifiedCount >= this.shrines.length && this.enemies.length === 0) {
+      if (this.level < BALANCE.maxWaves) {
+        this.audio.playShrineChime();
+        this.setupWave(this.level + 1, false);
+      } else {
+        this.mode = 'victory';
+        this.persistBestScore();
+        this.audio.playVictory();
+        this.emitHud();
+      }
+      return;
+    }
+
+    // Respawn stray guardian if shrines still unpurified and all monsters slain early
+    if (purifiedCount < this.shrines.length && this.enemies.length === 0) {
+      this.bannerText = 'Masuki Lingkaran Rune untuk Memurnikan Menara!';
+      this.bannerTimer = 2.0;
+    }
+
+    // 3. Enemy AI State Machine (chase -> telegraph -> strike -> recover)
+    for (const e of this.enemies) {
+      if (e.flashTimer > 0) {
+        e.flashTimer = Math.max(0, e.flashTimer - dt);
+        e.coreMat.emissive.setHex(0xffffff);
+      } else {
+        e.coreMat.emissive.setHex(e.isBoss ? 0xea580c : 0xe11d48);
+      }
+
+      const ex = e.group.position.x;
+      const ez = e.group.position.z;
+      const dx = this.heroX - ex;
+      const dz = this.heroZ - ez;
+      const dist = Math.hypot(dx, dz) || 0.001;
+      e.group.rotation.y = Math.atan2(dx, dz);
+
+      if (e.state === 'chase') {
+        const stopDist = e.isBoss ? 2.5 : 2.1;
+        if (dist > stopDist) {
+          e.vx = (dx / dist) * e.speed;
+          e.vz = (dz / dist) * e.speed;
+        } else {
+          e.state = 'telegraph';
+          e.stateTimer = e.isBoss ? 0.55 : 0.65;
+          e.lungeX = dx / dist;
+          e.lungeZ = dz / dist;
+          e.vx = 0;
+          e.vz = 0;
+        }
+        (e.telegraphRing.material as THREE.MeshBasicMaterial).opacity = 0.14;
+        e.telegraphRing.scale.setScalar(1);
+      } else if (e.state === 'telegraph') {
+        e.stateTimer -= dt;
+        const pulse = 1 + (1 - Math.max(0, e.stateTimer) / 0.65) * 0.55;
+        e.telegraphRing.scale.setScalar(pulse);
+        (e.telegraphRing.material as THREE.MeshBasicMaterial).opacity = 0.65;
+        if (e.stateTimer <= 0) {
+          e.state = 'strike';
+          e.stateTimer = 0.24;
+          e.vx = e.lungeX * (e.isBoss ? 14.5 : 12.5);
+          e.vz = e.lungeZ * (e.isBoss ? 14.5 : 12.5);
+        }
+      } else if (e.state === 'strike') {
+        e.stateTimer -= dt;
+        if (dist < (e.isBoss ? 2.0 : 1.55) && this.iframeTimer <= 0) {
+          this.health = Math.max(0, this.health - (e.isBoss ? 22 : 14));
+          this.iframeTimer = BALANCE.hitIframes;
+          this.combo = 1;
+          this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.62);
+          this.audio.playHurt();
+          this.spawnBurst(this.heroX, 1.1, this.heroZ, 18, 1.0, 0.25, 0.2, 6.2);
+          if (this.health <= 0) {
+            this.mode = 'gameover';
+            this.persistBestScore();
+            this.emitHud();
+            return;
+          }
+        }
+        if (e.stateTimer <= 0) {
+          e.state = 'recover';
+          e.stateTimer = 0.65;
+        }
+      } else {
+        // recover & friction damping
+        e.vx *= Math.pow(0.05, dt);
+        e.vz *= Math.pow(0.05, dt);
+        e.stateTimer -= dt;
+        (e.telegraphRing.material as THREE.MeshBasicMaterial).opacity = 0.1;
+        if (e.stateTimer <= 0) e.state = 'chase';
+      }
+
+      const nx = ex + e.vx * dt;
+      const nz = ez + e.vz * dt;
+      const nr = Math.hypot(nx, nz);
+      if (nr > BALANCE.arenaRadius - 1.2) {
+        const s = (BALANCE.arenaRadius - 1.2) / nr;
+        e.group.position.x = nx * s;
+        e.group.position.z = nz * s;
+      } else {
+        e.group.position.x = nx;
+        e.group.position.z = nz;
+      }
+      e.group.position.y = Math.sin(this.animTime * 5 + e.orbitAngle) * 0.08;
+    }
+
+    // 4. Damped 3-mode camera rig + trauma shake
+    const sinY = Math.sin(this.dragYawOffset);
+    const cosY = Math.cos(this.dragYawOffset);
+    if (this.cameraPreset === 'tactical') {
+      _camDesired.set(this.heroX + sinY * 14, 18.5, this.heroZ + cosY * 14);
+    } else if (this.cameraPreset === 'cinematic') {
+      _camDesired.set(this.heroX + sinY * 8.5, 6.2, this.heroZ + cosY * 8.5);
+    } else {
+      _camDesired.set(this.heroX + sinY * 12, 11.4, this.heroZ + cosY * 12);
+    }
+
+    this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _camDesired.x, 7.5, dt);
+    this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _camDesired.y, 7.5, dt);
+    this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _camDesired.z, 7.5, dt);
+
+    const shakeMag = this.shakeTrauma * this.shakeTrauma * 0.42;
+    if (shakeMag > 0.002) {
+      this.camera.position.x += (this.rng() - 0.5) * shakeMag;
+      this.camera.position.y += (this.rng() - 0.5) * shakeMag * 0.6;
+    }
+    _camLook.set(this.heroX, 1.15, this.heroZ);
+    this.camera.lookAt(_camLook);
+  }
+
+  private stepParticles(dt: number) {
+    // Gentle ambient sanctuary motes
+    if (this.rng() < 0.35) {
+      const ang = this.rng() * Math.PI * 2;
+      const dist = this.rng() * (BALANCE.arenaRadius - 2);
+      this.spawnBurst(Math.cos(ang) * dist, 0.35, Math.sin(ang) * dist, 1, 0.25, 0.85, 1.0, 0.7);
+    }
+
+    for (let i = 0; i < this.maxParticles; i += 1) {
+      const p = this.particles[i];
+      if (!p.active) continue;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.active = false;
+        this.particlePositions[i * 3 + 1] = -20;
+      } else {
+        p.vy -= 5.8 * dt;
+        p.x += p.vx * dt;
+        p.y = Math.max(0.05, p.y + p.vy * dt);
+        p.z += p.vz * dt;
+        this.particlePositions[i * 3] = p.x;
+        this.particlePositions[i * 3 + 1] = p.y;
+        this.particlePositions[i * 3 + 2] = p.z;
+      }
+    }
+    (this.particleGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    (this.particleGeo.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+  }
+
+  dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('pointermove', this.onPointerMove);
+    window.removeEventListener('pointerup', this.onPointerUp);
+    if (this.renderer?.domElement) {
+      this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown);
+    }
+    this.audio.dispose();
+    for (const d of this.disposables) {
+      try {
+        d.dispose();
+      } catch {
+        // ignore double dispose
+      }
+    }
+    if (this.envRT) {
+      this.scene.environment = null;
+      this.envRT.dispose();
+      this.envRT = null;
+    }
+    if (this.pmrem) {
+      this.pmrem.dispose();
+      this.pmrem = null;
+    }
+    if (this.renderer) {
+      this.renderer.dispose();
+      if (this.renderer.domElement.parentNode === this.container) {
+        this.container.removeChild(this.renderer.domElement);
+      }
+      this.renderer = null;
+    }
+  }
+}`,
+  'src/App.tsx': `import { useEffect, useRef, useState } from 'react';
+import { AetherSentinelEngine, type AetherHudState, type CameraPreset } from './game/engine';
+
+declare global {
+  interface Window {
+    __nvGame?: {
+      getState: () => unknown;
+      pause: () => void;
+      resume: () => void;
+      restart: () => void;
+      toggleDebug: () => boolean;
+    };
+  }
+}
+
+export default function App() {
+  const mountRef = useRef<HTMLDivElement>(null);
+  const engineRef = useRef<AetherSentinelEngine | null>(null);
+  const [webglError, setWebglError] = useState('');
+  const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [hud, setHud] = useState<AetherHudState>({
+    mode: 'title',
+    level: 1,
+    maxLevels: 3,
+    score: 0,
+    bestScore: 0,
+    health: 100,
+    maxHealth: 100,
+    dashCharge: 1,
+    combo: 1,
+    shrinesPurified: 0,
+    shrinesTotal: 2,
+    enemiesAlive: 5,
+    cameraPreset: 'follow',
+    muted: false,
+    showDebug: false,
+    isSoftwareGl: false,
+    rendererBackend: 'WebGL',
+    fps: 60,
+    drawCalls: 0,
+    triangles: 0,
+    geometries: 0,
+    textures: 0,
+    objects: 0,
+    seed: 202604,
+    bannerText: '',
+  });
+
+  useEffect(() => {
+    const container = mountRef.current;
+    if (!container) return;
+
+    const engine = new AetherSentinelEngine(container, setHud, setWebglError);
+    engineRef.current = engine;
+    window.__nvGame = {
+      getState: () => engine.getStateSnapshot(),
+      pause: () => engine.pauseGame(),
+      resume: () => engine.resumeGame(),
+      restart: () => engine.restartGame(),
+      toggleDebug: () => engine.toggleDebug(),
+    };
+
+    const onDockKey = (e: KeyboardEvent) => {
+      if (e.code === 'KeyH') setDockCollapsed((prev) => !prev);
+    };
+    window.addEventListener('keydown', onDockKey);
+
+    return () => {
+      window.removeEventListener('keydown', onDockKey);
+      engine.dispose();
+      engineRef.current = null;
+      delete window.__nvGame;
+    };
+  }, []);
+
+  if (webglError) {
+    return (
+      <div className="w-full h-full flex flex-col items-center justify-center bg-[#070b14] text-slate-100 p-6 text-center gap-3">
+        <h2 className="text-lg font-bold text-cyan-300">WebGL Tidak Tersedia</h2>
+        <p className="text-sm text-slate-300 max-w-md">{webglError}</p>
+        <button
+          type="button"
+          onClick={() => window.location.reload()}
+          className="px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs font-semibold text-white cursor-pointer"
+        >
+          Muat Ulang Game
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="relative w-full h-full overflow-hidden bg-[#070b14] text-slate-100">
+      {/* Isolated 3D WebGL viewport container (unobstructed center) */}
+      <div ref={mountRef} className="w-full h-full" />
+
+      {/* Top HUD corners (clean solid translucent panels without blur) */}
+      <div className="pointer-events-none absolute top-3 left-3 right-3 flex items-start justify-between gap-3">
+        <div className="rounded-lg bg-slate-950/85 border border-cyan-500/30 px-3 py-2 min-w-[168px]">
+          <div className="flex items-center justify-between text-[11px] font-mono text-slate-300 mb-1">
+            <span>HP SENTINEL</span>
+            <span className="font-bold text-cyan-300 tabular-nums">
+              {hud.health}/{hud.maxHealth}
+            </span>
+          </div>
+          <div className="h-2 rounded bg-slate-800 overflow-hidden mb-2">
+            <div
+              className="h-full bg-emerald-400 transition-all"
+              style={{ width: \`\${Math.max(0, (hud.health / hud.maxHealth) * 100)}%\` }}
+            />
+          </div>
+          <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
+            <span>DASH {Math.round(hud.dashCharge * 100)}%</span>
+            <span className="text-amber-300 font-bold">COMBO x{hud.combo}</span>
+          </div>
+        </div>
+
+        <div className="rounded-lg bg-slate-950/85 border border-slate-700/80 px-3 py-2 text-right font-mono">
+          <div className="text-[11px] text-cyan-300 font-bold">
+            GELOMBANG {hud.level}/{hud.maxLevels} · RUNE {hud.shrinesPurified}/{hud.shrinesTotal}
+          </div>
+          <div className="text-sm font-bold text-white tabular-nums">SKOR {hud.score.toLocaleString()}</div>
+          <div className="text-[10px] text-slate-400 tabular-nums">
+            REKOR {hud.bestScore.toLocaleString()} · MUSUH {hud.enemiesAlive}
+          </div>
+        </div>
+      </div>
+
+      {/* Transient Wave / Objective Toast Banner */}
+      {hud.bannerText && hud.mode === 'playing' && (
+        <div className="pointer-events-none absolute top-20 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-lg bg-slate-950/90 border border-cyan-500/40 text-xs font-semibold text-cyan-200 whitespace-nowrap">
+          {hud.bannerText}
+        </div>
+      )}
+
+      {/* Debug Profiler Readout (when toggled via F3 or dock) */}
+      {hud.showDebug && (
+        <div className="pointer-events-none absolute top-24 left-3 rounded-lg bg-slate-950/90 border border-slate-700 px-2.5 py-1.5 font-mono text-[10px] text-slate-300 space-y-0.5">
+          <div>{hud.fps} FPS · {hud.isSoftwareGl ? 'Software WebGL' : hud.rendererBackend}</div>
+          <div>DrawCalls: {hud.drawCalls} · Tri: {hud.triangles.toLocaleString()}</div>
+          <div>Geo: {hud.geometries} · Tex: {hud.textures} · Seed: {hud.seed}</div>
+        </div>
+      )}
+
+      {/* Title Overlay */}
+      {hud.mode === 'title' && (
+        <div className="absolute inset-0 bg-slate-950/75 flex items-center justify-center p-4">
+          <div className="max-w-md w-full rounded-xl bg-slate-900 border border-cyan-500/40 p-6 text-center space-y-4">
+            <p className="text-[11px] font-mono uppercase tracking-widest text-cyan-300">
+              Three.js r184 · PBR + Custom GLSL + InstancedMesh
+            </p>
+            <h1 className="text-2xl font-bold tracking-tight text-white">Aether Sentinel 3D</h1>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Hadapi Shadow Golem dengan kombo Aether Halberd dan murnikan seluruh Menara Rune di arena kuno.
+            </p>
+            <div className="grid grid-cols-2 gap-2 text-left text-[11px] font-mono bg-slate-950/80 border border-slate-800 rounded-lg p-3 text-slate-300">
+              <span>WASD / Panah: Gerak</span>
+              <span>Spasi / Klik: Tebas</span>
+              <span>Shift: Aether Dash</span>
+              <span>Drag: Putar Kamera</span>
+              <span>1 / 2 / 3: Kamera</span>
+              <span>H: Lipat Dock Bawah</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => engineRef.current?.startGame()}
+              className="w-full py-2.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-sm cursor-pointer"
+            >
+              Mulai Pertempuran
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Pause / Game Over / Victory Overlays */}
+      {(hud.mode === 'paused' || hud.mode === 'gameover' || hud.mode === 'victory') && (
+        <div className="absolute inset-0 bg-slate-950/78 flex items-center justify-center p-4">
+          <div className="max-w-sm w-full rounded-xl bg-slate-900 border border-slate-700 p-6 text-center space-y-4">
+            <h2 className="text-xl font-bold text-white">
+              {hud.mode === 'paused'
+                ? 'Permainan Dijeda'
+                : hud.mode === 'victory'
+                  ? 'Sanctuary Dimurnikan!'
+                  : 'Sentinel Tumbang'}
+            </h2>
+            <p className="text-xs text-slate-300 font-mono">
+              Skor Akhir: {hud.score.toLocaleString()} · Rekor: {hud.bestScore.toLocaleString()}
+            </p>
+            <div className="flex gap-2">
+              {hud.mode === 'paused' && (
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.resumeGame()}
+                  className="flex-1 py-2.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs cursor-pointer"
+                >
+                  Lanjut
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => engineRef.current?.restartGame()}
+                className="flex-1 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer"
+              >
+                Main Lagi (R)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Touch Controls */}
+      {hud.mode === 'playing' && (
+        <div className="sm:hidden absolute bottom-16 left-3 right-3 flex items-end justify-between pointer-events-none">
+          <div className="grid grid-cols-3 gap-1 w-28 pointer-events-auto">
+            <span />
+            <button
+              type="button"
+              onPointerDown={() => engineRef.current?.setTouchMove(0, -1)}
+              onPointerUp={() => engineRef.current?.setTouchMove(0, 0)}
+              onPointerLeave={() => engineRef.current?.setTouchMove(0, 0)}
+              onPointerCancel={() => engineRef.current?.setTouchMove(0, 0)}
+              className="py-2 rounded bg-slate-900/90 border border-slate-700 text-xs font-bold"
+            >
+              ↑
+            </button>
+            <span />
+            <button
+              type="button"
+              onPointerDown={() => engineRef.current?.setTouchMove(-1, 0)}
+              onPointerUp={() => engineRef.current?.setTouchMove(0, 0)}
+              onPointerLeave={() => engineRef.current?.setTouchMove(0, 0)}
+              onPointerCancel={() => engineRef.current?.setTouchMove(0, 0)}
+              className="py-2 rounded bg-slate-900/90 border border-slate-700 text-xs font-bold"
+            >
+              ←
+            </button>
+            <button
+              type="button"
+              onPointerDown={() => engineRef.current?.setTouchMove(0, 1)}
+              onPointerUp={() => engineRef.current?.setTouchMove(0, 0)}
+              onPointerLeave={() => engineRef.current?.setTouchMove(0, 0)}
+              onPointerCancel={() => engineRef.current?.setTouchMove(0, 0)}
+              className="py-2 rounded bg-slate-900/90 border border-slate-700 text-xs font-bold"
+            >
+              ↓
+            </button>
+            <button
+              type="button"
+              onPointerDown={() => engineRef.current?.setTouchMove(1, 0)}
+              onPointerUp={() => engineRef.current?.setTouchMove(0, 0)}
+              onPointerLeave={() => engineRef.current?.setTouchMove(0, 0)}
+              onPointerCancel={() => engineRef.current?.setTouchMove(0, 0)}
+              className="py-2 rounded bg-slate-900/90 border border-slate-700 text-xs font-bold"
+            >
+              →
+            </button>
+          </div>
+          <div className="flex gap-2 pointer-events-auto">
+            <button
+              type="button"
+              onPointerDown={() => engineRef.current?.triggerDash()}
+              className="px-3 py-3 rounded-lg bg-slate-900/90 border border-cyan-500/50 text-xs font-bold text-cyan-300"
+            >
+              Dash
+            </button>
+            <button
+              type="button"
+              onPointerDown={() => engineRef.current?.triggerSlash()}
+              className="px-4 py-3 rounded-lg bg-cyan-500 text-slate-950 text-xs font-bold"
+            >
+              Serang
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Collapsible Ergonomic Bottom Control Dock (H toggle) */}
+      <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 rounded-lg bg-slate-950/90 border border-slate-700/90 px-2.5 py-1.5 text-[11px] font-mono">
+        <button
+          type="button"
+          onClick={() => setDockCollapsed((p) => !p)}
+          className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+          title="Lipat / Buka Kontrol (H)"
+        >
+          {dockCollapsed ? 'Buka Kontrol (H)' : 'Lipat (H)'}
+        </button>
+        {!dockCollapsed && (
+          <>
+            {(['follow', 'tactical', 'cinematic'] as CameraPreset[]).map((preset, idx) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => engineRef.current?.setCameraPreset(preset)}
+                className={\`px-2 py-0.5 rounded cursor-pointer \${
+                  hud.cameraPreset === preset
+                    ? 'bg-cyan-500 text-slate-950 font-bold'
+                    : 'bg-slate-800/80 text-slate-300 hover:bg-slate-700'
+                }\`}
+              >
+                {idx + 1}:{preset === 'follow' ? 'Follow' : preset === 'tactical' ? 'Taktis' : 'Sinematik'}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => engineRef.current?.toggleMute()}
+              className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+            >
+              {hud.muted ? 'Suara: OFF' : 'Suara: ON'}
+            </button>
+            <button
+              type="button"
+              onClick={() => engineRef.current?.toggleDebug()}
+              className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+            >
+              Debug
+            </button>
+            {hud.mode === 'playing' && (
+              <button
+                type="button"
+                onClick={() => engineRef.current?.togglePause()}
+                className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 cursor-pointer"
+              >
+                Jeda
+              </button>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}`,
+};
+
 export const GAME_STARTER_TEMPLATES: GameStarterTemplate[] = [
+  {
+    id: 'aether-sentinel-3d',
+    name: 'Aether Sentinel 3D',
+    category: 'Action RPG 3D',
+    genreLabel: 'Action Arena 3D · Full Three.js Skills',
+    runtime: 'threejs-3d',
+    summary: 'Game aksi 3D memaksimalkan seluruh 142 skill Three.js & GameDev: PBR RoomEnvironment, custom GLSL shader, InstancedMesh, AI telegraph, dan Web Audio.',
+    prompt: 'Bangun game dengan threejs dan maksimalkan semua skill nya',
+    skillsUsed: [
+      'threejs-game-director',
+      'threejs-gameplay-systems',
+      'threejs-aaa-graphics-builder',
+      'threejs-aaa-vfx-builder',
+      'threejs-3d-generator',
+      'threejs-image-generator',
+      'threejs-audio-generator',
+      'threejs-game-ui-designer',
+      'threejs-debug-profiler',
+      'threejs-qa-release',
+      'threejs-fundamentals',
+      'threejs-shaders',
+      'threejs-lighting',
+      'threejs-geometry',
+      'threejs-performance',
+      'threejs-physics',
+      'game-ai',
+      'game-feel',
+    ],
+    files: AETHER_SENTINEL_3D_FILES,
+  },
   {
     id: 'horror-3d-mansion',
     name: 'Rumah Gelap 3D',

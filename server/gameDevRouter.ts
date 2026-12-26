@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  discoverAwesomeGameSkills,
+  discoverUnifiedGameSkills,
   getGameSkill,
   getSkillPromptExcerpt,
   readGameDevRouterDoc,
@@ -311,10 +311,13 @@ export function routeGameDevelopmentRequest(params: {
       ? params.preferredRuntime
       : undefined;
 
-  // Ensure awesome registry is loaded and security-scanned
-  const awesomeList = discoverAwesomeGameSkills();
-  const activeAwesome = new Map<string, GameSkillRecord>(
-    awesomeList.filter((s) => s.status === 'active').map((s) => [s.id, s])
+  // Ensure unified registry (10 Three.js core + 82 Awesome GameDev + 18 CloudAI-X + 18 Full-Stack + 14 Alton47 = 142 skills) is loaded and security-scanned
+  const unifiedList = discoverUnifiedGameSkills();
+  const activeUnified = new Map<string, GameSkillRecord>(
+    unifiedList.filter((s) => s.status === 'active').map((s) => [s.id, s])
+  );
+  const maximizeSkills = /\b(maksimalkan|maximize|semua\s*skill|seluruh\s*skill|full\s*skill|all\s*skills?|aaa|92\s*skill|142\s*skill)\b/i.test(
+    lower
   );
 
   const mentionedBrowserRuntimes = detectMentionedBrowserRuntimes(prompt);
@@ -486,7 +489,7 @@ export function routeGameDevelopmentRequest(params: {
   const bindingGaps: string[] = [];
 
   const addSkill = (id: string, reason: string) => {
-    const rec = activeAwesome.get(id) ?? getGameSkill(id);
+    const rec = activeUnified.get(id) ?? getGameSkill(id);
     if (!rec || rec.status !== 'active') return;
     if (!selectedAwesomeSkills.includes(id)) {
       selectedAwesomeSkills.push(id);
@@ -507,6 +510,23 @@ export function routeGameDevelopmentRequest(params: {
       addSkill('threejs-scene-setup', 'Setup scene Three.js, kamera, renderer & resize loop');
       addSkill('threejs-materials-lighting', 'PBR materials, lighting key/fill & tone mapping');
       addSkill('threejs-gltf-loading', 'Pemuatan aset GLTF/GLB aman & disposal');
+      addSkill('threejs-fundamentals', 'Arsitektur Three.js modern (r184+), WebGL/WebGPU & cleanup lifecycle');
+      addSkill('threejs-geometry', 'Geometri prosedural, BufferGeometry, InstancedMesh & BatchedMesh');
+      addSkill('threejs-materials', 'MeshPhysicalMaterial (clearcoat/anisotropy), PBR & TSL node materials');
+      addSkill('threejs-lighting', 'Directional key light shadows, HemisphereLight & HDR RoomEnvironment IBL');
+      addSkill('threejs-shaders', 'Shader GLSL kustom & onBeforeCompile vertex/fragment hooks');
+      addSkill('threejs-animation', 'Animasi prosedural berbasis dt, keyframe, morph & skeletal blending');
+      addSkill('threejs-textures', 'CanvasTexture/DataTexture prosedural SRGBColorSpace & mipmap anisotropy');
+      addSkill('threejs-interaction', 'Raycast picking, drag/hover, kamera & input keyboard/touch');
+      addSkill('threejs-postprocessing', 'EffectComposer & post-processing selective bloom/vignette aman FPS');
+      addSkill('threejs-audio', 'Spasial AudioListener / PositionalAudio & Web Audio API SFX prosedural');
+      addSkill('threejs-physics', 'Fisika karakter, kolisi bounding/raycast, knockback & langkah tetap dt');
+      addSkill('threejs-performance', 'Guard software WebGL (fenceSync), zero-GC scratch vectors, instancing & LOD');
+      addSkill('threejs-camera', 'Kamera prospektif/ortografik, follow rig damped & transisi sudut pandang');
+      addSkill('threejs-math', 'Matematika Vector3/Quaternion/Matrix4 bebas alokasi GC per frame');
+      addSkill('threejs-core', 'Setup WebGL context aman, resize observer & antarmuka renderer bersih');
+      addSkill('alton47-threejs-shaders', 'Pola shader GLSL fresnel, dissolve & wave ripple untuk VFX 3D');
+      addSkill('alton47-threejs-lighting', 'Penyetelan bias shadow (-0.0005), frustum ketat & pencahayaan 3-titik');
       addSkill('shader-programming', 'Shader visual dinamis, glow & visual flair');
       addSkill('camera-systems', 'Kamera 3D follow, orbit, damping, shake & batas arena');
       addSkill('game-visuals', 'Komposisi grafis 3D, kedalaman fog, kontras & atmosfer');
@@ -632,12 +652,23 @@ export function routeGameDevelopmentRequest(params: {
     if (/\b(camera|kamera|follow|orbit|shake|zoom)\b/i.test(lower) || engine === 'threejs' || dimension === '3d') {
       addSkill('camera-systems', 'Kamera follow, lookahead, damping & batas arena');
     }
-    if (/\b(ai|enemy|musuh|monster|patrol|chase|npc|boss|behavior\s*tree)\b/i.test(lower)) {
-      if (/\bbehavior\s*tree|utility\s*ai|blackboard\b/i.test(lower)) {
-        addSkill('ai-behavior-trees-utility-ai', 'Arsitektur Behavior Tree / Utility AI');
-      } else {
-        addSkill('game-ai', 'State machine musuh, persepsi, patrol & combat AI');
+    if (/\b(ai|enemy|musuh|monster|patrol|chase|npc|boss|behavior\s*tree)\b/i.test(lower) || engine === 'threejs' || maximizeSkills) {
+      if (/\bbehavior\s*tree|utility\s*ai|blackboard\b/i.test(lower) || maximizeSkills) {
+        addSkill('ai-behavior-trees-utility-ai', 'Arsitektur Behavior Tree / Utility AI & state patrol-telegraph-strike');
       }
+      addSkill('game-ai', 'State machine musuh, persepsi, patrol, telegraph serangan & combat AI');
+    }
+    if (/\b(physics|fisika|kolisi|collision|knockback|dash|gravity|gravitasi)\b/i.test(lower) || engine === 'threejs' || maximizeSkills) {
+      addSkill('physics-tuning', 'Penyetelan dt tetap, knockback, akselerasi, friction & kolisi presisi');
+    }
+    if (/\b(input|kontrol|touch|mobile|gamepad|mouse|keyboard)\b/i.test(lower) || engine === 'threejs' || maximizeSkills) {
+      addSkill('input-systems', 'Input multi-modal keyboard + mouse + touch mobile responsif');
+    }
+    if (/\b(asset|aset|model|prop|sprite|texture|tekstur|prosedural)\b/i.test(lower) || engine === 'threejs' || maximizeSkills) {
+      addSkill('create-game-assets', 'Pembuatan aset komposit multi-part & tekstur prosedural bebas 404');
+    }
+    if (/\b(perf|performa|fps|optimi|instancing|draw\s*call|webgl)\b/i.test(lower) || engine === 'threejs' || maximizeSkills) {
+      addSkill('performance-optimization', 'Audit draw call, InstancedMesh, zero-GC & guard software WebGL');
     }
     if (/\b(audio|suara|musik|sfx|sound|footstep|langkah)\b/i.test(lower) || engine === 'threejs' || dimension === '3d') {
       addSkill('audio-design', 'Desain audio SFX, ambience & ducking tanpa broken asset');
@@ -663,6 +694,17 @@ export function routeGameDevelopmentRequest(params: {
     if (engine === 'threejs' || engine === 'phaser' || engine === 'pixijs' || engine === 'canvas-2d') {
       addSkill('web-game-playtest', 'Playtest kontrol keyboard/touch, restart & zero console error');
     }
+    if (maximizeSkills || engine === 'threejs') {
+      addSkill('threejs-controls', 'Kontrol kamera Orbit/Follow adaptif tanpa drift');
+      addSkill('threejs-geometries', 'Composing Extrude/Lathe/Tube & BufferGeometry presisi');
+      addSkill('threejs-lights', 'Hierarki Ambient/Hemisphere/Directional/Point light');
+      addSkill('threejs-objects', 'Grup hierarki y=0 pivot, InstancedMesh & radial contact shadow');
+      addSkill('threejs-renderers', 'ACESFilmicToneMapping, SRGBColorSpace & software WebGL fenceSync');
+      addSkill('threejs-scenes', 'Composing FogExp2, RoomEnvironment & outdoor perimeter');
+      addSkill('fullstack-threejs-materials', 'Clearcoat, roughness contrast >= 0.25 & custom GLSL hooks');
+      addSkill('threejs-labels', 'Label HUD & marker progres tak menghalangi pusat viewport');
+      addSkill('threejs-asset-pipeline', 'Disposisi resource GPU, tekstur & listener bersih tanpa leak');
+    }
   }
 
   // Document known engine-skill gaps honestly per routing-table.md
@@ -673,8 +715,9 @@ export function routeGameDevelopmentRequest(params: {
     bindingGaps.push('Unity 2D memakai unity-physics + unity-tilemap-2d (tidak ada skill unity-2d-movement terpisah).');
   }
 
-  // Keep bounded selection (max 16 awesome skills for comprehensive coverage)
-  const boundedAwesome = selectedAwesomeSkills.slice(0, 16);
+  // Keep bounded selection (up to 48 skills when maximizing Three.js/full-skill builds, 16 otherwise)
+  const selectionCap = engine === 'threejs' || maximizeSkills ? 48 : 16;
+  const boundedAwesome = selectedAwesomeSkills.slice(0, selectionCap);
   const toolchain = checkNativeGameToolchainAvailability(engine);
 
   const routerRaw = readGameDevRouterDoc('SKILL.md') || '';
@@ -702,15 +745,15 @@ export function routeGameDevelopmentRequest(params: {
     toolchain,
     gameLoopStages: createElevenStageGameLoop(toolchain.sandboxExecutable),
     routerExcerpt,
-    totalSkillsAvailable: 92,
-    activeSkillsAvailable: 92,
+    totalSkillsAvailable: unifiedList.length,
+    activeSkillsAvailable: activeUnified.size,
   };
 }
 
-export function buildAwesomeSkillsPromptSection(route: SmartGameRouteResult, maxSkills = 8): string {
+export function buildAwesomeSkillsPromptSection(route: SmartGameRouteResult, maxSkills = 24): string {
   const chosen = route.selectedAwesomeSkills.slice(0, maxSkills);
   const lines = chosen.map((id) => {
-    const excerpt = getSkillPromptExcerpt(id, 260);
+    const excerpt = getSkillPromptExcerpt(id, 240);
     const reason = route.skillReasons[id] || '';
     return excerpt
       ? `### GameDev Skill: ${id}${reason ? ` (${reason})` : ''}\n${excerpt}`
@@ -730,7 +773,7 @@ export function buildAwesomeSkillsPromptSection(route: SmartGameRouteResult, max
 
   return `SMART GAMEDEV ROUTER DECISION:
 - Dimension: ${route.dimension.toUpperCase()} | Engine: ${route.engineLabel} (via ${route.engineSource}) | Language: ${route.language} | Platform: ${route.platform}${multiLine}
-- Total Unified GameDev Skills: ${route.totalSkillsAvailable}/${route.activeSkillsAvailable} active (10 Three.js core + 82 specialist)
+- Total Unified GameDev Skills: ${route.totalSkillsAvailable}/${route.activeSkillsAvailable} active (10 Three.js Sandbox + 82 Awesome Gamedev + 18 CloudAI-X + 18 Full-Stack + 14 Alton47)
 - Runtime Truth: ${runtimeTruth}${gapNote}
 - 11-Stage Game Loop: ${route.gameLoopStages.map((s) => `${s.step}.${s.id}`).join(' -> ')}
 

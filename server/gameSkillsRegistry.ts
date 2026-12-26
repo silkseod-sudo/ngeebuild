@@ -24,6 +24,33 @@ export const AWESOME_GAMEDEV_PACK_VERSION = '1.0.0-2edd54a';
 export const AWESOME_GAMEDEV_SOURCE_COMMIT = '2edd54a2af7234030770e862b155057df79988be';
 export const AWESOME_GAMEDEV_LICENSE = 'Apache-2.0';
 
+export const CLOUDAI_THREEJS_ROOT = path.resolve(
+  __dirname,
+  '../game-skills/cloudai-threejs-skills'
+);
+export const CLOUDAI_THREEJS_SKILLS_ROOT = path.join(CLOUDAI_THREEJS_ROOT, 'skills');
+export const CLOUDAI_THREEJS_PACK_NAME = 'cloudai-x/threejs-skills';
+export const CLOUDAI_THREEJS_PACK_VERSION = '1.0.0-9dd1234';
+export const CLOUDAI_THREEJS_SOURCE_COMMIT = '9dd1234d3a3bbc23be6d0d46bce63c2962b940c6';
+
+export const FULLSTACK_THREEJS_ROOT = path.resolve(
+  __dirname,
+  '../game-skills/fullstack-threejs-skills'
+);
+export const FULLSTACK_THREEJS_SKILLS_ROOT = path.join(FULLSTACK_THREEJS_ROOT, 'skills');
+export const FULLSTACK_THREEJS_PACK_NAME = 'full-stack-skills/threejs-skills';
+export const FULLSTACK_THREEJS_PACK_VERSION = '1.0.0-b5e42f3';
+export const FULLSTACK_THREEJS_SOURCE_COMMIT = 'b5e42f31124a564780e3eb2c151d983590021cef';
+
+export const ALTON47_THREEJS_ROOT = path.resolve(
+  __dirname,
+  '../game-skills/alton47-threejs-skills'
+);
+export const ALTON47_THREEJS_SKILLS_ROOT = path.join(ALTON47_THREEJS_ROOT, 'skills');
+export const ALTON47_THREEJS_PACK_NAME = 'alton47/threejs-skills';
+export const ALTON47_THREEJS_PACK_VERSION = '1.0.0-7b8e256';
+export const ALTON47_THREEJS_SOURCE_COMMIT = '7b8e25638cff83a6be4926d8f05001022cc80ac3';
+
 export const EXPECTED_GAME_SKILL_IDS = [
   'threejs-game-director',
   'threejs-gameplay-systems',
@@ -39,7 +66,12 @@ export const EXPECTED_GAME_SKILL_IDS = [
 
 export type GameSkillId = (typeof EXPECTED_GAME_SKILL_IDS)[number];
 
-export type GameSkillPackId = 'threejs-game-skills' | 'awesome-gamedev-agent-skills';
+export type GameSkillPackId =
+  | 'threejs-game-skills'
+  | 'awesome-gamedev-agent-skills'
+  | 'cloudai-threejs-skills'
+  | 'fullstack-threejs-skills'
+  | 'alton47-threejs-skills';
 
 export interface SkillSecurityFinding {
   severity: 'info' | 'warning' | 'critical';
@@ -105,6 +137,9 @@ const CATEGORY_PHASE_LABELS: Record<string, string> = {
   ebitengine: 'Ebitengine (Go)',
   'other-engines': 'Engine Specialist',
   workflows: 'Production Workflow',
+  'threejs-r188-cloudai': 'Three.js r188 · CloudAI-X',
+  'threejs-api-fullstack': 'Three.js API · Full-Stack',
+  'threejs-pro-alton47': 'Three.js Shaders/Physics · Alton47',
 };
 
 const SECURITY_RULES: Array<{
@@ -152,9 +187,15 @@ const SECURITY_RULES: Array<{
 // Runtime registry state (explicit activation after security scan)
 const threejsSkillRegistry = new Map<string, GameSkillRecord>();
 const awesomeSkillRegistry = new Map<string, GameSkillRecord>();
+const cloudaiSkillRegistry = new Map<string, GameSkillRecord>();
+const fullstackSkillRegistry = new Map<string, GameSkillRecord>();
+const alton47SkillRegistry = new Map<string, GameSkillRecord>();
 const skillDirIndex = new Map<string, string>();
 let threejsInitialized = false;
 let awesomeInitialized = false;
+let cloudaiInitialized = false;
+let fullstackInitialized = false;
+let alton47Initialized = false;
 
 export function parseSkillFrontmatter(markdown: string): {
   name: string;
@@ -548,16 +589,157 @@ export function discoverAwesomeGameSkills(forceRescan = false): GameSkillRecord[
   return Array.from(awesomeSkillRegistry.values());
 }
 
+function collectPackSkillDirs(skillsRoot: string): Array<{ rawId: string; skillDir: string }> {
+  if (!fs.existsSync(skillsRoot)) return [];
+  return fs
+    .readdirSync(skillsRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
+    .map((entry) => ({
+      rawId: entry.name,
+      skillDir: path.join(skillsRoot, entry.name),
+    }))
+    .filter((item) => fs.existsSync(path.join(item.skillDir, 'SKILL.md')))
+    .sort((a, b) => a.rawId.localeCompare(b.rawId));
+}
+
+export function discoverCloudAiThreejsSkills(forceRescan = false): GameSkillRecord[] {
+  if (cloudaiInitialized && !forceRescan) {
+    return Array.from(cloudaiSkillRegistry.values());
+  }
+  if (!threejsInitialized || forceRescan) discoverGameSkills(forceRescan);
+  if (!awesomeInitialized || forceRescan) discoverAwesomeGameSkills(forceRescan);
+
+  const previousStatus = new Map<string, GameSkillRecord['status']>();
+  for (const [id, rec] of cloudaiSkillRegistry.entries()) {
+    previousStatus.set(id, rec.status);
+  }
+  cloudaiSkillRegistry.clear();
+
+  for (const item of collectPackSkillDirs(CLOUDAI_THREEJS_SKILLS_ROOT)) {
+    const skillId =
+      threejsSkillRegistry.has(item.rawId) || awesomeSkillRegistry.has(item.rawId)
+        ? `cloudai-${item.rawId}`
+        : item.rawId;
+    const rec = buildSkillRecord({
+      skillId,
+      skillDir: item.skillDir,
+      relativeDir: `cloudai-threejs-skills/skills/${item.rawId}`,
+      packId: 'cloudai-threejs-skills',
+      packVersion: CLOUDAI_THREEJS_PACK_VERSION,
+      category: 'threejs-r188-cloudai',
+      license: 'MIT',
+      priority: 96,
+      previousStatus: previousStatus.get(skillId),
+    });
+    if (!rec) continue;
+    cloudaiSkillRegistry.set(skillId, rec);
+    skillDirIndex.set(skillId, item.skillDir);
+  }
+
+  cloudaiInitialized = true;
+  return Array.from(cloudaiSkillRegistry.values());
+}
+
+export function discoverFullstackThreejsSkills(forceRescan = false): GameSkillRecord[] {
+  if (fullstackInitialized && !forceRescan) {
+    return Array.from(fullstackSkillRegistry.values());
+  }
+  if (!cloudaiInitialized || forceRescan) discoverCloudAiThreejsSkills(forceRescan);
+
+  const previousStatus = new Map<string, GameSkillRecord['status']>();
+  for (const [id, rec] of fullstackSkillRegistry.entries()) {
+    previousStatus.set(id, rec.status);
+  }
+  fullstackSkillRegistry.clear();
+
+  for (const item of collectPackSkillDirs(FULLSTACK_THREEJS_SKILLS_ROOT)) {
+    const hasCollision =
+      threejsSkillRegistry.has(item.rawId) ||
+      awesomeSkillRegistry.has(item.rawId) ||
+      cloudaiSkillRegistry.has(item.rawId);
+    const skillId = hasCollision ? `fullstack-${item.rawId}` : item.rawId;
+    const rec = buildSkillRecord({
+      skillId,
+      skillDir: item.skillDir,
+      relativeDir: `fullstack-threejs-skills/skills/${item.rawId}`,
+      packId: 'fullstack-threejs-skills',
+      packVersion: FULLSTACK_THREEJS_PACK_VERSION,
+      category: 'threejs-api-fullstack',
+      license: 'Apache-2.0',
+      priority: 94,
+      previousStatus: previousStatus.get(skillId),
+    });
+    if (!rec) continue;
+    fullstackSkillRegistry.set(skillId, rec);
+    skillDirIndex.set(skillId, item.skillDir);
+  }
+
+  fullstackInitialized = true;
+  return Array.from(fullstackSkillRegistry.values());
+}
+
+export function discoverAlton47ThreejsSkills(forceRescan = false): GameSkillRecord[] {
+  if (alton47Initialized && !forceRescan) {
+    return Array.from(alton47SkillRegistry.values());
+  }
+  if (!fullstackInitialized || forceRescan) discoverFullstackThreejsSkills(forceRescan);
+
+  const previousStatus = new Map<string, GameSkillRecord['status']>();
+  for (const [id, rec] of alton47SkillRegistry.entries()) {
+    previousStatus.set(id, rec.status);
+  }
+  alton47SkillRegistry.clear();
+
+  for (const item of collectPackSkillDirs(ALTON47_THREEJS_SKILLS_ROOT)) {
+    const hasCollision =
+      threejsSkillRegistry.has(item.rawId) ||
+      awesomeSkillRegistry.has(item.rawId) ||
+      cloudaiSkillRegistry.has(item.rawId) ||
+      fullstackSkillRegistry.has(item.rawId);
+    const skillId = hasCollision ? `alton47-${item.rawId}` : item.rawId;
+    const rec = buildSkillRecord({
+      skillId,
+      skillDir: item.skillDir,
+      relativeDir: `alton47-threejs-skills/skills/${item.rawId}`,
+      packId: 'alton47-threejs-skills',
+      packVersion: ALTON47_THREEJS_PACK_VERSION,
+      category: 'threejs-pro-alton47',
+      license: 'MIT',
+      priority: 92,
+      previousStatus: previousStatus.get(skillId),
+    });
+    if (!rec) continue;
+    alton47SkillRegistry.set(skillId, rec);
+    skillDirIndex.set(skillId, item.skillDir);
+  }
+
+  alton47Initialized = true;
+  return Array.from(alton47SkillRegistry.values());
+}
+
 export function discoverUnifiedGameSkills(forceRescan = false): GameSkillRecord[] {
   const primary = discoverGameSkills(forceRescan);
   const awesome = discoverAwesomeGameSkills(forceRescan);
-  return [...primary, ...awesome];
+  const cloudai = discoverCloudAiThreejsSkills(forceRescan);
+  const fullstack = discoverFullstackThreejsSkills(forceRescan);
+  const alton47 = discoverAlton47ThreejsSkills(forceRescan);
+  return [...primary, ...awesome, ...cloudai, ...fullstack, ...alton47];
 }
 
 export function getGameSkill(skillId: string): GameSkillRecord | null {
   if (!threejsInitialized) discoverGameSkills();
   if (!awesomeInitialized) discoverAwesomeGameSkills();
-  return threejsSkillRegistry.get(skillId) ?? awesomeSkillRegistry.get(skillId) ?? null;
+  if (!cloudaiInitialized) discoverCloudAiThreejsSkills();
+  if (!fullstackInitialized) discoverFullstackThreejsSkills();
+  if (!alton47Initialized) discoverAlton47ThreejsSkills();
+  return (
+    threejsSkillRegistry.get(skillId) ??
+    cloudaiSkillRegistry.get(skillId) ??
+    fullstackSkillRegistry.get(skillId) ??
+    alton47SkillRegistry.get(skillId) ??
+    awesomeSkillRegistry.get(skillId) ??
+    null
+  );
 }
 
 export function setGameSkillEnabled(
@@ -580,8 +762,7 @@ export function setGameSkillEnabled(
 
 export function readGameSkillFile(skillId: string, relativePath = 'SKILL.md'): string | null {
   if (!/^[a-z0-9-]+$/i.test(skillId)) return null;
-  if (!threejsInitialized) discoverGameSkills();
-  if (!awesomeInitialized) discoverAwesomeGameSkills();
+  if (!alton47Initialized) discoverUnifiedGameSkills();
 
   const skillDir =
     skillDirIndex.get(skillId) ?? ensureSafeChildPath(GAME_SKILLS_ROOT, skillId);
@@ -643,7 +824,10 @@ export function getAwesomeGameSkillPackSummary() {
 export function getUnifiedGameSkillPackSummary() {
   const primary = discoverGameSkills();
   const awesome = discoverAwesomeGameSkills();
-  const combined = [...primary, ...awesome];
+  const cloudai = discoverCloudAiThreejsSkills();
+  const fullstack = discoverFullstackThreejsSkills();
+  const alton47 = discoverAlton47ThreejsSkills();
+  const combined = [...primary, ...awesome, ...cloudai, ...fullstack, ...alton47];
   const categories: Record<string, number> = {};
   for (const s of combined) {
     categories[s.category] = (categories[s.category] || 0) + 1;
@@ -654,6 +838,9 @@ export function getUnifiedGameSkillPackSummary() {
     blockedSkills: combined.filter((s) => s.status === 'blocked').length,
     threejsPackCount: primary.length,
     awesomePackCount: awesome.length,
+    cloudaiThreejsCount: cloudai.length,
+    fullstackThreejsCount: fullstack.length,
+    alton47ThreejsCount: alton47.length,
     routerReady: fs.existsSync(path.join(AWESOME_GAMEDEV_ROUTER_ROOT, 'SKILL.md')),
     licensePresent: fs.existsSync(path.join(AWESOME_GAMEDEV_ROOT, 'LICENSE')),
     categories,
@@ -664,6 +851,10 @@ export function getUnifiedGameSkillPackSummary() {
 export function getGameSkillPackSummary() {
   const skills = discoverGameSkills();
   const awesome = getAwesomeGameSkillPackSummary();
+  const cloudai = discoverCloudAiThreejsSkills();
+  const fullstack = discoverFullstackThreejsSkills();
+  const alton47 = discoverAlton47ThreejsSkills();
+  const combined = [...skills, ...awesome.skills, ...cloudai, ...fullstack, ...alton47];
   return {
     packName: 'majidmanzarpour/threejs-game-skills',
     packVersion: GAME_SKILLS_PACK_VERSION,
@@ -674,8 +865,8 @@ export function getGameSkillPackSummary() {
     expectedCount: EXPECTED_GAME_SKILL_IDS.length,
     allExpectedPresent: EXPECTED_GAME_SKILL_IDS.every((id) => skills.some((s) => s.id === id)),
     skills,
-    combinedTotalSkills: skills.length + awesome.totalSkills,
-    combinedActiveSkills: skills.filter((s) => s.status === 'active').length + awesome.activeSkills,
+    combinedTotalSkills: combined.length,
+    combinedActiveSkills: combined.filter((s) => s.status === 'active').length,
     awesomePack: {
       packName: awesome.packName,
       packVersion: awesome.packVersion,
@@ -690,6 +881,32 @@ export function getGameSkillPackSummary() {
       allExpectedPresent: awesome.allExpectedPresent,
       categories: awesome.categories,
     },
+    threejsCommunityPacks: [
+      {
+        packId: 'cloudai-threejs-skills',
+        packName: CLOUDAI_THREEJS_PACK_NAME,
+        sourceCommit: CLOUDAI_THREEJS_SOURCE_COMMIT,
+        license: 'MIT',
+        totalSkills: cloudai.length,
+        activeSkills: cloudai.filter((s) => s.status === 'active').length,
+      },
+      {
+        packId: 'fullstack-threejs-skills',
+        packName: FULLSTACK_THREEJS_PACK_NAME,
+        sourceCommit: FULLSTACK_THREEJS_SOURCE_COMMIT,
+        license: 'Apache-2.0',
+        totalSkills: fullstack.length,
+        activeSkills: fullstack.filter((s) => s.status === 'active').length,
+      },
+      {
+        packId: 'alton47-threejs-skills',
+        packName: ALTON47_THREEJS_PACK_NAME,
+        sourceCommit: ALTON47_THREEJS_SOURCE_COMMIT,
+        license: 'MIT',
+        totalSkills: alton47.length,
+        activeSkills: alton47.filter((s) => s.status === 'active').length,
+      },
+    ],
   };
 }
 

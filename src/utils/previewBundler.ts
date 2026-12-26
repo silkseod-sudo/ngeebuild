@@ -278,17 +278,45 @@ function buildBridgeScript(): string {
     return cachedWebglProbe;
   }
 
+  function findPrimaryCanvas() {
+    var list = document.querySelectorAll('canvas');
+    if (!list || list.length === 0) return null;
+    for (var i = 0; i < list.length; i++) {
+      var c = list[i];
+      var m = canvasContextMap ? canvasContextMap.get(c) : null;
+      if (m && m.isWebgl && c.width > 0 && c.height > 0) return c;
+    }
+    for (var j = 0; j < list.length; j++) {
+      if (list[j].width > 0 && list[j].height > 0) return list[j];
+    }
+    return list[0];
+  }
+
   try {
     if (canvasContextMap && HTMLCanvasElement && HTMLCanvasElement.prototype && !HTMLCanvasElement.prototype.__nvWebglPatched) {
       var origGetContext = HTMLCanvasElement.prototype.getContext;
       HTMLCanvasElement.prototype.getContext = function(contextType, contextAttrs) {
-        var ctx = origGetContext.call(this, contextType, contextAttrs);
+        var ctx = null;
+        var normType = typeof contextType === 'string' ? contextType.toLowerCase() : '';
+        var wantsGl = normType === 'webgl2' || normType === 'webgl' || normType === 'experimental-webgl';
+        ctx = origGetContext.call(this, contextType, contextAttrs);
+        if (!ctx && wantsGl) {
+          var relaxed = Object.assign({}, contextAttrs || {}, {
+            failIfMajorPerformanceCaveat: false,
+            powerPreference: 'default',
+            antialias: false
+          });
+          try { ctx = origGetContext.call(this, contextType, relaxed); } catch (e) {}
+          if (!ctx && normType === 'webgl2') {
+            try { ctx = origGetContext.call(this, 'webgl', relaxed); } catch (e) {}
+          }
+        }
         if (ctx && typeof contextType === 'string') {
-          var normalized = contextType.toLowerCase();
+          var normalized = normType;
           var prev = canvasContextMap.get(this);
           if (!prev) {
-            var isGl2 = normalized === 'webgl2';
-            var isGl1 = normalized === 'webgl' || normalized === 'experimental-webgl';
+            var isGl2 = typeof WebGL2RenderingContext !== 'undefined' && ctx instanceof WebGL2RenderingContext;
+            var isGl1 = !isGl2 && (normalized === 'webgl2' || normalized === 'webgl' || normalized === 'experimental-webgl');
             var meta = {
               type: normalized,
               context: ctx,
@@ -326,16 +354,16 @@ function buildBridgeScript(): string {
   } catch (e) {}
 
   window.__nvWebglStatus = function() {
-    var canvas = document.querySelector('canvas');
+    var canvas = findPrimaryCanvas();
     var meta = (canvas && canvasContextMap) ? canvasContextMap.get(canvas) : null;
-    var probe = probeWebglSupport();
+    var probe = (meta && meta.isWebgl) ? null : probeWebglSupport();
     return {
       canvasFound: Boolean(canvas),
       hasWebgl: Boolean(meta ? meta.isWebgl : false),
-      webglVersion: meta ? meta.version : probe.version,
-      webglRenderer: (meta && meta.renderer) || probe.renderer,
+      webglVersion: meta && meta.isWebgl ? meta.version : (probe ? probe.version : 'None'),
+      webglRenderer: (meta && meta.renderer) || (probe && probe.renderer),
       webglContextLost: Boolean(meta && meta.lost),
-      webglSupported: probe.supported
+      webglSupported: meta && meta.isWebgl ? true : (probe ? probe.supported : false)
     };
   };
 
@@ -356,7 +384,7 @@ function buildBridgeScript(): string {
   }
 
   function sampleCanvasMetrics(includePixels) {
-    var canvas = document.querySelector('canvas');
+    var canvas = findPrimaryCanvas();
     var hook = window.__nvGame || window.__GAME_TEST__;
     var state = {};
     if (hook && typeof hook.getState === 'function') {
@@ -365,15 +393,17 @@ function buildBridgeScript(): string {
     var width = canvas ? canvas.width : 0;
     var height = canvas ? canvas.height : 0;
     var meta = (canvas && canvasContextMap) ? canvasContextMap.get(canvas) : null;
-    var hasWebgl = Boolean(meta && meta.isWebgl);
-    var webglVersion = meta && meta.isWebgl ? meta.version : 'None';
+    var hasWebgl = Boolean((meta && meta.isWebgl) || state.hasWebgl);
+    var webglVersion = meta && meta.isWebgl
+      ? meta.version
+      : (state.webglVersion && state.webglVersion !== 'None' ? state.webglVersion : 'None');
     var webglRenderer = meta && meta.renderer ? meta.renderer : undefined;
-    var webglContextLost = Boolean(meta && meta.lost);
-    var probe = (includePixels || !canvas) ? probeWebglSupport() : cachedWebglProbe;
+    var webglContextLost = Boolean((meta && meta.lost) || state.contextLost);
+    var probe = includePixels && !hasWebgl ? probeWebglSupport() : cachedWebglProbe;
     if (!webglRenderer && probe && probe.renderer && (hasWebgl || !canvas)) {
       webglRenderer = probe.renderer;
     }
-    if (canvas && !meta && width > 0 && height > 0 && includePixels) {
+    if (canvas && !meta && width > 0 && height > 0 && includePixels && !state.hasWebgl) {
       // Only check without mutating uninitialized canvas contexts via probe metadata
       hasWebgl = false;
     }

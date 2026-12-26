@@ -71,6 +71,9 @@ export interface UnifiedGameSkillsSummary {
   totalSkills: number;
   threejsSkillsCount: number;
   awesomeSkillsCount: number;
+  cloudaiThreejsCount: number;
+  fullstackThreejsCount: number;
+  alton47ThreejsCount: number;
   allActive: boolean;
   skillsByCategory: Record<string, number>;
   activeCatalog: Array<{ id: string; name: string; packId: string; category: string }>;
@@ -104,7 +107,7 @@ export interface GameDirectorPlan {
 }
 
 const GAME_INTENT_REGEX =
-  /\b(game|permainan|gim|three\.?js|phaser|pixi\.?js|godot|unity|unreal|bevy|ebitengine|defold|love2d|pygame|roblox|webgl|grafis\s+3d|3d\s+grafis|3d\s+(?:game|horror|racing|adventure|shooter|fps|tps|rpg|world|puzzle|survival|platformer)|2d\s+(?:game|platformer|arcade|shooter|puzzle)|horror\s+3d|balapan|racing|drift|fps|tps|shooter|tembak|survival|bertahan\s+hidup|rpg|quest|dungeon|monster\s+ai|enemy\s+ai|endless\s+runner|platformer|open[- ]world|multiplayer|arcade|puzzle|simulasi\s+3d|flappy|snake|tetris|roguelike|tower\s+defense|inventory|boss\s+fight|npc|checkpoint|level\s+\d|build\s+game|bikin\s+game|membuat\s+game|92\s*skill|semua\s*skill|seluruh\s*skill|skill\s*game)\b/i;
+  /\b(game|permainan|gim|three\.?js|phaser|pixi\.?js|godot|unity|unreal|bevy|ebitengine|defold|love2d|pygame|roblox|webgl|grafis\s+3d|3d\s+grafis|3d\s+(?:game|horror|racing|adventure|shooter|fps|tps|rpg|world|puzzle|survival|platformer)|2d\s+(?:game|platformer|arcade|shooter|puzzle)|horror\s+3d|balapan|racing|drift|fps|tps|shooter|tembak|survival|bertahan\s+hidup|rpg|quest|dungeon|monster\s+ai|enemy\s+ai|endless\s+runner|platformer|open[- ]world|multiplayer|arcade|puzzle|simulasi\s+3d|flappy|snake|tetris|roguelike|tower\s+defense|inventory|boss\s+fight|npc|checkpoint|level\s+\d|build\s+game|bikin\s+game|membuat\s+game|92\s*skill|142\s*skill|semua\s*skill|seluruh\s*skill|maksimalkan.*skill|skill\s*game)\b/i;
 
 const GENRE_RULES: Array<{
   genre: GameGenre;
@@ -323,7 +326,7 @@ export function classifyGameRequest(
   }
 
   const isAaa =
-    /\b(aaa|premium|polis|polished|high[- ]fidelity|realistic|realistis|grafis\s+tinggi|kompleks|lengkap|5\s+level|multi[- ]?level|boss|shadow|bloom|vfx|shader|pbr)\b/i.test(
+    /\b(aaa|premium|polis|polished|high[- ]fidelity|realistic|realistis|grafis\s+tinggi|kompleks|lengkap|5\s+level|multi[- ]?level|boss|shadow|bloom|vfx|shader|pbr|maksimalkan|maximize|semua\s*skill|seluruh\s*skill|full\s*skill|all\s*skills?|92\s*skill|142\s*skill)\b/i.test(
       lower
     ) || matched.systems.length >= 6;
   const isProto = /\b(sederhana|simple|mini|cepat|quick|prototype|prototipe)\b/i.test(lower);
@@ -624,6 +627,9 @@ export function buildGameDirectorPlan(params: {
     totalSkills: unified.totalSkills,
     threejsSkillsCount: unified.threejsPackCount,
     awesomeSkillsCount: unified.awesomePackCount,
+    cloudaiThreejsCount: unified.cloudaiThreejsCount,
+    fullstackThreejsCount: unified.fullstackThreejsCount,
+    alton47ThreejsCount: unified.alton47ThreejsCount,
     allActive: unified.activeSkills === unified.totalSkills,
     skillsByCategory: categories,
     activeCatalog: allSkills.map((s) => ({
@@ -678,7 +684,7 @@ export function buildGameDirectorSystemInstruction(
   hasExistingFiles: boolean
 ): string {
   const skillsForPrompt = plan.selectedSkills;
-  const perSkillBudget = hasExistingFiles ? 180 : 260;
+  const perSkillBudget = hasExistingFiles ? 240 : 480;
   const skillExcerpts = skillsForPrompt
     .map((id) => {
       const excerpt = getSkillPromptExcerpt(id, perSkillBudget);
@@ -710,7 +716,7 @@ export function buildGameDirectorSystemInstruction(
   - Dedicated isolated runtime adapters (only create what is requested, clean dispose()/destroy() on switch/unmount):
     * Three.js r184 (WebGL 3D): import * as THREE from 'three'; + RoomEnvironment + PMREMGenerator + ACESFilmicToneMapping + SRGBColorSpace + composite THREE.Group models + software WebGL guard + dispose().
     * Phaser 3.90 (2D Physics): import * as Phaser from 'phaser'; with Phaser.AUTO, Scale.RESIZE, arcade physics, procedural textures (no 404), and game.destroy(true) on unmount.
-    * PixiJS v8 (2D WebGL VFX): import { Application, Container, Graphics, Text } from 'pixi.js'; with async await app.init({ resizeTo: container }), additive particles, clamped dt <= 0.05, and app.destroy(true, { children: true }).
+    * PixiJS v8 (2D WebGL VFX): import { Application, Container, Graphics, Text } from 'pixi.js'; with progressive async init (try preference:'webgl' + failIfMajorPerformanceCaveat:false + autoDensity:true + resolution:Math.min(dpr,2), fallback WebGL1 antialias:false, then 'webgpu', then 'canvas' so it never bricks on software/no-WebGL GPUs), webglcontextlost/restored handlers, ResizeObserver, additive particles, clamped dt <= 0.05, and app.destroy(true, { children: true }).
     * HTML5 Canvas 2D (High-DPI Retro/Arcade): DPR-scaled crisp canvas, fixed/clamped dt <= 0.05, parallax, particles, screen shake, procedural visuals, and listener cleanup.
   - Provide a clean runtime switcher bar in src/App.tsx so players can seamlessly switch between runtimes with clean lifecycle teardown (zero duplicate canvases, zero memory leaks, zero backdrop-blur over WebGL).
   - Implement shared seeded mulberry32 RNG, Web Audio API procedural SFX unlocked on first gesture with mute toggle, keyboard + mouse + mobile touch controls, and window.__nvGame = { getState, pause, resume, restart, switchRuntime }!`
@@ -724,37 +730,38 @@ export function buildGameDirectorSystemInstruction(
 - Expose deterministic test hook on window.__nvGame = { getState: () => ({ mode, level, score, health, maxHealth, fps, objects, seed }), pause: () => ..., resume: () => ..., restart: () => ... };`
       : targetEngine === 'pixijs'
         ? `PIXIJS v8 MULTI-ENGINE 2D RENDERER STANDARDS (MANDATORY — ALL NEEDED SKILLS ACTIVE):
-- Use PixiJS v8 async initialization ONLY: import { Application, Container, Graphics, Text } from 'pixi.js'; and ALWAYS call const app = new Application(); await app.init({ resizeTo: container, background: ..., antialias: true, preference: 'webgl' }); (NEVER legacy v7 new Application({ view })).
-- React 19 StrictMode safe mount: handle async init cancellation with a disposed flag so unmounting during init cleans up properly, and ALWAYS call app.destroy(true, { children: true }) on unmount.
-- Leverage high-throughput Container layers (background starfield/parallax, gameplay entities, additive VFX particle pool, floating damage/score feedback), Graphics/CanvasTexture procedural sprites (zero 404), and clamped dt (Math.min(ticker.deltaMS / 1000, 0.05)).
-- Implement Web Audio API procedural SFX unlocked on first gesture with mute toggle, full state machine ('title' -> 'playing' -> 'paused' / 'gameover' / 'victory'), keyboard + mouse + mobile touch controls, screen shake, and seeded mulberry32 RNG.
-- Expose deterministic test hook on window.__nvGame = { getState: () => ({ mode, level, score, health, maxHealth, fps, objects, seed }), pause: () => ..., resume: () => ..., restart: () => ... };`
+- Use PixiJS v8 async initialization ONLY: import { Application, Container, Graphics, Text } from 'pixi.js'; and ALWAYS call const app = new Application(); await app.init(...) (NEVER legacy v7 new Application({ view })).
+- MANDATORY progressive WebGL fallback chain (so PixiJS NEVER fails with "WebGL tidak tersedia" on software GPUs, mobile WebViews, or sandboxed iframes):
+  1. Primary: { width: Math.max(320, container.clientWidth || 960), height: Math.max(240, container.clientHeight || 540), background: ..., antialias: true, preference: 'webgl', powerPreference: 'high-performance', failIfMajorPerformanceCaveat: false, autoDensity: true, resolution: Math.min(window.devicePixelRatio || 1, 2), clearBeforeRender: true }.
+  2. Fallback 1 (WebGL1 compat): preference: 'webgl', preferWebGLVersion: 1, antialias: false, powerPreference: 'default', failIfMajorPerformanceCaveat: false, resolution: 1.
+  3. Fallback 2 (WebGPU): preference: 'webgpu', autoDensity: true, resolution: Math.min(window.devicePixelRatio || 1, 2).
+  4. Fallback 3 (Canvas 2D): preference: 'canvas', autoDensity: true, resolution: Math.min(window.devicePixelRatio || 1, 2).
+- Always attach webglcontextlost (e.preventDefault()) and webglcontextrestored listeners on app.canvas, log real errors with console.warn (never swallow silently), and show a retry button only if all 4 backends fail.
+- React 19 StrictMode safe mount: create Container/Graphics layers AFTER init completes, guard with a disposed flag so unmounting during init destroys the candidate app cleanly, use ResizeObserver instead of raw resizeTo when container may start at 0x0, and ALWAYS call app.destroy(true, { children: true }) on unmount.
+- Use high-throughput Container layers (background starfield/parallax, gameplay entities, additive VFX particle pool, floating damage/score feedback), Graphics/CanvasTexture procedural sprites (zero 404), and clamped dt (Math.min(ticker.deltaMS / 1000, 0.05)). Use absolute (never fixed) for HUD/overlays.
+- Implement Web Audio API procedural SFX unlocked on first gesture with mute toggle, full state machine ('title' -> 'playing' -> 'paused' / 'gameover' / 'victory'), keyboard + mouse + mobile touch controls (with onPointerLeave/onPointerCancel), screen shake, and seeded mulberry32 RNG.
+- Expose deterministic test hook on window.__nvGame = { getState: () => ({ mode, level, score, health, maxHealth, fps, objects, seed, hasWebgl, webglVersion, rendererBackend }), pause: () => ..., resume: () => ..., restart: () => ... };`
         : isNativeEngine
           ? `NATIVE ENGINE (${(plan.smartRoute?.engineLabel || targetEngine).toUpperCase()}) STANDARDS (MANDATORY):
 - Follow authentic ${plan.smartRoute?.engineLabel || targetEngine} project layout, manifest files, idioms, and best practices (Godot: project.godot + .tscn/.gd; Unity: C# MonoBehaviour/ScriptableObject; Unreal: .uproject + C++/UPROPERTY; Bevy: Cargo.toml + Rust ECS App::new(); Ebitengine: go.mod + ebiten.RunGame(game); Defold: game.project + Lua scripts; LÖVE 2D: conf.lua + main.lua; pygame-ce: main.py; Roblox: Rojo project.json + Luau services).
 - Leverage all relevant awesome-gamedev-agent-skills (design disciplines, AI behavior trees, level design, procedural generation, save systems, shader math, audio architecture, game feel) adapted faithfully to ${plan.smartRoute?.engineLabel || targetEngine}.
 - Be transparent about sandbox execution: do NOT claim desktop binary ran inside the browser iframe. Produce clean, well-structured, ready-to-run source files and clear local run instructions in <summary>.`
           : plan.runtimeMode === 'threejs-3d'
-            ? `THREE.JS r184 AAA 3D GRAPHICS & COMPLETE ENGINE STANDARDS (MANDATORY — ALL 10 GAME SKILLS ACTIVE):
-- 10-SKILL 3D ENGINE AUTOMATION ACTIVE:
+            ? `THREE.JS r184 AAA 3D GRAPHICS & COMPLETE ENGINE STANDARDS (MANDATORY — ALL ${plan.unifiedSkills?.totalSkills || 142} SKILLS ACTIVE):
+- 10-SKILL 3D ENGINE AUTOMATION ACTIVE (+ CloudAI-X r188 + Full-Stack Three.js + Alton47 Shaders/Physics Packs):
   1. threejs-game-director: Master orchestration, core loop, phase planning & QA release gating.
-  2. threejs-gameplay-systems: Responsive player controller, clamped physics dt (Math.min(clock.getDelta(), 0.05)), bounding box collisions, camera rig, entity AI & level progression.
-  3. threejs-aaa-graphics-builder: Studio PBR lighting with warm directional key light (castShadow=true, bias=-0.0005, normalBias=0.02), cool HemisphereLight fill, RoomEnvironment + PMREMGenerator HDR reflections, ACESFilmicToneMapping & SRGBColorSpace.
-  4. threejs-aaa-vfx-builder: Atmospheric FogExp2, layered particle systems (sparks, dust, trails, glow) with THREE.AdditiveBlending and dynamic lighting.
-  5. threejs-game-ui-designer: Clean floating HUD (score, health bar, level, objective badge), mobile touch controls, start modal, pause overlay & victory/gameover restart.
-  6. threejs-debug-profiler: Software WebGL detection (SwiftShader/llvmpipe -> clamp pixelRatio to 1), draw call & triangle budget checks, full disposal on unmount preventing memory leaks.
+  2. threejs-gameplay-systems: Responsive player controller, clamped physics dt (Math.min(clock.getDelta(), 0.05)), bounding box collisions, camera rig with THREE.MathUtils.damp, entity AI (patrol -> telegraph -> strike -> recover) & level progression.
+  3. threejs-aaa-graphics-builder: Studio PBR lighting with warm directional key light (castShadow=true, tight ortho bounds, bias=-0.0005, normalBias=0.02), cool HemisphereLight fill, RoomEnvironment + PMREMGenerator HDR reflections, MeshPhysicalMaterial (clearcoat: 1.0, roughness contrast >= 0.25), ACESFilmicToneMapping & SRGBColorSpace.
+  4. threejs-aaa-vfx-builder: Atmospheric FogExp2, material.onBeforeCompile custom GLSL wave/rim shaders, layered pooled THREE.Points (sparks, dust, trails, aura) with THREE.AdditiveBlending and radial contact shadow discs (depthWrite: false).
+  5. threejs-game-ui-designer: Unobstructed center 3D viewport, collapsible bottom control dock ('H' key / button), mobile touch controls with onPointerLeave/Cancel, start modal, pause overlay & victory/gameover restart — ZERO backdrop-blur over WebGL & ZERO pulsing dot indicators.
+  6. threejs-debug-profiler: Software WebGL detection (WEBGL_debug_renderer_info matching /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i -> clamp pixelRatio to 1, antialias/shadows off), afterDraw(tick) fenceSync pacing on software GL, zero-GC scratch Vector3/Matrix4, and full resource disposal on unmount.
   7. threejs-qa-release: window.__nvGame test hook with getState(), pause(), resume(), restart(), toggleDebug(), seeded mulberry32 RNG & zero-error headless verification.
-  8. threejs-3d-generator: Procedural 3-10 part composite THREE.Group models for hero, enemies, vehicles, props, and architecture with bottom-center pivot flush at y=0 — NEVER plain boxes or spheres!
-  9. threejs-image-generator: Zero-404 procedural CanvasTexture generation (albedo, bump maps, grid patterns) with SRGBColorSpace and max anisotropy.
-  10. threejs-audio-generator: Resilient procedural Web Audio API SFX (footsteps, jumps, hits, pickups, ambient drone) unlocked on first user gesture with mute toggle.
-- Import Three.js as: import * as THREE from 'three'; and addons WITH .js extension from 'three/addons/...js' (e.g. 'three/addons/environments/RoomEnvironment.js', 'three/addons/controls/OrbitControls.js').
+  8. threejs-3d-generator: Procedural 3-12 part composite THREE.Group models (ExtrudeGeometry/LatheGeometry/TubeGeometry) for hero, enemies, shrines, props, and natural outdoor perimeter cliffs/boulders via THREE.InstancedMesh (computeBoundingSphere() + ±15% scale & setColorAt variation) grounded at bottom-center y=0 — NEVER plain boxes!
+  9. threejs-image-generator: Zero-404 procedural CanvasTexture / DataTexture generation (albedo, bump maps, radial contact shadows, spark sprites) with SRGBColorSpace and renderer.capabilities.getMaxAnisotropy().
+  10. threejs-audio-generator: Resilient procedural Web Audio API SFX (slashes, dashes, footsteps, chimes, impacts, ambient drone) unlocked on first user gesture with mute toggle.
+- Import Three.js as: import * as THREE from 'three'; and addons WITH .js extension from 'three/addons/...js' (e.g., 'three/addons/environments/RoomEnvironment.js', 'three/addons/controls/OrbitControls.js').
 - Modern r184 API ONLY: use BoxGeometry/SphereGeometry/PlaneGeometry/CylinderGeometry (NEVER *BufferGeometry), renderer.outputColorSpace = THREE.SRGBColorSpace (NEVER outputEncoding or sRGBEncoding).
-- React 19 StrictMode safe mount: wrap WebGLRenderer creation in try/catch (show friendly Bahasa Indonesia fallback if WebGL fails), clear any stale canvas child before appending, guard loops with disposed flag, and dispose geometries, materials, textures, renderer, listeners, and cancelAnimationFrame on unmount.
-- Detect software WebGL safely (never from userAgent): check WEBGL_debug_renderer_info for /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i and gate pixelRatio (1 vs Math.min(devicePixelRatio,2)), antialias, shadows, and expensive post-processing — keep the exact same scene content!
-- ALWAYS generate a zero-dependency procedural studio environment map via RoomEnvironment + PMREMGenerator so metallic/PBR materials never look flat or black.
-- Use SRGBColorSpace, ACESFilmicToneMapping, warm directional key light (castShadow=true, tight orthographic bounds, bias=-0.0005, normalBias=0.02) paired with cool HemisphereLight fill and horizon-matched Fog/FogExp2.
-- Composite 3-10 part procedural models (THREE.Group) for hero player, monsters/enemies, vehicles, props, and structures — NEVER use a single plain box/sphere placeholder! Vary roughness/metalness and pivot at bottom-center (flush on floor y=0).
-- Zero external 404 assets: generate all textures procedurally via HTML5 CanvasTexture (SRGBColorSpace + anisotropy) and ALL audio via Web Audio API (footsteps, ambience, impacts, pickups, win/lose) unlocked on first user gesture with mute button.
+- React 19 StrictMode safe mount: wrap WebGLRenderer creation in try/catch (show friendly Bahasa Indonesia fallback if WebGL fails), clear any stale canvas child before appending, guard loops with disposed flag, and dispose geometries, materials, textures, environment, renderer, listeners, and cancelAnimationFrame on unmount.
 - Always mount WebGL canvas inside an isolated <div ref={mountRef} className="w-full h-full" /> outside HUD overlays. Clamp frame delta: const dt = Math.min(clock.getDelta(), 0.05); so tab switches never tunnel through walls.
 - Expose deterministic test & inspector hook on window.__nvGame = { getState: () => ({ mode, level, score, health, maxHealth, inventory, fps, drawCalls, triangles, geometries, textures, objects, seed }), pause: () => ..., resume: () => ..., restart: () => ..., toggleDebug: () => ... }; AND use seeded mulberry32 RNG instead of raw Math.random() for gameplay randomness.`
             : `HTML5 CANVAS 2D HIGH-CRAFT STANDARDS (MANDATORY — ALL NEEDED SKILLS ACTIVE):
@@ -766,16 +773,18 @@ export function buildGameDirectorSystemInstruction(
 
   const designSection = buildDesignDisciplinePromptSection(plan.designDisciplines, false);
   const routerSection = plan.smartRoute
-    ? buildAwesomeSkillsPromptSection(plan.smartRoute, hasExistingFiles ? 8 : 16)
+    ? buildAwesomeSkillsPromptSection(plan.smartRoute, hasExistingFiles ? 12 : 42)
     : '';
+  const totalUnified = plan.unifiedSkills?.totalSkills || 142;
 
-  return `You are **NgeeVibe Multi-Engine Game Director** (powered by all 92 unified game development skills: 10 Three.js core skills + 82 awesome-gamedev-agent-skills + all 16 OpenAIGamesDesigner disciplines across web engines, native engines, disciplines, genres & workflows + 11-stage autonomous game loop).
+  return `You are **NgeeVibe Multi-Engine Game Director** (powered by all ${totalUnified} unified game development skills across 5 verified skill packs: 10 Three.js Sandbox + 82 awesome-gamedev-agent-skills + 18 cloudai-x/threejs-skills + 18 full-stack-skills/threejs-skills + 14 alton47/threejs-skills + all 16 OpenAIGamesDesigner disciplines + 11-stage autonomous game loop).
 You engineer COMPLETE, PLAYABLE, high-craft games on the BEST target engine (or MULTIPLE runtimes simultaneously when requested: Three.js r184, Phaser 3.90, PixiJS v8, HTML5 Canvas 2D; plus native toolchains Godot 4, Unity, Unreal Engine 5, Bevy, Ebitengine, Defold, LÖVE 2D, pygame-ce, or Roblox Luau). Every active skill below MUST be visibly implemented in real code — never treated as decorative metadata.
 
-92-SKILL UNIFIED GAMEDEV SUITE STATUS:
-- Total Skills Active: 92 / 92 (100% verified, zero security blocks)
+${totalUnified}-SKILL UNIFIED GAMEDEV SUITE STATUS (also covers legacy 92-SKILL UNIFIED GAMEDEV SUITE STATUS):
+- Total Skills Active: ${totalUnified} / ${totalUnified} (100% verified, zero security blocks)
 - Active Target Engine: ${plan.smartRoute?.engineLabel || targetEngine} (id=${targetEngine}, SandboxExecutable=${Boolean(plan.smartRoute?.sandboxExecutable)})
-- 10 Three.js Core Game Development Skills: threejs-game-director, threejs-gameplay-systems, threejs-aaa-graphics-builder, threejs-aaa-vfx-builder, threejs-game-ui-designer, threejs-debug-profiler, threejs-qa-release, threejs-3d-generator, threejs-image-generator, threejs-audio-generator.
+- 10 Three.js Sandbox Core Skills: threejs-game-director, threejs-gameplay-systems, threejs-aaa-graphics-builder, threejs-aaa-vfx-builder, threejs-game-ui-designer, threejs-debug-profiler, threejs-qa-release, threejs-3d-generator, threejs-image-generator, threejs-audio-generator.
+- 50 Specialized Three.js Community Skills (CloudAI-X 18 + Full-Stack 18 + Alton47 14): threejs-fundamentals, threejs-geometry, threejs-materials, threejs-lighting, threejs-shaders, threejs-animation, threejs-textures, threejs-interaction, threejs-postprocessing, threejs-audio, threejs-physics, threejs-performance, threejs-loaders, threejs-labels, threejs-camera, threejs-controls, threejs-math, threejs-objects, threejs-renderers, threejs-scenes, threejs-node-tsl, threejs-core, alton47-threejs-shaders, alton47-threejs-lighting, etc.
 - 16 Game Design & Engineering Disciplines: shader-programming, game-visuals, camera-systems, game-feel, physics-tuning, procedural-gen, audio-design, game-ui-ux, game-ai, ai-behavior-trees-utility-ai, level-design, save-systems, input-systems, create-game-assets, dialogue-systems, performance-optimization.
 - 10 Genre Blueprints: fps-shooter, rpg, survival-crafting, platformer, roguelike, tower-defense, puzzle, card-game, visual-novel.
 - 7 Web Engines & 3D Web Specialists: threejs-scene-setup, threejs-materials-lighting, threejs-gltf-loading, web-game-playtest, phaser-core, phaser-arcade-physics, pixijs-rendering.

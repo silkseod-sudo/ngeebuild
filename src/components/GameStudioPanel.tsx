@@ -187,7 +187,7 @@ export function GameStudioPanel({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Gagal menjalankan validasi skill.');
       setSkillValidationSummary(data);
-      onToast(`Validasi 92 skill selesai · ${data.allValid} valid, ${data.failedCount} gagal.`);
+      onToast(`Validasi ${data.totalValidated} skill selesai · ${data.allValid} valid, ${data.failedCount} gagal.`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Gagal memvalidasi skill.');
     } finally {
@@ -747,6 +747,17 @@ export function GameStudioPanel({
       return;
     }
 
+    if (cmd === 'pixi' || cmd === 'pixijs' || cmd === 'pixijs-webgl') {
+      onPreferredGameRuntimeChange?.('pixijs-2d');
+      handleProbeAndActivateWebgl();
+      pushCmdLog(
+        cmd,
+        'Runtime PixiJS v8 WebGL diaktifkan (dengan fallback otomatis WebGL2 -> WebGL1 -> WebGPU -> Canvas 2D).',
+        'ok'
+      );
+      return;
+    }
+
     if (cmd === 'auto-assets') {
       pushCmdLog(cmd, 'Membuat dan memasang paket aset otomatis sesuai engine/tema...', 'info');
       await handleGenerateAutoAssetPack();
@@ -895,11 +906,13 @@ export function GameStudioPanel({
                 <p className="text-[10px] font-mono uppercase tracking-wider text-blue-600 dark:text-cyan-400 mb-0.5">
                   Track Khusus Game Dev · Terpisah dari 100x Engineer Web Builder
                 </p>
-                <h3 className="text-sm font-semibold">Registry 92 Game Development Skills (10 Three.js + 82 Awesome Gamedev)</h3>
+                <h3 className="text-sm font-semibold">
+                  Registry {skillPack?.totalSkills ?? 142} Game Development Skills (5 Pack Terverifikasi)
+                </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   {skillPack
-                    ? `Total ${skillPack.totalSkills} skill game aktif khusus membangun game 2D/3D · Proyek web & aplikasi memakai 100x Engineer`
-                    : 'Memuat 92 skill game development terverifikasi...'}
+                    ? `Total ${skillPack.totalSkills} skill game aktif (10 Three.js Sandbox + 82 Awesome Gamedev + CloudAI-X + Full-Stack + Alton47 Three.js)`
+                    : 'Memuat 142 skill game development terverifikasi...'}
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -914,7 +927,11 @@ export function GameStudioPanel({
                   ) : (
                     <ShieldCheck className="w-3.5 h-3.5" />
                   )}
-                  <span>{validatingSkills ? 'Memvalidasi...' : 'Validasi Otomatis (92)'}</span>
+                  <span>
+                    {validatingSkills
+                      ? 'Memvalidasi...'
+                      : `Validasi Otomatis (${skillPack?.totalSkills ?? 142})`}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -1168,7 +1185,7 @@ export function GameStudioPanel({
                           { id: 'multi-runtime', label: 'Semua 4 Runtime' },
                           { id: 'threejs-3d', label: 'Three.js 3D' },
                           { id: 'phaser-2d', label: 'Phaser 2D' },
-                          { id: 'pixijs-2d', label: 'PixiJS v8' },
+                          { id: 'pixijs-2d', label: 'PixiJS WebGL' },
                           { id: 'canvas-2d', label: 'Canvas 2D' },
                         ] as const
                       ).map((opt) => (
@@ -1390,7 +1407,7 @@ export function GameStudioPanel({
                   <span>Command Runner Aman</span>
                 </div>
                 <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-                  {(['skills', 'qa', 'bundle', 'inspect', 'webgl', 'auto-assets'] as const).map((preset) => (
+                  {(['skills', 'qa', 'bundle', 'inspect', 'webgl', 'pixi', 'auto-assets'] as const).map((preset) => (
                     <button
                       key={preset}
                       type="button"
@@ -1581,6 +1598,18 @@ export function GameStudioPanel({
                 >
                   <Cpu className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
                   <span>Aktifkan &amp; Uji WebGL</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onPreferredGameRuntimeChange?.('pixijs-2d');
+                    handleProbeAndActivateWebgl();
+                    onToast('PixiJS v8 WebGL diaktifkan (fallback WebGL2 → WebGL1 → WebGPU → Canvas 2D siap).');
+                  }}
+                  className="col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-1.5 min-h-[44px] sm:min-h-[36px] rounded-xl sm:rounded-lg text-xs font-semibold bg-cyan-600 hover:bg-cyan-700 text-white active:scale-[0.98] transition-all duration-150 cursor-pointer"
+                >
+                  <Sparkles className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
+                  <span>Aktifkan PixiJS WebGL</span>
                 </button>
                 <button
                   type="button"
