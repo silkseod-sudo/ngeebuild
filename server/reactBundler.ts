@@ -521,6 +521,1029 @@ export function repairReactEntryInFiles(files: Record<string, string>): {
   };
 }
 
+const GAME_ENGINE_FILE_CANDIDATES = [
+  'src/game/engine.ts',
+  'src/game/engine.tsx',
+  'src/game/engine.js',
+  'src/game/engine.jsx',
+  'src/game/gameEngine.ts',
+  'src/game/gameEngine.js',
+  'src/game/GameEngine.ts',
+  'src/game/scene.ts',
+  'src/game/game.ts',
+  'src/engine.ts',
+  'src/engine.tsx',
+  'src/engine.js',
+];
+
+export interface DetectedEngineExport {
+  filePath: string;
+  importPath: string;
+  kind: 'class' | 'function' | 'unknown';
+  exportName: string;
+  isDefault: boolean;
+  paramMode: 'canvas' | 'container' | 'options' | 'none';
+  methods: string[];
+  paramsSignature: string;
+}
+
+function stripTsExtension(filePath: string): string {
+  return filePath.replace(/\.(?:tsx|jsx|ts|js|mjs)$/i, '');
+}
+
+export function findGameEngineFile(files: Record<string, string>): string | null {
+  const exact = findCaseInsensitiveFile(files, GAME_ENGINE_FILE_CANDIDATES);
+  if (exact) return exact;
+  const fallback = Object.keys(files)
+    .filter((k) => !isDevToolPath(k) && /(?:^|\/)(?:game)?engine\.[tj]sx?$/i.test(k))
+    .sort((a, b) => a.split('/').length - b.split('/').length)[0];
+  return fallback || null;
+}
+
+function inferParamMode(paramsText: string): 'canvas' | 'container' | 'options' | 'none' {
+  const cleaned = paramsText.trim();
+  if (!cleaned) return 'none';
+  if (/^\s*\{/.test(cleaned) || /^[A-Za-z_$][A-Za-z0-9_$]*\s*\??\s*:\s*\{/.test(cleaned)) {
+    return 'options';
+  }
+  const firstParam = cleaned.split(',')[0]?.trim() || '';
+  if (/^\s*(?:options|opts|config|params|props)\b/i.test(firstParam)) {
+    return 'options';
+  }
+  if (/HTMLCanvasElement|\bcanvas\b/i.test(firstParam)) return 'canvas';
+  if (/HTMLElement|HTMLDivElement|\b(?:container|element|el|root|mount|parent|host|wrapper)\b/i.test(firstParam)) {
+    return 'container';
+  }
+  return 'container';
+}
+
+function extractLifecycleMethods(source: string): string[] {
+  const interesting = ['start', 'pause', 'resume', 'restart', 'reset', 'dispose', 'destroy', 'cleanup', 'resize'];
+  const found: string[] = [];
+  for (const name of interesting) {
+    const re = new RegExp(`(?:^|\\s)(?:public\\s+|async\\s+)?${name}\\s*\\(`, 'm');
+    if (re.test(source)) found.push(name);
+  }
+  return found;
+}
+
+export function inspectGameEngineExport(
+  filePath: string,
+  source: string
+): DetectedEngineExport {
+  const cleanRel = filePath.replace(/^src\//i, './');
+  const importPath = stripTsExtension(cleanRel.startsWith('./') ? cleanRel : `./${filePath}`);
+  const methods = extractLifecycleMethods(source);
+
+  // 1. Default exported class
+  const defaultClass = source.match(/\bexport\s+default\s+class\s+([A-Za-z_$][A-Za-z0-9_$]*)?/);
+  if (defaultClass) {
+    const ctor = source.match(/\bconstructor\s*\(([^)]*)\)/);
+    const paramsSignature = ctor?.[1]?.trim() || '';
+    return {
+      filePath,
+      importPath,
+      kind: 'class',
+      exportName: defaultClass[1] || 'GameEngine',
+      isDefault: true,
+      paramMode: inferParamMode(paramsSignature),
+      methods,
+      paramsSignature,
+    };
+  }
+
+  // 2. Named exported class (prefer *Engine or *Game)
+  const classMatches = Array.from(
+    source.matchAll(/\bexport\s+class\s+([A-Za-z_$][A-Za-z0-9_$]*)/g)
+  );
+  if (classMatches.length > 0) {
+    const preferred =
+      classMatches.find((m) => /engine|game|scene|world|runtime/i.test(m[1])) || classMatches[0];
+    const exportName = preferred[1];
+    const classIdx = preferred.index ?? 0;
+    const afterClass = source.slice(classIdx, classIdx + 1200);
+    const ctor = afterClass.match(/\bconstructor\s*\(([^)]*)\)/);
+    const paramsSignature = ctor?.[1]?.trim() || '';
+    return {
+      filePath,
+      importPath,
+      kind: 'class',
+      exportName,
+      isDefault: false,
+      paramMode: inferParamMode(paramsSignature),
+      methods,
+      paramsSignature,
+    };
+  }
+
+  // 3. Default exported function
+  const defaultFn = source.match(/\bexport\s+default\s+(?:async\s+)?function\s*([A-Za-z_$][A-Za-z0-9_$]*)?\s*\(([^)]*)\)/);
+  if (defaultFn) {
+    const paramsSignature = defaultFn[2]?.trim() || '';
+    return {
+      filePath,
+      importPath,
+      kind: 'function',
+      exportName: defaultFn[1] || 'initGame',
+      isDefault: true,
+      paramMode: inferParamMode(paramsSignature),
+      methods,
+      paramsSignature,
+    };
+  }
+
+  // 4. Named exported factory/init function
+  const fnMatches = Array.from(
+    source.matchAll(/\bexport\s+(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(([^)]*)\)/g)
+  );
+  if (fnMatches.length > 0) {
+    const preferred =
+      fnMatches.find((m) => /^(?:create|init|start|mount|boot|run|launch).*?(?:game|engine|scene|world|app)?$/i.test(m[1])) ||
+      fnMatches.find((m) => /game|engine|scene|world|mount|init|create|start/i.test(m[1])) ||
+      fnMatches[0];
+    const exportName = preferred[1];
+    const paramsSignature = preferred[2]?.trim() || '';
+    return {
+      filePath,
+      importPath,
+      kind: 'function',
+      exportName,
+      isDefault: false,
+      paramMode: inferParamMode(paramsSignature),
+      methods,
+      paramsSignature,
+    };
+  }
+
+  // 5. Exported arrow/const factory
+  const constMatches = Array.from(
+    source.matchAll(/\bexport\s+const\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:async\s*)?\(([^)]*)\)\s*=>/g)
+  );
+  if (constMatches.length > 0) {
+    const preferred =
+      constMatches.find((m) => /game|engine|scene|world|mount|init|create|start/i.test(m[1])) ||
+      constMatches[0];
+    const paramsSignature = preferred[2]?.trim() || '';
+    return {
+      filePath,
+      importPath,
+      kind: 'function',
+      exportName: preferred[1],
+      isDefault: false,
+      paramMode: inferParamMode(paramsSignature),
+      methods,
+      paramsSignature,
+    };
+  }
+
+  // 6. Exported default symbol fallback (`export default Foo;`)
+  const defaultIdent = source.match(/\bexport\s+default\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*;/);
+  if (defaultIdent) {
+    const name = defaultIdent[1];
+    const isClass = new RegExp(`\\bclass\\s+${name}\\b`).test(source);
+    const ctor = source.match(
+      isClass
+        ? new RegExp(`\\bclass\\s+${name}[\\s\\S]{0,600}?\\bconstructor\\s*\\(([^)]*)\\)`)
+        : new RegExp(`\\bfunction\\s+${name}\\s*\\(([^)]*)\\)`)
+    );
+    const paramsSignature = ctor?.[1]?.trim() || '';
+    return {
+      filePath,
+      importPath,
+      kind: isClass ? 'class' : 'function',
+      exportName: name,
+      isDefault: true,
+      paramMode: inferParamMode(paramsSignature),
+      methods,
+      paramsSignature,
+    };
+  }
+
+  return {
+    filePath,
+    importPath,
+    kind: 'unknown',
+    exportName: 'GameEngine',
+    isDefault: false,
+    paramMode: 'container',
+    methods,
+    paramsSignature: '',
+  };
+}
+
+function buildSynthesizedGameAppTsx(info: DetectedEngineExport, safeTitle: string): string {
+  const importLine =
+    info.kind === 'unknown'
+      ? `import * as GameEngineModule from '${info.importPath}';`
+      : info.isDefault
+        ? `import ${info.exportName} from '${info.importPath}';`
+        : `import { ${info.exportName} } from '${info.importPath}';`;
+
+  const mountArgExpr =
+    info.paramMode === 'canvas'
+      ? 'canvasEl'
+      : info.paramMode === 'options'
+        ? '{ container: containerEl, canvas: canvasEl }'
+        : info.paramMode === 'none'
+          ? ''
+          : 'containerEl';
+
+  const instantiateLines =
+    info.kind === 'class'
+      ? `const instance = new (${info.exportName} as unknown as new (...args: unknown[]) => EngineHandle)(${mountArgExpr});`
+      : info.kind === 'function'
+        ? `const rawResult = await Promise.resolve((${info.exportName} as unknown as (...args: unknown[]) => unknown)(${mountArgExpr}));
+        const instance = rawResult && typeof rawResult === 'object' ? (rawResult as EngineHandle) : null;
+        cleanupFn = typeof rawResult === 'function' ? (rawResult as () => void) : null;`
+        : `const mod = GameEngineModule as Record<string, unknown>;
+        const factory = (mod.createGame ?? mod.initGame ?? mod.startGame ?? mod.mountGame) as
+          | ((...args: unknown[]) => unknown)
+          | undefined;
+        const EngineCtor = (mod.default ?? mod.GameEngine ?? mod.Engine) as
+          | (new (...args: unknown[]) => EngineHandle)
+          | undefined;
+        let instance: EngineHandle | null = null;
+        if (typeof EngineCtor === 'function' && /^class\\s/.test(Function.prototype.toString.call(EngineCtor))) {
+          instance = new EngineCtor(containerEl);
+        } else if (typeof factory === 'function') {
+          const rawResult = await Promise.resolve(factory(containerEl));
+          instance = rawResult && typeof rawResult === 'object' ? (rawResult as EngineHandle) : null;
+          cleanupFn = typeof rawResult === 'function' ? (rawResult as () => void) : null;
+        } else if (typeof mod.default === 'function') {
+          const rawResult = await Promise.resolve((mod.default as (...args: unknown[]) => unknown)(containerEl));
+          instance = rawResult && typeof rawResult === 'object' ? (rawResult as EngineHandle) : null;
+          cleanupFn = typeof rawResult === 'function' ? (rawResult as () => void) : null;
+        }`;
+
+  return `import { useCallback, useEffect, useRef, useState } from 'react';
+${importLine}
+
+interface EngineHandle {
+  start?: () => void;
+  pause?: () => void;
+  resume?: () => void;
+  restart?: () => void;
+  reset?: () => void;
+  dispose?: () => void;
+  destroy?: () => void;
+  cleanup?: () => void;
+  resize?: () => void;
+}
+
+export default function App() {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const engineRef = useRef<EngineHandle | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [runSeed, setRunSeed] = useState(0);
+  const [hasRestart, setHasRestart] = useState(false);
+
+  const handleRestart = useCallback(() => {
+    const inst = engineRef.current;
+    if (inst && typeof inst.restart === 'function') {
+      inst.restart();
+      return;
+    }
+    if (inst && typeof inst.reset === 'function') {
+      inst.reset();
+      return;
+    }
+    setErrorMsg(null);
+    setRunSeed((n) => n + 1);
+  }, []);
+
+  useEffect(() => {
+    const containerEl = containerRef.current;
+    const canvasEl = canvasRef.current;
+    if (!containerEl || !canvasEl) return;
+
+    let cancelled = false;
+    let cleanupFn: (() => void) | null = null;
+
+    const boot = async () => {
+      try {
+        setErrorMsg(null);
+        ${instantiateLines}
+        if (cancelled) {
+          instance?.dispose?.();
+          instance?.destroy?.();
+          instance?.cleanup?.();
+          cleanupFn?.();
+          return;
+        }
+        engineRef.current = instance;
+        setHasRestart(
+          Boolean(
+            instance &&
+              (typeof instance.restart === 'function' || typeof instance.reset === 'function')
+          )
+        );
+        if (instance && typeof instance.start === 'function') {
+          instance.start();
+        }
+        const win = window as unknown as Record<string, unknown>;
+        if (instance && !win.__nvGame) {
+          win.__nvGame = instance;
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setErrorMsg(err instanceof Error ? err.message : 'Gagal menjalankan engine game.');
+        }
+      }
+    };
+
+    void boot();
+
+    const onResize = () => {
+      engineRef.current?.resize?.();
+    };
+    window.addEventListener('resize', onResize);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('resize', onResize);
+      const inst = engineRef.current;
+      engineRef.current = null;
+      try {
+        inst?.dispose?.();
+        inst?.destroy?.();
+        inst?.cleanup?.();
+        cleanupFn?.();
+      } catch {
+        // Ignore teardown errors during unmount
+      }
+    };
+  }, [runSeed]);
+
+  return (
+    <main className="relative w-full h-dvh overflow-hidden bg-slate-950 text-slate-100 select-none">
+      <div
+        ref={containerRef}
+        className="relative w-full h-full overflow-hidden touch-none"
+        aria-label=${JSON.stringify(safeTitle)}
+      >
+        <canvas ref={canvasRef} className="block w-full h-full" />
+      </div>
+
+      <div className="pointer-events-none fixed top-3 right-3 z-20 flex items-center gap-2">
+        <button
+          type="button"
+          onClick={handleRestart}
+          className="pointer-events-auto rounded-lg border border-white/20 bg-slate-900/75 px-3 py-1.5 text-xs font-semibold text-white backdrop-blur hover:bg-slate-800/90 active:scale-95 transition cursor-pointer"
+        >
+          {hasRestart ? 'Mulai Ulang' : 'Muat Ulang'}
+        </button>
+      </div>
+
+      {errorMsg && (
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/90 p-6">
+          <div className="max-w-md w-full rounded-xl border border-red-500/40 bg-slate-900 p-5 text-center space-y-3">
+            <h1 className="text-base font-semibold text-red-200">Game gagal dimuat</h1>
+            <p className="text-xs text-slate-300 break-words">{errorMsg}</p>
+            <button
+              type="button"
+              onClick={() => setRunSeed((n) => n + 1)}
+              className="rounded-lg bg-emerald-500 hover:bg-emerald-400 px-4 py-2 text-xs font-semibold text-slate-950 cursor-pointer"
+            >
+              Coba Lagi
+            </button>
+          </div>
+        </div>
+      )}
+    </main>
+  );
+}
+`;
+}
+
+/**
+ * Automatically recovers missing React entry files (`src/App.tsx`, `src/main.tsx`,
+ * `index.html`, `src/index.css`) while keeping all existing helper/engine files intact.
+ * When `src/App.tsx` is missing but a real game engine file exists (e.g. `src/game/engine.ts`),
+ * synthesizes a clean React 19 shell wired to the engine's actual exported class/function.
+ */
+export function ensureMissingGameEntryFiles(
+  rawFiles: Record<string, string>,
+  options?: { title?: string }
+): {
+  files: Record<string, string>;
+  addedPaths: string[];
+  synthesizedFromEngine: string | null;
+} {
+  const next: Record<string, string> = { ...rawFiles };
+  const addedPaths: string[] = [];
+  let synthesizedFromEngine: string | null = null;
+  const safeTitle = (options?.title || 'Game 3D').replace(/[<>]/g, '').slice(0, 60);
+
+  const hasEntry = Boolean(findCaseInsensitiveFile(next, KNOWN_ENTRY_FILES));
+  let appFile = findExportedReactAppFile(next);
+
+  if (hasEntry && appFile) {
+    return { files: next, addedPaths, synthesizedFromEngine };
+  }
+
+  // If no App component and no main entry, synthesize App.tsx from real existing game engine file
+  if (!hasEntry && !appFile) {
+    const engineFile = findGameEngineFile(next);
+    if (engineFile && typeof next[engineFile] === 'string' && next[engineFile].trim().length > 0) {
+      const exportInfo = inspectGameEngineExport(engineFile, next[engineFile]);
+      next['src/App.tsx'] = buildSynthesizedGameAppTsx(exportInfo, safeTitle);
+      appFile = 'src/App.tsx';
+      addedPaths.push('src/App.tsx');
+      synthesizedFromEngine = engineFile;
+    }
+  }
+
+  if (appFile) {
+    // Ensure default export exists when main.tsx imports default App
+    const appSrc = next[appFile];
+    if (
+      typeof appSrc === 'string' &&
+      !/\bexport\s+default\b/.test(appSrc) &&
+      /\bexport\s+(?:function|const|class)\s+App\b/.test(appSrc)
+    ) {
+      next[appFile] = `${appSrc}\nexport default App;\n`;
+      if (!addedPaths.includes(appFile)) addedPaths.push(appFile);
+    }
+
+    if (!('index.html' in next)) {
+      next['index.html'] = `<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>${safeTitle}</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>`;
+      addedPaths.push('index.html');
+    }
+
+    if (!('src/index.css' in next)) {
+      next['src/index.css'] = `html, body, #root { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #020617; color: #f8fafc; font-family: system-ui, sans-serif; }`;
+      addedPaths.push('src/index.css');
+    }
+
+    if (!hasEntry) {
+      const appImportRel = stripTsExtension(
+        appFile.replace(/^src\//i, './').startsWith('./') ? appFile.replace(/^src\//i, './') : `./${appFile}`
+      );
+      next['src/main.tsx'] = `import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import App from '${appImportRel}';
+import './index.css';
+
+const container = document.getElementById('root') || document.getElementById('app') || document.body.appendChild(Object.assign(document.createElement('div'), { id: 'root' }));
+createRoot(container).render(
+  <StrictMode>
+    <App />
+  </StrictMode>
+);
+`;
+      addedPaths.push('src/main.tsx');
+    }
+  }
+
+  return { files: next, addedPaths, synthesizedFromEngine };
+}
+
+export interface AutoHealResult {
+  files: Record<string, string>;
+  modifiedPaths: string[];
+  addedPaths: string[];
+  fixes: string[];
+}
+
+const IMPORT_SPEC_REGEX =
+  /((?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"])([^'"]+)(['"])/g;
+
+function extractModuleExportNames(source: string): {
+  named: Set<string>;
+  hasDefault: boolean;
+  defaultSymbol: string | null;
+} {
+  const named = new Set<string>();
+  let m: RegExpExecArray | null;
+  const namedRe =
+    /\bexport\s+(?:async\s+)?(?:function|const|let|var|class|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)/g;
+  while ((m = namedRe.exec(source)) !== null) {
+    named.add(m[1]);
+  }
+  const braceRe = /\bexport\s*\{([^}]+)\}/g;
+  while ((m = braceRe.exec(source)) !== null) {
+    for (const part of m[1].split(',')) {
+      const cleaned = part.trim();
+      if (!cleaned || /^type\s+/i.test(cleaned)) continue;
+      const alias = cleaned.split(/\s+as\s+/i).pop()?.trim();
+      if (alias && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(alias) && alias !== 'default') {
+        named.add(alias);
+      }
+    }
+  }
+  const defaultNamed = source.match(
+    /\bexport\s+default\s+(?:async\s+)?(?:function|class)\s+([A-Za-z_$][A-Za-z0-9_$]*)/
+  );
+  const defaultIdent = !defaultNamed
+    ? source.match(/\bexport\s+default\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*;/)
+    : null;
+  const hasDefault = /\bexport\s+default\b/.test(source);
+  const defaultSymbol = defaultNamed?.[1] || defaultIdent?.[1] || null;
+  return { named, hasDefault, defaultSymbol };
+}
+
+function buildDirectoryBarrelContent(
+  dirPath: string,
+  childPaths: string[],
+  files: Record<string, string>
+): string {
+  const lines: string[] = [];
+  const emittedNames = new Set<string>();
+
+  for (const child of childPaths.sort()) {
+    const fileName = path.posix.basename(child);
+    const baseName = stripTsExtension(fileName);
+    if (!baseName || baseName.toLowerCase() === 'index') continue;
+    const relFromDir = `./${baseName}`;
+    const src = files[child] || '';
+    const info = extractModuleExportNames(src);
+
+    if (info.named.size > 0) {
+      let hasCollision = false;
+      for (const n of info.named) {
+        if (emittedNames.has(n)) {
+          hasCollision = true;
+          break;
+        }
+      }
+      if (!hasCollision) {
+        lines.push(`export * from '${relFromDir}';`);
+        for (const n of info.named) emittedNames.add(n);
+      } else {
+        const nonColliding = Array.from(info.named).filter((n) => !emittedNames.has(n));
+        if (nonColliding.length > 0) {
+          lines.push(`export { ${nonColliding.join(', ')} } from '${relFromDir}';`);
+          for (const n of nonColliding) emittedNames.add(n);
+        }
+      }
+    }
+
+    if (info.hasDefault) {
+      const exportAlias = /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(baseName)
+        ? baseName
+        : info.defaultSymbol;
+      if (exportAlias && !emittedNames.has(exportAlias)) {
+        lines.push(`export { default as ${exportAlias} } from '${relFromDir}';`);
+        emittedNames.add(exportAlias);
+      }
+    }
+  }
+
+  if (lines.length === 0) return '';
+  return `// Auto-generated barrel for ${dirPath}\n${lines.join('\n')}\n`;
+}
+
+function resolveCaseInsensitiveTarget(
+  specifier: string,
+  importer: string,
+  lowerMap: Map<string, string>
+): { resolvedPath: string; correctedSpecifier: string } | null {
+  const fromDir = importer ? path.posix.dirname(importer) : '';
+  const isAlias = specifier.startsWith('@/');
+  const isRel = specifier.startsWith('./') || specifier.startsWith('../');
+  if (!isAlias && !isRel) return null;
+
+  const base = isAlias
+    ? `src/${specifier.slice(2)}`
+    : path.posix.normalize(path.posix.join(fromDir, specifier));
+  const clean = normalizeVirtualPath(base);
+  if (!clean) return null;
+
+  const candidates = [
+    clean,
+    `${clean}.tsx`,
+    `${clean}.ts`,
+    `${clean}.jsx`,
+    `${clean}.js`,
+    `${clean}.mjs`,
+    `${clean}.json`,
+    `${clean}.css`,
+    `${clean}/index.tsx`,
+    `${clean}/index.ts`,
+    `${clean}/index.jsx`,
+    `${clean}/index.js`,
+  ];
+
+  for (const c of candidates) {
+    const match = lowerMap.get(c.toLowerCase());
+    if (match) {
+      const targetNoExt = stripTsExtension(match);
+      const specNoExt = stripTsExtension(specifier);
+      const isDirIndex = /\/index\.(?:tsx?|jsx?|mjs)$/i.test(match) && !/\/index$/i.test(specNoExt);
+      const effectiveTarget = isDirIndex ? path.posix.dirname(match) : targetNoExt;
+      const keepExt = /\.(?:css|json|svg|png|jpe?g|webp)$/i.test(match);
+      let corrected = isAlias
+        ? `@/${(keepExt ? match : effectiveTarget).replace(/^src\//i, '')}`
+        : path.posix.relative(fromDir || '.', keepExt ? match : effectiveTarget);
+      if (!isAlias && !corrected.startsWith('.')) {
+        corrected = `./${corrected}`;
+      }
+      if (keepExt && !corrected.endsWith(path.posix.extname(match))) {
+        corrected += path.posix.extname(match);
+      }
+      if (isAlias || isRel) {
+        return { resolvedPath: match, correctedSpecifier: corrected };
+      }
+    }
+  }
+  return null;
+}
+
+interface DetectedViewComponent {
+  filePath: string;
+  importPath: string;
+  exportName: string;
+  isDefault: boolean;
+  label: string;
+}
+
+function detectReactViewComponents(files: Record<string, string>): DetectedViewComponent[] {
+  const views: DetectedViewComponent[] = [];
+  const candidates = Object.keys(files)
+    .filter(
+      (k) =>
+        !isDevToolPath(k) &&
+        /\.(?:tsx|jsx)$/i.test(k) &&
+        !/(?:^|\/)(?:main|index)\.(?:tsx|jsx)$/i.test(k) &&
+        !/(?:^|\/)App\.(?:tsx|jsx)$/i.test(k) &&
+        !/\.(?:test|spec|d)\.(?:tsx?|jsx?)$/i.test(k)
+    )
+    .sort((a, b) => {
+      const rank = (p: string) => {
+        if (/\/pages\//i.test(p)) return 0;
+        if (/\/views\//i.test(p)) return 1;
+        if (/\/screens\//i.test(p)) return 2;
+        if (/\/components\//i.test(p)) return 3;
+        return 4;
+      };
+      return rank(a) - rank(b) || a.localeCompare(b);
+    });
+
+  for (const filePath of candidates) {
+    const src = files[filePath] || '';
+    if (!/\breturn\s*\(?[\s\S]*?</.test(src) && !/JSX\.Element|ReactNode|createElement/.test(src)) {
+      continue;
+    }
+    const baseName = stripTsExtension(path.posix.basename(filePath));
+    const info = extractModuleExportNames(src);
+    let exportName = '';
+    let isDefault = false;
+
+    if (info.hasDefault) {
+      exportName = info.defaultSymbol || baseName.replace(/[^A-Za-z0-9_$]/g, '') || 'ViewComponent';
+      isDefault = true;
+    } else if (info.named.has(baseName)) {
+      exportName = baseName;
+    } else {
+      const firstCap = Array.from(info.named).find((n) => /^[A-Z]/.test(n));
+      if (!firstCap) continue;
+      exportName = firstCap;
+    }
+
+    if (!/^[A-Z]/.test(exportName)) {
+      exportName = exportName[0].toUpperCase() + exportName.slice(1);
+    }
+
+    const rel = filePath.replace(/^src\//i, './');
+    const importPath = stripTsExtension(rel.startsWith('./') ? rel : `./${filePath}`);
+    const label = baseName
+      .replace(/Page$|View$|Screen$|Panel$/i, '')
+      .replace(/([a-z])([A-Z])/g, '$1 $2')
+      .replace(/[-_]+/g, ' ')
+      .trim() || exportName;
+
+    views.push({ filePath, importPath, exportName, isDefault, label });
+    if (views.length >= 6) break;
+  }
+
+  return views;
+}
+
+function buildSynthesizedWebAppTsx(views: DetectedViewComponent[], safeTitle: string): string {
+  const uniqueNames = new Set<string>();
+  const normalized = views.map((v, idx) => {
+    let alias = v.exportName;
+    if (uniqueNames.has(alias)) alias = `${v.exportName}${idx + 1}`;
+    uniqueNames.add(alias);
+    return { ...v, alias };
+  });
+
+  const imports = normalized
+    .map((v) =>
+      v.isDefault
+        ? `import ${v.alias} from '${v.importPath}';`
+        : v.alias === v.exportName
+          ? `import { ${v.exportName} } from '${v.importPath}';`
+          : `import { ${v.exportName} as ${v.alias} } from '${v.importPath}';`
+    )
+    .join('\n');
+
+  if (normalized.length === 1) {
+    const only = normalized[0];
+    return `import React from 'react';
+${imports}
+
+export default function App() {
+  return (
+    <div className="min-h-dvh w-full bg-slate-950 text-slate-100">
+      <${only.alias} />
+    </div>
+  );
+}
+`;
+  }
+
+  const tabsArray = normalized
+    .map((v, i) => `  { id: 'view_${i}', label: ${JSON.stringify(v.label)}, Component: ${v.alias} }`)
+    .join(',\n');
+
+  return `import { useState } from 'react';
+${imports}
+
+const VIEWS = [
+${tabsArray}
+];
+
+export default function App() {
+  const [activeId, setActiveId] = useState(VIEWS[0]?.id ?? 'view_0');
+  const current = VIEWS.find((v) => v.id === activeId) ?? VIEWS[0];
+  const ActiveView = current.Component;
+
+  return (
+    <div className="min-h-dvh w-full flex flex-col bg-slate-950 text-slate-100">
+      <header className="sticky top-0 z-30 flex items-center justify-between gap-3 border-b border-white/10 bg-slate-950/90 px-4 py-3 backdrop-blur">
+        <span className="text-sm font-semibold tracking-tight truncate">${safeTitle}</span>
+        <nav className="flex items-center gap-1.5 overflow-x-auto">
+          {VIEWS.map((view) => (
+            <button
+              key={view.id}
+              type="button"
+              onClick={() => setActiveId(view.id)}
+              className={
+                view.id === activeId
+                  ? 'rounded-md bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 whitespace-nowrap cursor-pointer'
+                  : 'rounded-md border border-white/10 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 whitespace-nowrap cursor-pointer'
+              }
+            >
+              {view.label}
+            </button>
+          ))}
+        </nav>
+      </header>
+      <main className="flex-1 w-full">
+        <ActiveView />
+      </main>
+    </div>
+  );
+}
+`;
+}
+
+/**
+ * Deterministic universal auto-healer for ALL project types:
+ * static web, React/TS websites, web apps/dashboards, and 2D/3D games.
+ * Never deletes user/helper files and never fabricates missing leaf modules.
+ */
+export function autoHealProjectFiles(
+  rawFiles: Record<string, string>,
+  options?: { targetStack?: 'react-ts' | 'static-web'; title?: string }
+): AutoHealResult {
+  const next: Record<string, string> = { ...rawFiles };
+  const modifiedSet = new Set<string>();
+  const addedSet = new Set<string>();
+  const fixes: string[] = [];
+  const safeTitle = (options?.title || 'NgeeVibe App').replace(/[<>]/g, '').slice(0, 60);
+
+  const isStatic =
+    options?.targetStack === 'static-web' && !isReactProjectFiles(next);
+
+  // 1. Static-web missing index.html recovery
+  if (isStatic && !('index.html' in next)) {
+    const otherHtml = Object.keys(next).find((k) => /\.html?$/i.test(k));
+    if (otherHtml) {
+      next['index.html'] = next[otherHtml];
+      addedSet.add('index.html');
+      fixes.push(`Membuat index.html dari "${otherHtml}".`);
+    } else {
+      const cssFiles = Object.keys(next).filter((k) => k.endsWith('.css')).sort();
+      const jsFiles = Object.keys(next).filter((k) => /\.(?:js|mjs)$/i.test(k)).sort();
+      if (cssFiles.length > 0 || jsFiles.length > 0) {
+        const cssLinks = cssFiles.map((f) => `    <link rel="stylesheet" href="./${f}" />`).join('\n');
+        const jsTags = jsFiles.map((f) => `    <script type="module" src="./${f}"></script>`).join('\n');
+        next['index.html'] = `<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>${safeTitle}</title>
+${cssLinks}
+  </head>
+  <body>
+    <div id="app"></div>
+${jsTags}
+  </body>
+</html>`;
+        addedSet.add('index.html');
+        fixes.push('Membuat index.html otomatis yang menautkan file CSS/JS yang tersedia.');
+      }
+    }
+    return {
+      files: next,
+      modifiedPaths: Array.from(modifiedSet),
+      addedPaths: Array.from(addedSet),
+      fixes,
+    };
+  }
+
+  // 2. Normalize import paths: auto-append .js on three/addons/* & fix import case mismatches
+  const lowerMap = new Map<string, string>();
+  for (const key of Object.keys(next)) {
+    lowerMap.set(key.toLowerCase(), key);
+  }
+
+  for (const filePath of Object.keys(next)) {
+    if (!/\.(?:tsx?|jsx?|mjs)$/i.test(filePath) || isDevToolPath(filePath)) continue;
+    const orig = next[filePath];
+    if (typeof orig !== 'string' || !orig) continue;
+
+    let updated = orig.replace(
+      IMPORT_SPEC_REGEX,
+      (full, prefix: string, rawSpec: string, suffix: string) => {
+        const spec = rawSpec.trim();
+
+        // 2a. Auto-append .js for three/addons/* & three/examples/jsm/*
+        if (
+          (spec.startsWith('three/addons/') || spec.startsWith('three/examples/jsm/')) &&
+          !/\.[a-z0-9]+$/i.test(spec)
+        ) {
+          fixes.push(`${filePath}: Menambahkan ekstensi .js pada "${spec}".`);
+          return `${prefix}${spec}.js${suffix}`;
+        }
+
+        // 2b. Relative/alias imports
+        if (!spec.startsWith('./') && !spec.startsWith('../') && !spec.startsWith('@/')) {
+          return full;
+        }
+
+        // Exact hit? Keep as is
+        if (resolveVirtualModule(spec, filePath, next)) return full;
+
+        // Case-insensitive match against existing real file?
+        const ci = resolveCaseInsensitiveTarget(spec, filePath, lowerMap);
+        if (ci && ci.correctedSpecifier !== spec) {
+          fixes.push(`${filePath}: Memperbaiki huruf besar/kecil import "${spec}" -> "${ci.correctedSpecifier}".`);
+          return `${prefix}${ci.correctedSpecifier}${suffix}`;
+        }
+
+        // Directory barrel missing index.ts? Only synthesize if real sibling files exist!
+        const fromDir = path.posix.dirname(filePath);
+        const dirBase = spec.startsWith('@/')
+          ? `src/${spec.slice(2)}`
+          : path.posix.normalize(path.posix.join(fromDir, spec));
+        const cleanDir = normalizeVirtualPath(dirBase);
+        if (cleanDir && !/\.[a-z0-9]+$/i.test(cleanDir)) {
+          const directChildren = Object.keys(next).filter((k) => {
+            if (!/\.(?:tsx?|jsx?|mjs)$/i.test(k) || isDevToolPath(k)) return false;
+            return path.posix.dirname(k).toLowerCase() === cleanDir.toLowerCase();
+          });
+          const hasIndex = directChildren.some((k) =>
+            /^index\.(?:tsx?|jsx?|mjs)$/i.test(path.posix.basename(k))
+          );
+          if (directChildren.length > 0 && !hasIndex) {
+            const actualDir = path.posix.dirname(directChildren[0]);
+            const barrelPath = `${actualDir}/index.ts`;
+            const barrelCode = buildDirectoryBarrelContent(actualDir, directChildren, next);
+            if (barrelCode && !(barrelPath in next)) {
+              next[barrelPath] = barrelCode;
+              lowerMap.set(barrelPath.toLowerCase(), barrelPath);
+              addedSet.add(barrelPath);
+              fixes.push(`Membuat barrel otomatis "${barrelPath}" untuk import "${spec}".`);
+            }
+          }
+        }
+
+        return full;
+      }
+    );
+
+    if (updated !== orig) {
+      next[filePath] = updated;
+      modifiedSet.add(filePath);
+    }
+  }
+
+  // 3. Reconcile default <-> named export mismatches when target module already has the real symbol
+  for (const filePath of Object.keys(next)) {
+    if (!/\.(?:tsx?|jsx?|mjs)$/i.test(filePath) || isDevToolPath(filePath)) continue;
+    const src = next[filePath] || '';
+
+    // 3a. Default import against named-only module
+    const defaultImportRe =
+      /\bimport\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:,\s*\{[^}]*\})?\s*from\s*['"]([^'"]+)['"]/g;
+    let m: RegExpExecArray | null;
+    while ((m = defaultImportRe.exec(src)) !== null) {
+      const localName = m[1];
+      const spec = m[2].trim();
+      if (!spec.startsWith('./') && !spec.startsWith('../') && !spec.startsWith('@/')) continue;
+      const targetPath = resolveVirtualModule(spec, filePath, next);
+      if (!targetPath || !/\.(?:tsx?|jsx?|mjs)$/i.test(targetPath)) continue;
+      const targetSrc = next[targetPath] || '';
+      const info = extractModuleExportNames(targetSrc);
+      if (!info.hasDefault && info.named.has(localName)) {
+        next[targetPath] = `${targetSrc.trimEnd()}\nexport default ${localName};\n`;
+        modifiedSet.add(targetPath);
+        fixes.push(`${targetPath}: Menambahkan "export default ${localName};" otomatis.`);
+      }
+    }
+
+    // 3b. Named import against default-only module with matching symbol name
+    const namedImportRe = /\bimport\s*\{([^}]+)\}\s*from\s*['"]([^'"]+)['"]/g;
+    while ((m = namedImportRe.exec(src)) !== null) {
+      const spec = m[2].trim();
+      if (!spec.startsWith('./') && !spec.startsWith('../') && !spec.startsWith('@/')) continue;
+      const targetPath = resolveVirtualModule(spec, filePath, next);
+      if (!targetPath || !/\.(?:tsx?|jsx?|mjs)$/i.test(targetPath)) continue;
+      const targetSrc = next[targetPath] || '';
+      const info = extractModuleExportNames(targetSrc);
+      if (!info.hasDefault || !info.defaultSymbol) continue;
+
+      const wanted = m[1]
+        .split(',')
+        .map((p) => p.trim())
+        .filter((p) => p && !/^type\s+/i.test(p))
+        .map((p) => p.split(/\s+as\s+/i)[0]?.trim() || '');
+
+      if (wanted.includes(info.defaultSymbol) && !info.named.has(info.defaultSymbol)) {
+        next[targetPath] = `${targetSrc.trimEnd()}\nexport { ${info.defaultSymbol} };\n`;
+        modifiedSet.add(targetPath);
+        fixes.push(`${targetPath}: Menambahkan named export "{ ${info.defaultSymbol} }" otomatis.`);
+      }
+    }
+  }
+
+  // 4. Repair empty createRoot().render() / missing React import
+  const entryFix = repairReactEntryInFiles(next);
+  if (entryFix.repairedPath) {
+    next[entryFix.repairedPath] = entryFix.files[entryFix.repairedPath];
+    modifiedSet.add(entryFix.repairedPath);
+    fixes.push(`${entryFix.repairedPath}: Memperbaiki mount <App /> / import React.`);
+  }
+
+  // 5. Missing React entry recovery for games (engine.ts -> App.tsx + main.tsx)
+  const gameEntryRecovery = ensureMissingGameEntryFiles(next, { title: safeTitle });
+  if (gameEntryRecovery.addedPaths.length > 0) {
+    for (const p of gameEntryRecovery.addedPaths) {
+      next[p] = gameEntryRecovery.files[p];
+      if (p in rawFiles) modifiedSet.add(p);
+      else addedSet.add(p);
+    }
+    fixes.push(
+      gameEntryRecovery.synthesizedFromEngine
+        ? `Entry point (src/App.tsx & src/main.tsx) dibuat otomatis dari "${gameEntryRecovery.synthesizedFromEngine}".`
+        : `Entry point (${gameEntryRecovery.addedPaths.join(', ')}) dilengkapi otomatis.`
+    );
+  }
+
+  // 6. Missing React entry recovery for non-game web / apps / dashboards (pages/components -> App.tsx + main.tsx)
+  const stillMissingEntry =
+    !findCaseInsensitiveFile(next, KNOWN_ENTRY_FILES) && !findExportedReactAppFile(next);
+  if (stillMissingEntry && isReactProjectFiles(next)) {
+    const viewComponents = detectReactViewComponents(next);
+    if (viewComponents.length > 0) {
+      next['src/App.tsx'] = buildSynthesizedWebAppTsx(viewComponents, safeTitle);
+      addedSet.add('src/App.tsx');
+      const webEntryRecovery = ensureMissingGameEntryFiles(next, { title: safeTitle });
+      for (const p of webEntryRecovery.addedPaths) {
+        next[p] = webEntryRecovery.files[p];
+        if (p in rawFiles) modifiedSet.add(p);
+        else addedSet.add(p);
+      }
+      fixes.push(
+        `Entry point web app (src/App.tsx & src/main.tsx) dibuat otomatis dari ${viewComponents.length} halaman/komponen yang tersedia.`
+      );
+    }
+  }
+
+  return {
+    files: next,
+    modifiedPaths: Array.from(modifiedSet),
+    addedPaths: Array.from(addedSet),
+    fixes,
+  };
+}
+
 function getBasePackageName(specifier: string): string {
   if (specifier.startsWith('@')) {
     const parts = specifier.split('/');

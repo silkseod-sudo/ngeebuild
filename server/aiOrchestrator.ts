@@ -968,8 +968,20 @@ export function buildAutoRepairPrompt(
   }
   const anchorBlock = eofAnchors.length > 0 ? `\n\n${eofAnchors.join('\n\n')}` : '';
 
+  const isMissingEntryError = errors.some(
+    (e) =>
+      e.code === 'MISSING_ENTRY_POINT' ||
+      /tidak ditemukan entry point|entry point tidak ditemukan/i.test(e.message)
+  );
+  const missingEntryBlock =
+    isMissingEntryError && currentFiles
+      ? `\n\nMISSING ENTRY POINT RECOVERY (DO NOT delete or rewrite helper files):\n` +
+        `Existing files & exports:\n${extractExportSummary(currentFiles) || '- (none)'}\n` +
+        `-> Preserve existing helper files (e.g. src/game/types.ts, src/game/assets.ts, src/game/engine.ts) and emit ONLY the missing entry file(s) (src/App.tsx and src/main.tsx) wired to the EXACT existing exports.`
+      : '';
+
   return (
-    `PRE-BUILD AUDIT & COMPILE ERRORS DETECTED (${errors.length} total):\n${details}${truncNote}${anchorBlock}\n\n` +
+    `PRE-BUILD AUDIT & COMPILE ERRORS DETECTED (${errors.length} total):\n${details}${truncNote}${anchorBlock}${missingEntryBlock}\n\n` +
     `As the Debugging Specialist, execute AUDIT -> DIAGNOSE -> REPAIR cleanly:\n` +
     `- Fix EVERY error listed above, not just the first one.\n` +
     `- Preserve all existing features, UI, auth, routing, and design.\n` +
@@ -1027,11 +1039,29 @@ export function extractExportSummary(files: Record<string, string>): string {
   return lines.join('\n');
 }
 
+function extractEngineApiSnippet(files: Record<string, string>): string {
+  const engineKey = Object.keys(files).find((k) => /(?:^|\/)(?:game)?engine\.[tj]sx?$/i.test(k));
+  if (!engineKey) return '';
+  const src = files[engineKey] || '';
+  const lines = src.split('\n');
+  const sigLines = lines
+    .filter((line) =>
+      /^\s*(?:export\s+(?:default\s+)?(?:class|function|const|interface|type)|constructor\s*\(|(?:public\s+|async\s+)?(?:start|pause|resume|restart|reset|dispose|destroy|cleanup|resize|update|getState|setCallbacks)\s*\()/.test(
+        line
+      )
+    )
+    .slice(0, 28)
+    .map((l) => l.trim());
+  if (sigLines.length === 0) return '';
+  return `\nENGINE API SIGNATURES (${engineKey}):\n${sigLines.map((l) => `  ${l}`).join('\n')}\n`;
+}
+
 export function buildMissingEntryContinuationInstruction(
   files: Record<string, string>,
   hasEngineFile: boolean
 ): string {
   const exportSummary = extractExportSummary(files);
+  const engineApi = hasEngineFile ? extractEngineApiSnippet(files) : '';
   const missingList = [
     ...(hasEngineFile ? [] : ['src/game/engine.ts']),
     'src/App.tsx',
@@ -1041,15 +1071,14 @@ export function buildMissingEntryContinuationInstruction(
 The previous generation stopped after writing helper files and did NOT emit the entry point!
 
 EXISTING FILES & EXPORTS (DO NOT rewrite these unless fixing a syntax error):
-${exportSummary || '- (none)'}
-
+${exportSummary || '- (none)'}${engineApi}
 YOUR EXACT TASK:
 Emit ONLY the missing core file(s) right now in this order:
 ${missingList.map((f, i) => `${i + 1}. ${f}`).join('\n')}
 
 RULES:
 - Import and reuse the existing helper files above using their EXACT exported names (check paths & default vs named exports!).
-- Keep code compact, complete, and immediately playable (~150-350 lines total across the emitted files).
+- Keep code compact, complete, and immediately playable (~120-260 lines total across the emitted files so it NEVER truncates).
 - Use React 19 + TypeScript + Three.js r184 APIs (BoxGeometry/SphereGeometry, outputColorSpace = THREE.SRGBColorSpace, .js on three/addons/*.js).
 - Provide start overlay, HUD, pause/gameover/victory modals, instant Restart, mobile touch controls, and window.__nvGame hook.
 - Default visible UI copy to Bahasa Indonesia.

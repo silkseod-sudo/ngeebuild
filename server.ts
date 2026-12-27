@@ -37,9 +37,11 @@ import {
   SPECIALIST_PROFILES,
 } from './server/aiOrchestrator.ts';
 import {
+  autoHealProjectFiles,
   bundleVirtualReactProject,
   checkFilesSyntax,
   detectSyntaxTruncatedFiles,
+  findGameEngineFile,
   inspectFileEofTruncation,
   isReactProjectFiles,
   repairReactEntryInFiles,
@@ -1617,8 +1619,26 @@ async function startServer() {
       });
       return;
     }
-    const result = await bundleVirtualReactProject(files as Record<string, string>);
+    const rawFilesMap = files as Record<string, string>;
+    const result = await bundleVirtualReactProject(rawFilesMap);
     if (!result.ok) {
+      const healed = autoHealProjectFiles(rawFilesMap);
+      const touched = Array.from(new Set([...healed.addedPaths, ...healed.modifiedPaths]));
+      if (touched.length > 0) {
+        const recovered = await bundleVirtualReactProject(healed.files);
+        if (recovered.ok) {
+          res.json({
+            ok: true,
+            html: recovered.html,
+            entryFile: recovered.entryFile,
+            externals: recovered.externals,
+            diagnostics: [],
+            warnings: [...healed.fixes, ...recovered.warnings],
+            recoveredPaths: touched,
+          });
+          return;
+        }
+      }
       res.status(422).json({
         ok: false,
         error: result.diagnostics[0] || 'Kompilasi proyek gagal.',
@@ -2434,8 +2454,8 @@ async function startServer() {
 
       // Sequential continuation loop for remaining split stages, truncated output, or missing React entry point
       let stageContPass = 0;
-      const maxStageContPasses = 2;
-      while (stageContPass < maxStageContPasses && !clientClosed && Date.now() - startedAt < 130_000) {
+      const maxStageContPasses = 3;
+      while (stageContPass < maxStageContPasses && !clientClosed && Date.now() - startedAt < 135_000) {
         const needsMissingEntry = effectiveStack === 'react-ts' && !hasReactEntryFile(mergedFiles);
         const remainingStages = optState.taskSplit.stages.filter((s) => s.status !== 'done');
         const needsContinuation =
@@ -2448,7 +2468,7 @@ async function startServer() {
         stageContPass += 1;
 
         const nextStage = remainingStages[0] ?? null;
-        const hasEngineFile = Object.keys(mergedFiles).some((k) => /engine\.[tj]sx?$/i.test(k));
+        const hasEngineFile = Boolean(findGameEngineFile(mergedFiles));
         const updatedPersistent = buildPersistentProjectContext({
           files: mergedFiles,
           prompt: optState.promptCompression.optimizedPrompt || prompt,
@@ -2469,27 +2489,30 @@ async function startServer() {
         try {
           const eofAnchors =
             truncatedFiles.length > 0 ? buildEofAnchorsBlock(mergedFiles, truncatedFiles) : '';
+          const focusMissingEntryOnly = needsMissingEntry && hasEngineFile && truncatedFiles.length === 0;
           const contPromptText = buildTextPrompt(
             {
               ...body,
               currentFiles: mergedFiles,
               errorContext: eofAnchors || undefined,
               prompt:
-                (truncatedFiles.length > 0
-                  ? `Complete ONLY the truncated file(s) (${truncatedFiles.join(', ')}) — prefer <append_tail path="...">...</append_tail> starting immediately after the last line shown so nothing truncates again! `
-                  : '') +
-                (nextStage
-                  ? `Execute ONLY remaining stage "${nextStage.title}" (${nextStage.instruction}) using existing files cleanly without rewriting completed files. `
-                  : `Keep ALL existing files intact and complete missing modules/entry files cleanly. `) +
-                `Goal: ${optState.promptCompression.optimizedPrompt || prompt}`,
+                focusMissingEntryOnly
+                  ? `CRITICAL: Helper and engine files already exist (DO NOT rewrite or delete them). Emit ONLY src/App.tsx and src/main.tsx wired to the exact existing exports so the game compiles and runs immediately. Goal: ${optState.promptCompression.optimizedPrompt || prompt}`
+                  : (truncatedFiles.length > 0
+                      ? `Complete ONLY the truncated file(s) (${truncatedFiles.join(', ')}) — prefer <append_tail path="...">...</append_tail> starting immediately after the last line shown so nothing truncates again! `
+                      : '') +
+                    (nextStage
+                      ? `Execute ONLY remaining stage "${nextStage.title}" (${nextStage.instruction}) using existing files cleanly without rewriting completed files. `
+                      : `Keep ALL existing files intact and complete missing modules/entry files cleanly. `) +
+                    `Goal: ${optState.promptCompression.optimizedPrompt || prompt}`,
             },
             optState,
-            nextStage
+            focusMissingEntryOnly ? null : nextStage
           );
           const contSystemInstruction =
             truncatedFiles.length > 0 && !needsMissingEntry
               ? buildCompactRepairSystemInstruction(effectiveStack)
-              : needsMissingEntry && plan.gamePlan
+              : needsMissingEntry && (plan.gamePlan || hasEngineFile)
                 ? buildMissingEntryContinuationInstruction(mergedFiles, hasEngineFile)
                 : orchestrated.layer1SystemInstruction;
           const contResult = await runModelGeneration(
@@ -2574,6 +2597,29 @@ async function startServer() {
         } catch (contErr) {
           console.warn('Staged continuation pass failed:', sanitizeErrorMessage(contErr));
           break;
+        }
+      }
+
+      // Deterministic universal auto-heal across ALL project types (static web, web apps, dashboards, 2D/3D games):
+      // fixes import case mismatches, missing barrels, default/named mismatches, three/addons/*.js,
+      // empty createRoot().render(), missing index.html, and missing React entry files without deleting helpers.
+      {
+        const universalHeal = autoHealProjectFiles(mergedFiles, {
+          targetStack: effectiveStack,
+          title: prelimTitle,
+        });
+        const healedPaths = Array.from(
+          new Set([...universalHeal.addedPaths, ...universalHeal.modifiedPaths])
+        );
+        if (healedPaths.length > 0) {
+          mergedFiles = universalHeal.files;
+          latestMergedFiles = mergedFiles;
+          changedFiles = Array.from(new Set([...changedFiles, ...healedPaths]));
+          entryAutoRepaired = true;
+          writeSse(res, {
+            type: 'status',
+            message: `Auto-Heal: menerapkan ${universalHeal.fixes.length} perbaikan otomatis (${healedPaths.slice(0, 4).join(', ')}${healedPaths.length > 4 ? ', ...' : ''}).`,
+          });
         }
       }
 
@@ -2791,12 +2837,18 @@ async function startServer() {
             }
             entryAutoRepaired = true;
           }
-          const postRepairEntryFix = repairReactEntryInFiles(mergedFiles);
-          if (postRepairEntryFix.repairedPath) {
-            mergedFiles = postRepairEntryFix.files;
+          const postHeal = autoHealProjectFiles(mergedFiles, {
+            targetStack: effectiveStack,
+            title: prelimTitle,
+          });
+          const postHealedPaths = Array.from(
+            new Set([...postHeal.addedPaths, ...postHeal.modifiedPaths])
+          );
+          if (postHealedPaths.length > 0) {
+            mergedFiles = postHeal.files;
             latestMergedFiles = mergedFiles;
-            if (!repairedKeys.includes(postRepairEntryFix.repairedPath)) {
-              repairedKeys.push(postRepairEntryFix.repairedPath);
+            for (const p of postHealedPaths) {
+              if (!repairedKeys.includes(p)) repairedKeys.push(p);
             }
             entryAutoRepaired = true;
           }
@@ -2857,6 +2909,42 @@ async function startServer() {
         } catch (repairErr) {
           console.warn(`Auto-repair pass ${pass} failed:`, sanitizeErrorMessage(repairErr));
           break;
+        }
+      }
+
+      // Final deterministic universal auto-heal after AI repair loop for ALL build types
+      if (!validation.ok && !clientClosed) {
+        const finalHeal = autoHealProjectFiles(mergedFiles, {
+          targetStack: effectiveStack,
+          title: prelimTitle,
+        });
+        const finalHealedPaths = Array.from(
+          new Set([...finalHeal.addedPaths, ...finalHeal.modifiedPaths])
+        );
+        if (finalHealedPaths.length > 0) {
+          mergedFiles = finalHeal.files;
+          latestMergedFiles = mergedFiles;
+          changedFiles = Array.from(new Set([...changedFiles, ...finalHealedPaths]));
+          entryAutoRepaired = true;
+          autoRepaired = true;
+          verificationRun = await executeVerificationPipeline({
+            buildId: orchestrated.buildId,
+            ownerId: decoded.uid,
+            projectId,
+            prompt,
+            requirements: orchestrated.requirements,
+            previousFiles: effectiveBaselineFiles,
+            mergedFiles,
+            changedFiles,
+            targetStack: effectiveStack,
+            isRepairOrEdit: Object.keys(effectiveBaselineFiles).length > 0,
+            repairAttempts: repairPasses + 1,
+            onStatus: (msg) => {
+              if (!clientClosed) writeSse(res, { type: 'status', message: msg });
+            },
+          });
+          validation = verificationRun.validation;
+          evidenceReport = verificationRun.evidenceReport;
         }
       }
 

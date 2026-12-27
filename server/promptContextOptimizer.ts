@@ -461,35 +461,35 @@ export function planAutomaticTaskSplitting(params: {
       {
         id: 'stage_game_foundation',
         order: 1,
-        title: 'Fondasi Game, Tipe, Aset Prosedural & Audio SFX',
+        title: 'Entry Runnable, Fondasi Game & Tipe Inti',
         scope: 'foundation',
         dependsOn: [],
-        targetPatterns: ['index.html', 'src/index.css', 'src/game/types.ts', 'src/game/assets.ts', 'src/game/audio.ts'],
+        targetPatterns: ['index.html', 'src/index.css', 'src/main.tsx', 'src/App.tsx', 'src/game/types.ts'],
         status: 'pending',
         instruction:
-          'Tahap 1: Buat struktur fondasi (index.html, src/index.css, tipe state, generator aset/tekstur prosedural & Web Audio SFX) tanpa placeholder.',
+          'Tahap 1 (ENTRY-FIRST): Buat file entry yang langsung bisa di-bundle terlebih dahulu (index.html, src/index.css, src/main.tsx, src/App.tsx, src/game/types.ts) dengan shell canvas/HUD dasar tanpa placeholder agar preview tidak pernah error missing entry point.',
       },
       {
         id: 'stage_game_engine',
         order: 2,
-        title: 'Core Game Engine, Fisika, AI, Kamera & Loop',
+        title: 'Core Game Engine, Aset Prosedural, Audio & Loop',
         scope: 'logic',
         dependsOn: ['stage_game_foundation'],
-        targetPatterns: ['src/game/engine.ts', 'src/game/*'],
+        targetPatterns: ['src/game/engine.ts', 'src/game/assets.ts', 'src/game/audio.ts', 'src/game/*'],
         status: 'pending',
         instruction:
-          'Tahap 2: Implementasikan engine utama (Three.js/Phaser/PixiJS, WebGL fallback, AI, kontrol, scoring, window.__nvGame) memakai fondasi Tahap 1.',
+          'Tahap 2: Implementasikan engine utama (default Three.js r184 3D atau Phaser/PixiJS sesuai prompt, WebGL fallback, tekstur/aset prosedural, Web Audio SFX, AI, kontrol, scoring, window.__nvGame) memakai tipe dari Tahap 1.',
       },
       {
         id: 'stage_game_integration',
         order: 3,
-        title: 'HUD, Overlay Menu, Kontrol Sentuh & Entry App',
+        title: 'Integrasi HUD, Overlay Menu & Kontrol Sentuh Mobile',
         scope: 'integration',
         dependsOn: ['stage_game_foundation', 'stage_game_engine'],
         targetPatterns: ['src/App.tsx', 'src/main.tsx'],
         status: 'pending',
         instruction:
-          'Tahap 3: Hubungkan UI HUD, start/pause/gameover overlay, kontrol mobile, dan entry src/App.tsx + src/main.tsx.',
+          'Tahap 3: Lengkapi UI HUD, start/pause/gameover overlay, kontrol sentuh mobile responsif, dan hubungkan penuh ke engine Tahap 2 di src/App.tsx + src/main.tsx tanpa menghapus helper yang sudah ada.',
       },
     ];
     return {
@@ -511,13 +511,13 @@ export function planAutomaticTaskSplitting(params: {
     {
       id: 'stage_foundation',
       order: 1,
-      title: 'Fondasi Data, Tipe, Gaya & Utilitas Storage',
+      title: 'Entry Runnable, Fondasi Data, Tipe & Gaya',
       scope: 'foundation',
       dependsOn: [],
-      targetPatterns: ['index.html', 'src/index.css', 'src/types.ts', 'src/utils/*'],
+      targetPatterns: ['index.html', 'src/index.css', 'src/main.tsx', 'src/App.tsx', 'src/types.ts', 'src/utils/*'],
       status: 'pending',
       instruction:
-        'Tahap 1: Bangun tipe entitas inti (src/types.ts), utilitas persistensi/format, stylesheet responsif, dan seed data awal.',
+        'Tahap 1 (ENTRY-FIRST): Buat file entry yang langsung bisa di-bundle terlebih dahulu (index.html, src/index.css, src/main.tsx, src/App.tsx) bersama tipe entitas inti (src/types.ts), utilitas persistensi/format, dan shell navigasi dasar agar preview tidak pernah gagal missing entry point.',
     },
   ];
 
@@ -542,10 +542,10 @@ export function planAutomaticTaskSplitting(params: {
     title: 'Komponen Fitur Utama & Tampilan Interaktif',
     scope: 'ui',
     dependsOn: [prevUiDep],
-    targetPatterns: ['src/components/*'],
+    targetPatterns: ['src/components/*', 'src/pages/*'],
     status: 'pending',
     instruction:
-      'Bangun komponen UI modular untuk seluruh fitur utama agar responsif dan berfungsi end-to-end.',
+      'Bangun komponen/halaman UI modular untuk seluruh fitur utama agar responsif dan berfungsi end-to-end.',
   });
 
   stages.push({
@@ -557,7 +557,7 @@ export function planAutomaticTaskSplitting(params: {
     targetPatterns: ['src/App.tsx', 'src/main.tsx'],
     status: 'pending',
     instruction:
-      'Hubungkan seluruh komponen & service di src/App.tsx dan src/main.tsx dengan zero dead button dan responsivitas penuh.',
+      'Hubungkan seluruh komponen, halaman & service ke src/App.tsx dan src/main.tsx dengan zero dead button, zero missing import, dan responsivitas penuh tanpa menghapus file helper.',
   });
 
   return {
