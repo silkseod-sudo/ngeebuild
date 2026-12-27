@@ -11,19 +11,33 @@ import {
   Save,
 } from 'lucide-react';
 import type { UserProfile } from '../types';
+import { loadRuntimeConfig, saveRuntimeConfig } from '../utils/streamClient';
 
 interface AdminDashboardProps {
   currentUser: UserProfile;
 }
 
 export default function AdminDashboard({ currentUser }: AdminDashboardProps) {
+  const initialConfig = loadRuntimeConfig();
   const [activeTab, setActiveTab] = useState<'models' | 'rbac' | 'security'>('models');
-  const [geminiModel, setGeminiModel] = useState('gemini-2.5-flash');
-  const [streaming, setStreaming] = useState(true);
+  const [geminiModel, setGeminiModel] = useState(initialConfig.defaultModel);
+  const [streaming, setStreaming] = useState(initialConfig.streamingEnabled);
+  const [timeoutSec, setTimeoutSec] = useState(initialConfig.timeoutSec);
+  const [maxOutputTokens, setMaxOutputTokens] = useState(initialConfig.maxOutputTokens);
   const [savedStatus, setSavedStatus] = useState<string | null>(null);
 
   const handleSaveSettings = () => {
-    setSavedStatus('Konfigurasi Super Admin berhasil diperbarui!');
+    const safeTimeout = Math.min(Math.max(Number(timeoutSec) || 600, 30), 600);
+    const safeTokens = Math.min(Math.max(Number(maxOutputTokens) || 65536, 1024), 65536);
+    setTimeoutSec(safeTimeout);
+    setMaxOutputTokens(safeTokens);
+    saveRuntimeConfig({
+      defaultModel: geminiModel,
+      streamingEnabled: streaming,
+      timeoutSec: safeTimeout,
+      maxOutputTokens: safeTokens,
+    });
+    setSavedStatus('Konfigurasi streaming & batas token berhasil disimpan!');
     setTimeout(() => setSavedStatus(null), 3000);
   };
 
@@ -114,7 +128,7 @@ export default function AdminDashboard({ currentUser }: AdminDashboardProps) {
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
               <h3 className="text-sm font-bold text-slate-200 flex items-center gap-2">
                 <Cpu className="w-4 h-4 text-sky-400" />
-                Default Inference Model
+                Model Inferensi & Streaming
               </h3>
               <div className="space-y-3">
                 <div>
@@ -125,15 +139,14 @@ export default function AdminDashboard({ currentUser }: AdminDashboardProps) {
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-xs text-slate-200 outline-none focus:border-sky-500"
                   >
                     <option value="gemini-2.5-flash">Gemini 2.5 Flash (Rekomendasi - Cepat & Cerdas)</option>
-                    <option value="gemini-1.5-pro">Gemini 1.5 Pro (In-depth Code Architect)</option>
-                    <option value="bankai-v1">Bankai Engine Router</option>
+                    <option value="gemini-2.5-pro">Gemini 2.5 Pro (Arsitek Kode Mendalam)</option>
                   </select>
                 </div>
 
                 <div className="flex items-center justify-between p-3 bg-slate-950 rounded-xl border border-slate-800">
                   <div>
-                    <span className="text-xs font-medium text-slate-200 block">Streaming Response</span>
-                    <span className="text-[11px] text-slate-500">Kirim token real-time saat kompilasi</span>
+                    <span className="text-xs font-medium text-slate-200 block">Respons Streaming (SSE)</span>
+                    <span className="text-[11px] text-slate-500">Kirim token real-time dengan sinyal keep-alive</span>
                   </div>
                   <input
                     type="checkbox"
@@ -142,29 +155,67 @@ export default function AdminDashboard({ currentUser }: AdminDashboardProps) {
                     className="w-4 h-4 accent-sky-500 rounded"
                   />
                 </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-xs text-slate-400 block mb-1">
+                      Batas Waktu Streaming (detik)
+                    </label>
+                    <input
+                      type="number"
+                      min={30}
+                      max={600}
+                      step={30}
+                      value={timeoutSec}
+                      onChange={(e) => setTimeoutSec(Number(e.target.value))}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-xs text-slate-200 outline-none focus:border-sky-500 font-mono"
+                    />
+                    <span className="text-[10px] text-slate-500 mt-1 block">Maksimal 600 detik (10 menit)</span>
+                  </div>
+
+                  <div>
+                    <label className="text-xs text-slate-400 block mb-1">
+                      Batas Output Token
+                    </label>
+                    <input
+                      type="number"
+                      min={1024}
+                      max={65536}
+                      step={1024}
+                      value={maxOutputTokens}
+                      onChange={(e) => setMaxOutputTokens(Number(e.target.value))}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-xs text-slate-200 outline-none focus:border-sky-500 font-mono"
+                    />
+                    <span className="text-[10px] text-slate-500 mt-1 block">Maksimal 65.536 token</span>
+                  </div>
+                </div>
               </div>
             </div>
 
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
               <h3 className="text-sm font-bold text-slate-200 flex items-center gap-2">
                 <Zap className="w-4 h-4 text-amber-400" />
-                Token & Credit Ledgers
+                Kuota & Perlindungan Build
               </h3>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Super admin memiliki kuota tak terbatas (999,999 pts). Pengguna free mendapatkan 500 kredit bulanan untuk kompilasi game 3D/2D di Playground Chat.
+                Super admin memiliki kuota tak terbatas (999.999 poin). Pengguna gratis mendapatkan 500 kredit bulanan untuk kompilasi game 3D/2D di Obrolan Playground.
               </p>
               <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 space-y-2 font-mono text-xs">
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Biaya Chat Standard</span>
-                  <span className="text-slate-300">10 pts / query</span>
+                  <span className="text-slate-500">Biaya Obrolan Standar</span>
+                  <span className="text-slate-300">10 poin / kueri</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Biaya 3D Full Build</span>
-                  <span className="text-slate-300">50 pts / build</span>
+                  <span className="text-slate-500">Biaya Build Penuh 3D</span>
+                  <span className="text-slate-300">50 poin / build</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Validasi Asset Eksternal</span>
-                  <span className="text-emerald-400">0 pts (Gratis)</span>
+                  <span className="text-slate-500">Keep-Alive Proxy SSE</span>
+                  <span className="text-emerald-400">Aktif (setiap 5 detik)</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Validasi URL Blueprint</span>
+                  <span className="text-emerald-400">2.048 karakter</span>
                 </div>
               </div>
             </div>

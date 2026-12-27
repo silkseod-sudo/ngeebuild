@@ -132,7 +132,7 @@ service cloud.firestore {
         data.keys().hasOnly(['id', 'name', 'baseUrl', 'enabled', 'isPrimary', 'updatedAt']) &&
         isValidId(data.id) &&
         isBoundedString(data.name, 1, 80) &&
-        isBoundedString(data.baseUrl, 8, 240) &&
+        isBoundedString(data.baseUrl, 8, 2048) &&
         data.enabled is bool &&
         data.isPrimary is bool &&
         data.updatedAt is timestamp;
@@ -145,7 +145,7 @@ service cloud.firestore {
         isBoundedString(data.modelId, 1, 128) &&
         isValidId(data.providerId) &&
         isBoundedString(data.displayName, 1, 100) &&
-        isOptionalBoundedString(data, 'description', 300) &&
+        isOptionalBoundedString(data, 'description', 1024) &&
         data.enabled is bool &&
         data.isDefault is bool &&
         isNonNegativeNumber(data.creditCostPerRequest) &&
@@ -160,13 +160,13 @@ service cloud.firestore {
         data.keys().hasOnly(['id', 'providerId', 'baseUrl', 'defaultModelId', 'streamingEnabled', 'retryAttempts', 'timeoutMs', 'lastTestStatus', 'lastTestMessage', 'lastTestLatencyMs', 'updatedAt']) &&
         isValidId(data.id) &&
         isValidId(data.providerId) &&
-        isBoundedString(data.baseUrl, 8, 240) &&
+        isBoundedString(data.baseUrl, 8, 2048) &&
         isBoundedString(data.defaultModelId, 1, 128) &&
         data.streamingEnabled is bool &&
         isNonNegativeNumber(data.retryAttempts) &&
         data.retryAttempts <= 5 &&
         isNonNegativeNumber(data.timeoutMs) &&
-        data.timeoutMs <= 120000 &&
+        data.timeoutMs <= 600000 &&
         data.lastTestStatus in ['untested', 'ok', 'error'] &&
         isOptionalBoundedString(data, 'lastTestMessage', 300) &&
         (!('lastTestLatencyMs' in data) || isNonNegativeNumber(data.lastTestLatencyMs)) &&
@@ -330,7 +330,7 @@ service cloud.firestore {
         data.keys().hasOnly(['id', 'name', 'description', 'credits', 'bonusCredits', 'priceIdr', 'popular', 'active', 'sortOrder', 'updatedAt']) &&
         isValidId(data.id) &&
         isBoundedString(data.name, 1, 64) &&
-        isOptionalBoundedString(data, 'description', 240) &&
+        isOptionalBoundedString(data, 'description', 1024) &&
         isNonNegativeNumber(data.credits) &&
         data.credits > 0 &&
         isNonNegativeNumber(data.bonusCredits) &&
@@ -347,7 +347,7 @@ service cloud.firestore {
         data.keys().hasOnly(['id', 'provider', 'baseUrl', 'merchantName', 'enabled', 'qrExpiryMinutes', 'defaultMode', 'lastTestStatus', 'lastTestMessage', 'updatedAt']) &&
         isValidId(data.id) &&
         isBoundedString(data.provider, 1, 32) &&
-        isBoundedString(data.baseUrl, 8, 240) &&
+        isBoundedString(data.baseUrl, 8, 2048) &&
         isBoundedString(data.merchantName, 1, 100) &&
         data.enabled is bool &&
         isNonNegativeNumber(data.qrExpiryMinutes) &&
