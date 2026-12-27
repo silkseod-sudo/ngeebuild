@@ -76,7 +76,7 @@
       "properties": {
         "id": { "type": "string", "maxLength": 64 },
         "name": { "type": "string", "maxLength": 80 },
-        "baseUrl": { "type": "string", "maxLength": 2048 },
+        "baseUrl": { "type": "string", "maxLength": 240 },
         "enabled": { "type": "boolean" },
         "isPrimary": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -92,7 +92,7 @@
         "modelId": { "type": "string", "maxLength": 128 },
         "providerId": { "type": "string", "maxLength": 64 },
         "displayName": { "type": "string", "maxLength": 100 },
-        "description": { "type": "string", "maxLength": 1024 },
+        "description": { "type": "string", "maxLength": 300 },
         "enabled": { "type": "boolean" },
         "isDefault": { "type": "boolean" },
         "creditCostPerRequest": { "type": "number" },
@@ -110,7 +110,7 @@
       "properties": {
         "id": { "type": "string", "maxLength": 64 },
         "providerId": { "type": "string", "maxLength": 64 },
-        "baseUrl": { "type": "string", "maxLength": 2048 },
+        "baseUrl": { "type": "string", "maxLength": 240 },
         "defaultModelId": { "type": "string", "maxLength": 128 },
         "streamingEnabled": { "type": "boolean" },
         "retryAttempts": { "type": "number" },
@@ -299,7 +299,7 @@
       "properties": {
         "id": { "type": "string", "maxLength": 64 },
         "name": { "type": "string", "maxLength": 64 },
-        "description": { "type": "string", "maxLength": 1024 },
+        "description": { "type": "string", "maxLength": 240 },
         "credits": { "type": "number" },
         "bonusCredits": { "type": "number" },
         "priceIdr": { "type": "number" },
@@ -317,7 +317,7 @@
       "properties": {
         "id": { "type": "string", "maxLength": 64 },
         "provider": { "type": "string", "maxLength": 32 },
-        "baseUrl": { "type": "string", "maxLength": 2048 },
+        "baseUrl": { "type": "string", "maxLength": 240 },
         "merchantName": { "type": "string", "maxLength": 100 },
         "enabled": { "type": "boolean" },
         "qrExpiryMinutes": { "type": "number" },
