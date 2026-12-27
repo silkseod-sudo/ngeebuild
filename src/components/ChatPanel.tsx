@@ -4,14 +4,17 @@ import {
   ArrowUp,
   ArrowUpRight,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   ClipboardCheck,
   Crosshair,
+  FileCode2,
   Gamepad2,
   Globe,
   History,
   ImagePlus,
+  Layers,
   Loader2,
   PencilLine,
   Play,
@@ -23,11 +26,14 @@ import {
 } from 'lucide-react';
 import type {
   AiModel,
+  BuildProcessStep,
   ChatAttachment,
   ChatMessage,
+  LongPromptSession,
   RuntimeLogEntry,
   SelectedElement,
   SpecialistBadge,
+  StreamedFileItem,
   TargetStack,
   UserRole,
 } from '../types';
@@ -62,6 +68,11 @@ interface ChatPanelProps {
   onApproveReview: (msgId: string) => void;
   onReviseReview: (msgId: string, revisionNote: string) => void;
   onCancelReview: (msgId: string) => void;
+  onSubmitReviewAnswers?: (
+    msgId: string,
+    answers: Record<string, string>,
+    directBuild?: boolean
+  ) => void;
   hasProjectFiles: boolean;
   suggestions: string[];
   isRefreshingSuggestions: boolean;
@@ -69,8 +80,13 @@ interface ChatPanelProps {
   activeSpecialists: SpecialistBadge[];
   activeStack: TargetStack | null;
   activeStackReason: string;
+  buildSteps?: BuildProcessStep[];
+  streamedFiles?: StreamedFileItem[];
   gameMode?: boolean;
   onToggleGameMode?: () => void;
+  longPromptSession?: LongPromptSession | null;
+  onOpenLongPromptStudio?: (draft?: string) => void;
+  onResumeLongPrompt?: () => void;
 }
 
 function renderInlineMarkdown(text: string): React.ReactNode[] {
@@ -164,6 +180,7 @@ export function ChatPanel({
   onApproveReview,
   onReviseReview,
   onCancelReview,
+  onSubmitReviewAnswers,
   hasProjectFiles,
   suggestions,
   isRefreshingSuggestions,
@@ -171,14 +188,20 @@ export function ChatPanel({
   activeSpecialists,
   activeStack,
   activeStackReason,
+  buildSteps = [],
+  streamedFiles = [],
   gameMode = false,
   onToggleGameMode,
+  longPromptSession = null,
+  onOpenLongPromptStudio,
+  onResumeLongPrompt,
 }: ChatPanelProps) {
   const [input, setInput] = useState('');
   const [attachment, setAttachment] = useState<ChatAttachment | null>(null);
   const [inputError, setInputError] = useState('');
   const [revisingMsgId, setRevisingMsgId] = useState<string | null>(null);
   const [revisionDraft, setRevisionDraft] = useState('');
+  const [reviewDrafts, setReviewDrafts] = useState<Record<string, Record<string, string>>>({});
   const [suggestionsOpen, setSuggestionsOpen] = useState(true);
   const wasGeneratingRef = useRef(false);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -230,6 +253,13 @@ export function ChatPanel({
     if (isGenerating) return;
     const trimmed = input.trim();
     if (!trimmed && !attachment) return;
+    // Never silently truncate long prompts — route them through Long Prompt Studio
+    if (trimmed.length >= 3500 && onOpenLongPromptStudio) {
+      setInput('');
+      setInputError('');
+      onOpenLongPromptStudio(trimmed);
+      return;
+    }
     setInput('');
     setAttachment(null);
     setInputError('');
@@ -251,6 +281,15 @@ export function ChatPanel({
   const hasPendingReview = messages.some(
     (m) => m.kind === 'plan_review' && (m.review?.status === 'ready' || m.review?.status === 'streaming')
   );
+
+  const pendingClarifyingReview = [...messages]
+    .reverse()
+    .find(
+      (m) =>
+        m.kind === 'plan_review' &&
+        m.review?.stage === 'clarifying' &&
+        m.review?.status === 'ready'
+    );
 
   return (
     <aside className="flex flex-col h-full bg-white dark:bg-[#11141b] border-r border-slate-200 dark:border-slate-800">
@@ -297,16 +336,29 @@ export function ChatPanel({
 
           if (msg.kind === 'plan_review' && msg.review) {
             const rv = msg.review;
+            const isClarifying = rv.stage === 'clarifying';
+            const questions = rv.questions ?? [];
+            const savedAnswers = rv.answers ?? {};
+            const draftAnswers = reviewDrafts[msg.id] ?? {};
+            const currentAnswers: Record<string, string> = { ...savedAnswers, ...draftAnswers };
+            const answeredCount = questions.filter((q) => (currentAnswers[q.id] || '').trim()).length;
+
             const statusText =
               rv.status === 'streaming'
-                ? 'Menyusun rencana...'
+                ? isClarifying
+                  ? 'Menyiapkan pertanyaan...'
+                  : 'Menyusun rencana...'
                 : rv.status === 'approved'
-                  ? 'Disetujui'
+                  ? isClarifying
+                    ? 'Terjawab'
+                    : 'Disetujui'
                   : rv.status === 'cancelled'
                     ? 'Dibatalkan'
                     : rv.status === 'error'
                       ? 'Gagal membuat review'
-                      : 'Menunggu persetujuan';
+                      : isClarifying
+                        ? 'Menunggu jawaban kamu'
+                        : 'Menunggu persetujuan';
             const statusClass =
               rv.status === 'approved'
                 ? 'text-emerald-600 dark:text-emerald-400'
@@ -316,6 +368,16 @@ export function ChatPanel({
                     ? 'text-red-600 dark:text-red-400'
                     : 'text-blue-600 dark:text-cyan-400';
 
+            const updateDraft = (qId: string, val: string) => {
+              setReviewDrafts((prev) => ({
+                ...prev,
+                [msg.id]: {
+                  ...(prev[msg.id] ?? {}),
+                  [qId]: val,
+                },
+              }));
+            };
+
             return (
               <div
                 key={msg.id}
@@ -324,7 +386,11 @@ export function ChatPanel({
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-white min-w-0">
                     <ClipboardCheck className="w-3.5 h-3.5 text-blue-600 dark:text-cyan-400 shrink-0" />
-                    <span className="truncate">Tinjau rencana sebelum build</span>
+                    <span className="truncate">
+                      {isClarifying
+                        ? `Biar hasilnya pas, jawab dulu yuk${rv.round && rv.round > 1 ? ` (Putaran ${rv.round})` : ''}`
+                        : 'Tinjau rencana sebelum build'}
+                    </span>
                   </div>
                   <span className={`text-[11px] font-medium whitespace-nowrap shrink-0 ${statusClass}`}>
                     {statusText}
@@ -337,76 +403,106 @@ export function ChatPanel({
                   </p>
                 )}
 
-                {rv.planText ? (
-                  <ReviewPlanBody text={rv.planText} />
-                ) : rv.status === 'streaming' ? (
-                  <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 dark:text-cyan-400" />
-                    <span>AI sedang merangkum rancangan aplikasi...</span>
-                  </div>
-                ) : (
-                  <p className="text-xs text-slate-600 dark:text-slate-400">{msg.content}</p>
-                )}
-
-                {rv.status === 'ready' && !isGenerating && (
-                  <div className="space-y-2.5 pt-2 border-t border-blue-200/60 dark:border-slate-700/80">
-                    {revisingMsgId === msg.id ? (
-                      <div className="space-y-2">
-                        <textarea
-                          rows={2}
-                          value={revisionDraft}
-                          onChange={(e) => setRevisionDraft(e.target.value)}
-                          placeholder="Tulis perubahan yang diinginkan pada rencana (mis. tambah halaman harga, ubah nuansa jadi lebih minimalis)..."
-                          className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0b101b] text-slate-900 dark:text-slate-100 resize-none focus:outline-none focus:border-blue-500"
-                        />
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={!revisionDraft.trim()}
-                            onClick={() => {
-                              const note = revisionDraft.trim();
-                              if (!note) return;
-                              setRevisingMsgId(null);
-                              setRevisionDraft('');
-                              onReviseReview(msg.id, note);
-                            }}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-40 cursor-pointer"
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                            <span>Perbarui rencana</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRevisingMsgId(null);
-                              setRevisionDraft('');
-                            }}
-                            className="px-3 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800 cursor-pointer"
-                          >
-                            Batal
-                          </button>
-                        </div>
+                {isClarifying ? (
+                  <>
+                    {rv.status === 'streaming' && questions.length === 0 ? (
+                      <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 dark:text-cyan-400" />
+                        <span>AI lagi nyiapin beberapa pertanyaan singkat terkait idemu...</span>
                       </div>
                     ) : (
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="space-y-3">
+                        {rv.introText && (
+                          <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                            {rv.introText}
+                          </p>
+                        )}
+                        {questions.map((q, qIdx) => {
+                          const selectedVal = currentAnswers[q.id] ?? '';
+                          const editable = rv.status === 'ready' && !isGenerating;
+                          return (
+                            <div
+                              key={q.id}
+                              className="rounded-lg border border-slate-200/90 dark:border-slate-700/80 bg-white/90 dark:bg-[#0b101b] p-2.5 space-y-2"
+                            >
+                              <p className="text-xs font-medium text-slate-800 dark:text-slate-100 leading-snug">
+                                <span className="text-blue-600 dark:text-cyan-400 font-semibold mr-1.5">
+                                  {qIdx + 1}.
+                                </span>
+                                {q.question}
+                              </p>
+                              {q.options.length > 0 && (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {q.options.map((opt) => {
+                                    const active = selectedVal.trim() === opt.trim();
+                                    return (
+                                      <button
+                                        key={opt}
+                                        type="button"
+                                        disabled={!editable}
+                                        onClick={() => updateDraft(q.id, active ? '' : opt)}
+                                        className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors text-left ${
+                                          active
+                                            ? 'bg-blue-600 text-white border-blue-600 dark:bg-cyan-500 dark:text-[#07090d] dark:border-cyan-500'
+                                            : 'bg-slate-50 dark:bg-[#11192a] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-blue-400 dark:hover:border-cyan-400'
+                                        } ${editable ? 'cursor-pointer' : 'opacity-70 cursor-default'}`}
+                                      >
+                                        {opt}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                              {editable ? (
+                                <input
+                                  type="text"
+                                  value={selectedVal}
+                                  onChange={(e) => updateDraft(q.id, e.target.value)}
+                                  placeholder="Atau ketik jawabanmu sendiri..."
+                                  className="w-full px-2.5 py-1.5 text-[11px] rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-[#090e18] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-blue-500 dark:focus:border-cyan-400"
+                                />
+                              ) : selectedVal ? (
+                                <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-medium">
+                                  Jawaban: {selectedVal}
+                                </p>
+                              ) : null}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {rv.status === 'ready' && !isGenerating && (
+                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-blue-200/60 dark:border-slate-700/80">
                         <button
                           type="button"
-                          onClick={() => onApproveReview(msg.id)}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white transition-colors cursor-pointer"
+                          onClick={() => {
+                            if (onSubmitReviewAnswers) {
+                              onSubmitReviewAnswers(msg.id, currentAnswers, false);
+                            } else {
+                              onApproveReview(msg.id);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 dark:bg-cyan-500 dark:hover:bg-cyan-400 dark:text-[#07090d] text-white transition-colors cursor-pointer"
                         >
-                          <Play className="w-3 h-3 fill-current" />
-                          <span>Setuju &amp; Build</span>
+                          <Check className="w-3.5 h-3.5" />
+                          <span>
+                            {answeredCount > 0 ? `Kirim Jawaban (${answeredCount}) & Lanjut` : 'Lanjut Susun Rencana'}
+                          </span>
                         </button>
                         <button
                           type="button"
                           onClick={() => {
-                            setRevisingMsgId(msg.id);
-                            setRevisionDraft('');
+                            if (onSubmitReviewAnswers) {
+                              onSubmitReviewAnswers(msg.id, currentAnswers, true);
+                            } else {
+                              onApproveReview(msg.id);
+                            }
                           }}
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-300 dark:border-slate-700 bg-white dark:bg-transparent text-slate-700 dark:text-slate-200 hover:border-blue-500 transition-colors cursor-pointer"
                         >
-                          <PencilLine className="w-3.5 h-3.5" />
-                          <span>Revisi rencana</span>
+                          <Play className="w-3 h-3 fill-current" />
+                          <span>Langsung Build</span>
                         </button>
                         <button
                           type="button"
@@ -417,7 +513,106 @@ export function ChatPanel({
                         </button>
                       </div>
                     )}
-                  </div>
+                  </>
+                ) : (
+                  <>
+                    {rv.qaHistory && rv.qaHistory.length > 0 && (
+                      <div className="rounded-lg border border-slate-200/80 dark:border-slate-700/70 bg-white/70 dark:bg-[#090e18] p-2.5 space-y-1">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                          Ringkasan jawaban kamu
+                        </p>
+                        {rv.qaHistory.map((item, idx) => (
+                          <p key={idx} className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                            <span className="font-medium text-slate-800 dark:text-slate-100">{item.question}</span>{' '}
+                            → {item.answer}
+                          </p>
+                        ))}
+                      </div>
+                    )}
+
+                    {rv.planText ? (
+                      <ReviewPlanBody text={rv.planText} />
+                    ) : rv.status === 'streaming' ? (
+                      <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 dark:text-cyan-400" />
+                        <span>AI sedang merangkum rancangan aplikasi...</span>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-600 dark:text-slate-400">{msg.content}</p>
+                    )}
+
+                    {rv.status === 'ready' && !isGenerating && (
+                      <div className="space-y-2.5 pt-2 border-t border-blue-200/60 dark:border-slate-700/80">
+                        {revisingMsgId === msg.id ? (
+                          <div className="space-y-2">
+                            <textarea
+                              rows={2}
+                              value={revisionDraft}
+                              onChange={(e) => setRevisionDraft(e.target.value)}
+                              placeholder="Tulis perubahan yang diinginkan pada rencana (mis. tambah halaman harga, ubah nuansa jadi lebih minimalis)..."
+                              className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0b101b] text-slate-900 dark:text-slate-100 resize-none focus:outline-none focus:border-blue-500"
+                            />
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={!revisionDraft.trim()}
+                                onClick={() => {
+                                  const note = revisionDraft.trim();
+                                  if (!note) return;
+                                  setRevisingMsgId(null);
+                                  setRevisionDraft('');
+                                  onReviseReview(msg.id, note);
+                                }}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-40 cursor-pointer"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>Perbarui rencana</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRevisingMsgId(null);
+                                  setRevisionDraft('');
+                                }}
+                                className="px-3 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800 cursor-pointer"
+                              >
+                                Batal
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => onApproveReview(msg.id)}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white transition-colors cursor-pointer"
+                            >
+                              <Play className="w-3 h-3 fill-current" />
+                              <span>Setuju &amp; Build</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRevisingMsgId(msg.id);
+                                setRevisionDraft('');
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-300 dark:border-slate-700 bg-white dark:bg-transparent text-slate-700 dark:text-slate-200 hover:border-blue-500 transition-colors cursor-pointer"
+                            >
+                              <PencilLine className="w-3.5 h-3.5" />
+                              <span>Revisi rencana</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onCancelReview(msg.id)}
+                              className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-500 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
+                            >
+                              Batal
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </>
                 )}
 
                 {rv.status === 'error' && !isGenerating && (
@@ -596,46 +791,173 @@ export function ChatPanel({
                     )}
                 </div>
               )}
+
+              {msg.buildSteps && msg.buildSteps.length > 0 && msg.status !== 'streaming' && (
+                <details className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0b101b] text-[11px]">
+                  <summary className="px-2.5 py-1.5 cursor-pointer select-none font-medium text-slate-600 dark:text-slate-300 flex items-center justify-between gap-2 list-none">
+                    <span className="inline-flex items-center gap-1.5">
+                      {msg.buildSteps.some((s) => s.status === 'error') ? (
+                        <AlertTriangle className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                      ) : (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                      )}
+                      <span>
+                        Lihat proses build ({msg.buildSteps.filter((s) => s.status === 'done').length}/{msg.buildSteps.length} tahap)
+                      </span>
+                    </span>
+                    <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  </summary>
+                  <div className="px-2.5 pb-2 pt-1 space-y-1 border-t border-slate-200/60 dark:border-slate-800/80">
+                    {msg.buildSteps.map((step) => (
+                      <div key={step.id} className="flex items-start gap-2 text-[11px]">
+                        {step.status === 'done' ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
+                        ) : step.status === 'error' ? (
+                          <AlertTriangle className="w-3.5 h-3.5 text-red-500 shrink-0 mt-0.5" />
+                        ) : (
+                          <span className="w-2 h-2 rounded-full bg-slate-300 dark:bg-slate-600 shrink-0 mt-1.5 ml-0.5 mr-1" />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <span className="font-medium text-slate-700 dark:text-slate-200">{step.label}</span>
+                          {step.detail && (
+                            <span className="block text-[10px] text-slate-500 dark:text-slate-400 break-words">
+                              {step.detail}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              )}
             </div>
           );
         })}
 
-        {isGenerating && (
-          <div className="bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 space-y-2">
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-2 text-slate-800 dark:text-slate-200 font-medium">
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 dark:text-blue-400 shrink-0" />
-                <span className="truncate">{statusMessage || 'Membangun aplikasi...'}</span>
-              </div>
-              <span className="font-mono text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
-                {elapsedSeconds}d
-              </span>
-            </div>
-            {(activeStreamFile || streamCharCount > 0) && (
-              <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400 pt-1 border-t border-slate-200/70 dark:border-slate-800">
-                <span className="truncate">{activeStreamFile || 'Menyiapkan file'}</span>
-                <span className="tabular-nums shrink-0">
-                  {(streamCharCount / 1024).toFixed(1)} KB terkirim
+        {isGenerating && (() => {
+          const totalSteps = buildSteps.length;
+          const doneSteps = buildSteps.filter((s) => s.status === 'done').length;
+          const hasActiveStep = buildSteps.some((s) => s.status === 'active');
+          const progressPct =
+            totalSteps > 0
+              ? Math.min(96, Math.round(((doneSteps + (hasActiveStep ? 0.5 : 0)) / totalSteps) * 100))
+              : 18;
+
+          return (
+            <div className="bg-slate-50 dark:bg-slate-900/85 border border-blue-200/80 dark:border-cyan-500/25 rounded-xl p-3.5 space-y-3">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 text-slate-900 dark:text-slate-100 font-semibold min-w-0">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 dark:text-cyan-400 shrink-0" />
+                  <span className="truncate">{statusMessage || 'Membangun proyek...'}</span>
+                </div>
+                <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                  {elapsedSeconds}d
                 </span>
               </div>
-            )}
-            {(activeStack || activeSpecialists.length > 0) && (
-              <div className="space-y-0.5 text-[10px] text-slate-500 dark:text-slate-400 pt-1 border-t border-slate-200/70 dark:border-slate-800">
-                {activeStack && (
-                  <p className="text-blue-700 dark:text-cyan-300 font-medium">
-                    Stack otomatis: {activeStack === 'react-ts' ? 'React + TypeScript' : 'HTML/CSS/JS'}
-                    {activeStackReason ? ` — ${activeStackReason}` : ''}
-                  </p>
-                )}
-                {activeSpecialists.length > 0 && (
-                  <div className="truncate">
-                    Spesialis aktif: {activeSpecialists.map((s) => s.name.replace(' Specialist', '')).join(', ')}
+
+              {totalSteps > 0 && (
+                <div className="space-y-2.5">
+                  <div className="h-1.5 w-full rounded-full bg-slate-200/90 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-blue-600 to-cyan-400 transition-all duration-500 ease-out"
+                      style={{ width: `${progressPct}%` }}
+                    />
                   </div>
-                )}
-              </div>
-            )}
-          </div>
-        )}
+                  <div className="space-y-1.5">
+                    {buildSteps.map((step) => (
+                      <div key={step.id} className="flex items-start gap-2 text-[11px]">
+                        {step.status === 'done' ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
+                        ) : step.status === 'active' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 dark:text-cyan-400 shrink-0 mt-0.5" />
+                        ) : step.status === 'error' ? (
+                          <AlertTriangle className="w-3.5 h-3.5 text-red-500 shrink-0 mt-0.5" />
+                        ) : (
+                          <span className="w-2 h-2 rounded-full bg-slate-300 dark:bg-slate-700 shrink-0 mt-1.5 ml-[3px] mr-[3px]" />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <span
+                            className={`block leading-tight ${
+                              step.status === 'active'
+                                ? 'font-semibold text-blue-700 dark:text-cyan-300'
+                                : step.status === 'done'
+                                  ? 'font-medium text-slate-700 dark:text-slate-300'
+                                  : step.status === 'error'
+                                    ? 'font-medium text-red-600 dark:text-red-400'
+                                    : 'text-slate-400 dark:text-slate-500'
+                            }`}
+                          >
+                            {step.label}
+                          </span>
+                          {step.detail && (
+                            <span className="block text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                              {step.detail}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {streamedFiles.length > 0 && (
+                <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 space-y-1.5">
+                  <div className="flex items-center justify-between text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                    <span>
+                      File diproses ({streamedFiles.filter((f) => f.status === 'done').length}/{streamedFiles.length})
+                    </span>
+                    <span className="tabular-nums">{(streamCharCount / 1024).toFixed(1)} KB</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto">
+                    {streamedFiles.map((file) => (
+                      <span
+                        key={file.path}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-mono border ${
+                          file.status === 'done'
+                            ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-500/30'
+                            : 'bg-blue-50 dark:bg-cyan-500/10 text-blue-700 dark:text-cyan-300 border-blue-200/80 dark:border-cyan-500/30'
+                        }`}
+                      >
+                        {file.status === 'done' ? (
+                          <Check className="w-2.5 h-2.5 shrink-0" />
+                        ) : (
+                          <FileCode2 className="w-2.5 h-2.5 shrink-0 animate-pulse" />
+                        )}
+                        <span className="truncate max-w-[160px]">{file.path}</span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {streamedFiles.length === 0 && (activeStreamFile || streamCharCount > 0) && (
+                <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400 pt-1.5 border-t border-slate-200/70 dark:border-slate-800">
+                  <span className="truncate">{activeStreamFile || 'Menyiapkan kode...'}</span>
+                  <span className="tabular-nums shrink-0">
+                    {(streamCharCount / 1024).toFixed(1)} KB terkirim
+                  </span>
+                </div>
+              )}
+
+              {(activeStack || activeSpecialists.length > 0) && (
+                <div className="space-y-0.5 text-[10px] text-slate-500 dark:text-slate-400 pt-1.5 border-t border-slate-200/70 dark:border-slate-800">
+                  {activeStack && (
+                    <p className="text-blue-700 dark:text-cyan-300 font-medium">
+                      Stack: {activeStack === 'react-ts' ? 'React + TypeScript' : 'HTML/CSS/JS'}
+                      {activeStackReason ? ` — ${activeStackReason}` : ''}
+                    </p>
+                  )}
+                  {activeSpecialists.length > 0 && (
+                    <div className="truncate">
+                      Tim aktif: {activeSpecialists.map((s) => s.name.replace(' Specialist', '')).join(', ')}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         <div ref={bottomRef} />
       </div>
@@ -675,12 +997,12 @@ export function ChatPanel({
         </div>
       )}
 
-      {/* Always-visible AI Next-Step Recommendations */}
+      {/* Always-visible Context-Aware AI Next-Step Recommendations */}
       {!isGenerating &&
         !latestError &&
         !hasPendingReview &&
         hasProjectFiles &&
-        suggestions.length > 0 && (
+        (suggestions.length > 0 || isRefreshingSuggestions) && (
           <div className="mx-3 mb-2 rounded-xl border border-blue-200/80 dark:border-cyan-500/25 bg-blue-50/40 dark:bg-[#0d1422] overflow-hidden shrink-0">
             <div className="px-3 py-2 flex items-center justify-between gap-2">
               <button
@@ -689,7 +1011,11 @@ export function ChatPanel({
                 className="flex items-center gap-1.5 min-w-0 text-[11px] font-semibold text-blue-700 dark:text-cyan-300 cursor-pointer"
               >
                 <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">Rekomendasi build selanjutnya</span>
+                <span className="truncate">
+                  {isRefreshingSuggestions
+                    ? 'Menganalisis kode untuk saran...'
+                    : 'Saran pengembangan selanjutnya'}
+                </span>
                 {suggestionsOpen ? (
                   <ChevronDown className="w-3.5 h-3.5 opacity-70 shrink-0" />
                 ) : (
@@ -710,8 +1036,14 @@ export function ChatPanel({
               </button>
             </div>
             {suggestionsOpen && (
-              <div className="px-2.5 pb-2.5 space-y-1.5 max-h-44 overflow-y-auto">
-                {suggestions.map((suggestion, idx) => (
+              <div className="px-2.5 pb-2.5 space-y-1.5 max-h-52 overflow-y-auto">
+                {suggestions.length === 0 && isRefreshingSuggestions ? (
+                  <div className="flex items-center gap-2 px-2 py-2 text-[11px] text-slate-500 dark:text-slate-400">
+                    <Loader2 className="w-3 h-3 animate-spin text-blue-600 dark:text-cyan-400" />
+                    <span>Membaca kode hasil build untuk nyusun rekomendasi yang pas...</span>
+                  </div>
+                ) : (
+                  suggestions.map((suggestion, idx) => (
                   <div
                     key={`sug-${idx}-${suggestion.slice(0, 12)}`}
                     className="group flex items-center gap-1 rounded-lg border border-slate-200/90 dark:border-slate-700/80 bg-white dark:bg-[#141b28] hover:border-blue-400 dark:hover:border-cyan-400/60 hover:bg-blue-50/40 dark:hover:bg-cyan-500/10 transition-colors"
@@ -738,11 +1070,68 @@ export function ChatPanel({
                       <PencilLine className="w-3 h-3" />
                     </button>
                   </div>
-                ))}
+                  ))
+                )}
               </div>
             )}
           </div>
         )}
+
+      {/* Long Prompt Live Indicator Bar */}
+      {(longPromptSession || input.length >= 1500) && onOpenLongPromptStudio && (
+        <div className="mx-3 mb-2 px-3 py-2 rounded-xl border border-indigo-200/80 dark:border-cyan-500/25 bg-indigo-50/60 dark:bg-[#0e1525] text-[11px] shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0 flex items-center gap-1.5 text-indigo-800 dark:text-cyan-200 font-semibold">
+              <Layers className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">
+                {longPromptSession
+                  ? `Master Prompt: ${longPromptSession.charCount.toLocaleString('id-ID')} kar · ~${longPromptSession.estimatedTokens.toLocaleString('id-ID')} tok`
+                  : `Prompt panjang: ${input.length.toLocaleString('id-ID')} kar · ~${Math.ceil(input.length / 3.5).toLocaleString('id-ID')} tok`}
+              </span>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              {longPromptSession &&
+                longPromptSession.contextStore.pendingTaskIds.length > 0 &&
+                !isGenerating &&
+                onResumeLongPrompt && (
+                  <button
+                    type="button"
+                    onClick={onResumeLongPrompt}
+                    className="px-2 py-0.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-semibold cursor-pointer"
+                  >
+                    Lanjutkan
+                  </button>
+                )}
+              <button
+                type="button"
+                onClick={() => onOpenLongPromptStudio(input.trim() || undefined)}
+                className="px-2 py-0.5 rounded-md border border-indigo-300 dark:border-cyan-500/40 text-indigo-800 dark:text-cyan-200 hover:bg-indigo-100/70 dark:hover:bg-cyan-500/15 text-[10px] font-semibold cursor-pointer"
+              >
+                Buka Studio
+              </button>
+            </div>
+          </div>
+          {longPromptSession ? (
+            <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] font-mono text-slate-600 dark:text-slate-400">
+              <span>{Math.round(longPromptSession.budget.contextWindowTokens / 1000)}k ctx</span>
+              <span>{longPromptSession.totalRequirements} req</span>
+              <span>
+                {longPromptSession.contextStore.completedTaskIds.length}/{longPromptSession.tasks.length} task
+              </span>
+              <span>{longPromptSession.contextStore.pendingTaskIds.length} pending</span>
+              {longPromptSession.lastCheckpointAt > 0 && (
+                <span>
+                  chk {new Date(longPromptSession.lastCheckpointAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}
+                </span>
+              )}
+            </div>
+          ) : (
+            <p className="mt-0.5 text-[10px] text-slate-600 dark:text-slate-400">
+              Prompt di atas 3.500 karakter otomatis diarahkan ke Long Prompt Studio agar dipecah bertahap tanpa kehilangan detail.
+            </p>
+          )}
+        </div>
+      )}
 
       {/* Composer */}
       <form onSubmit={handleSubmit} className="p-3 border-t border-slate-200 dark:border-slate-800">
@@ -823,9 +1212,11 @@ export function ChatPanel({
             rows={3}
             disabled={isGenerating}
             placeholder={
-              selectedElement
-                ? `Jelaskan perubahan untuk <${selectedElement.tagName}> ini...`
-                : 'Minta NgeeVibe menambah fitur, mengubah tampilan, atau memperbaiki bug...'
+              pendingClarifyingReview
+                ? 'Tulis jawaban kamu di sini (atau pilih opsi di kartu pertanyaan di atas)...'
+                : selectedElement
+                  ? `Jelaskan perubahan untuk <${selectedElement.tagName}> ini...`
+                  : 'Minta NgeeVibe menambah fitur, mengubah tampilan, atau memperbaiki bug...'
             }
             className="w-full px-3.5 pt-3 pb-1.5 bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 resize-none focus:outline-none disabled:opacity-60"
           />
@@ -887,6 +1278,21 @@ export function ChatPanel({
                 >
                   <Gamepad2 className="w-3.5 h-3.5" />
                   <span>Game 3D</span>
+                </button>
+              )}
+              {onOpenLongPromptStudio && (
+                <button
+                  type="button"
+                  onClick={() => onOpenLongPromptStudio(input.trim() || undefined)}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    longPromptSession
+                      ? 'bg-indigo-50 dark:bg-cyan-500/15 text-indigo-700 dark:text-cyan-300 border border-indigo-200 dark:border-cyan-500/30'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800 border border-transparent'
+                  }`}
+                  title="Buka Long Prompt Studio (hingga 250.000 karakter, task bertahap & checkpoint)"
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Master</span>
                 </button>
               )}
             </div>

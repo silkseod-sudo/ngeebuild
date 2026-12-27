@@ -49,43 +49,43 @@ const PLATFORM_UPDATES: ReadonlyArray<{
 }> = [
   {
     index: '01',
-    date: 'Terbaru',
-    title: 'Manajemen Multi-Engine Runtime',
+    date: 'Fresh',
+    title: 'Banyak Mesin, Satu Proyek',
     summary:
-      'Satu proyek kini dapat menjalankan aplikasi web, game 2D (Phaser/PixiJS), dan game 3D (Three.js) bersamaan di port serta sandbox terisolasi.',
-    detail: 'Tab Runtime · Restart & Stop per instance',
+      'Sekarang satu proyek bisa langsung jalanin web app, game 2D (Phaser/PixiJS), sampai game 3D (Three.js) barengan tanpa saling tabrakan.',
+    detail: 'Tab Runtime · Restart & Stop sesuka hati',
   },
   {
     index: '02',
-    date: 'Terbaru',
-    title: '11 Runtime & 157 Skill Aktif',
+    date: 'Fresh',
+    title: '11 Mode Jalan & 157 Skill Siap Pakai',
     summary:
-      'Orkestrator otomatis mengaktifkan 142 skill game dev (termasuk CloudAI-X, Full-Stack & Alton47 Three.js) dan 15 skill engineering web.',
+      'AI otomatis nyalain 142 skill bikin game (termasuk Three.js kece) plus 15 skill ngoding web biar hasilnya nggak asal jadi.',
     detail: 'Three.js · Phaser · PixiJS · React · WebGL',
   },
   {
     index: '03',
-    date: 'Pembaruan 3D',
-    title: 'Shader Pencahayaan & Partikel WebGL',
+    date: 'Upgrade 3D',
+    title: 'Visual & Efek Cahaya Makin Niat',
     summary:
-      'Template Three.js r184 dilengkapi PBR RoomEnvironment, custom GLSL onBeforeCompile, InstancedMesh, AI telegraph, serta partikel aditif.',
+      'Template Three.js r184 udah kebekel pencahayaan cakep, efek shader kustom, gerakan AI musuh, sampai partikel yang bikin tampilan hidup banget.',
     detail: 'Aether Sentinel 3D · Rumah Gelap 3D · Neon Ridge 3D',
   },
   {
     index: '04',
     date: 'Ekspor',
-    title: 'Arsip ZIP Lengkap & Siap Jalan',
+    title: 'Download ZIP, Tinggal Gas',
     summary:
-      'Ekspor menyertakan hasil build dist/index.html, seluruh dependensi lintas engine, manifes aset 3D, serta skrip sekali klik install-and-run.',
+      'Sekali ekspor langsung dapet folder jadi dist/index.html, semua bahan yang dibutuhin, daftar aset 3D, plus tombol sekali klik buat jalanin.',
     detail: 'Windows (.bat) · macOS/Linux (.sh)',
   },
 ];
 
 const PLAYGROUND_STARTERS: readonly string[] = [
-  'Beri 5 ide game arcade seru yang nyaman dimainkan di HP',
-  'Buat konsep aplikasi pencatatan pengeluaran harian yang rapi',
-  'Jelaskan cara kerja multi-engine runtime dengan analogi sederhana',
-  'Tinjau ide website atau SaaS untuk proyek sampingan 2026',
+  'Spill 5 ide game arcade seru yang enak dimainin di HP',
+  'Bikinin konsep app catet jajan biar nggak boncos tiap akhir bulan',
+  'Jelasin cara kerja multi-mesin pakai analogi simpel aja',
+  'Review ide website atau side project yang potensi cuan 2026',
 ];
 
 type ProjectFilter = 'all' | 'game-3d' | 'game-2d' | 'web';
@@ -108,7 +108,7 @@ const TS_SNIPPET_TABS: readonly CodeSnippetTab[] = [
   {
     id: 'runtime',
     filename: 'multi-runtime.sh',
-    summary: 'Web app, game 2D & 3D aktif bersamaan',
+    summary: 'Web app, game 2D & 3D nyala barengan',
     rawText: `$ ngeevibe runtime launch --multi
 > react-vite   port 4182  web-app   running
 > phaser-2d    port 4407  game-2d   running
@@ -148,7 +148,7 @@ ok 3 sandbox terisolasi siap diuji`,
   {
     id: 'game3d',
     filename: 'shaders.ts',
-    summary: 'GLSL volumetrik & partikel 3D r184',
+    summary: 'Efek cahaya & partikel 3D yang mulus',
     rawText: `export function createVolumetricBeam() {
   return new THREE.ShaderMaterial({
     transparent: true,
@@ -190,7 +190,7 @@ ok 3 sandbox terisolasi siap diuji`,
   {
     id: 'export',
     filename: 'export.json',
-    summary: 'ZIP lengkap dengan dist siap buka & manifes',
+    summary: 'ZIP lengkap, tinggal buka & mainin',
     rawText: `{
   "engine": "threejs",
   "dependencies": ["three", "react", "vite"],
@@ -381,7 +381,7 @@ export function HomeView({
       return;
     }
     if (!trimmed && !attachment) {
-      setErrorMsg('Tulis ide web, aplikasi, atau game yang ingin dibuat — atau lampirkan sketsa.');
+      setErrorMsg('Tulis dulu ide web, app, atau game yang mau dibikin — atau drop sketsanya.');
       promptRef.current?.focus();
       return;
     }
@@ -425,21 +425,21 @@ export function HomeView({
               onClick={() => scrollTo('pembaruan')}
               className="hover:text-[#3178c6] dark:hover:text-[#00e5ff] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Pembaruan
+              Update
             </button>
             <button
               type="button"
               onClick={() => scrollTo('proyek')}
               className="hover:text-[#3178c6] dark:hover:text-[#00e5ff] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Proyek
+              Karya
             </button>
             <button
               type="button"
               onClick={() => scrollTo('fitur')}
               className="hover:text-[#3178c6] dark:hover:text-[#00e5ff] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Kemampuan
+              Fitur
             </button>
             <button
               type="button"
@@ -473,7 +473,7 @@ export function HomeView({
               onClick={onSignIn}
               className="px-4 py-2 min-h-[40px] text-xs font-semibold text-white bg-[#3178c6] hover:bg-[#2563eb] dark:text-[#07090d] dark:bg-[#00e5ff] dark:hover:bg-[#38e8ff] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Mulai Gratis
+              Mulai Gratis, Gas!
             </button>
           )}
         </div>
@@ -485,21 +485,21 @@ export function HomeView({
             onClick={() => scrollTo('pembaruan')}
             className="hover:text-[#3178c6] dark:hover:text-[#00e5ff] cursor-pointer whitespace-nowrap shrink-0"
           >
-            Pembaruan
+            Update
           </button>
           <button
             type="button"
             onClick={() => scrollTo('proyek')}
             className="hover:text-[#3178c6] dark:hover:text-[#00e5ff] cursor-pointer whitespace-nowrap shrink-0"
           >
-            Proyek
+            Karya
           </button>
           <button
             type="button"
             onClick={() => scrollTo('fitur')}
             className="hover:text-[#3178c6] dark:hover:text-[#00e5ff] cursor-pointer whitespace-nowrap shrink-0"
           >
-            Kemampuan
+            Fitur
           </button>
           <button
             type="button"
@@ -538,7 +538,7 @@ export function HomeView({
               <div className="lg:col-span-7 min-w-0 flex flex-col justify-between gap-8">
                 <div>
                   <p className="text-xs sm:text-sm font-medium text-[#3178c6] dark:text-[#00e5ff] mb-3 tracking-wide">
-                    Multi-Engine Builder · 11 Runtime · 92 Skill Game Dev · 15 Skill Engineering
+                    1 Tempat · 11 Mode Jalan · 92 Skill Game · 15 Skill Web
                   </p>
                   <h1
                     className="font-bold tracking-[-0.03em] leading-[1.08] text-[#0f172a] dark:text-white"
@@ -547,14 +547,14 @@ export function HomeView({
                       textWrap: 'balance',
                     }}
                   >
-                    Bangun web, aplikasi, dan game{' '}
-                    <span className="text-[#3178c6] dark:text-[#00e5ff]">2D hingga 3D</span> dalam
-                    satu ruang kerja.
+                    Bikin web, app, sampai game{' '}
+                    <span className="text-[#3178c6] dark:text-[#00e5ff]">2D–3D</span> anti ribet
+                    di satu tempat.
                   </h1>
                   <p className="mt-4 text-[15px] sm:text-base text-slate-600 dark:text-slate-300 max-w-xl leading-relaxed">
-                    Tulis ide Anda atau buka langsung proyek asli di bawah. Jalankan React, Three.js
-                    r184, Phaser 3.90, dan PixiJS v8 secara bersamaan lalu ekspor sebagai ZIP siap
-                    pakai.
+                    Tinggal tulis ide random kamu atau cobain langsung karya yang udah jadi di
+                    bawah. Gas bareng React, Three.js, Phaser, sampai PixiJS — beres, tinggal
+                    download ZIP siap pakai.
                   </p>
                   <div className="mt-6 flex flex-wrap items-center gap-3">
                     <button
@@ -568,7 +568,7 @@ export function HomeView({
                       }}
                       className="inline-flex items-center gap-2 px-5 py-2.5 min-h-[44px] text-sm font-semibold text-white bg-[#3178c6] hover:bg-[#2563eb] dark:text-[#07090d] dark:bg-[#00e5ff] dark:hover:bg-[#38e8ff] rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0"
                     >
-                      <span>{userProfile ? 'Buat Proyek Baru' : 'Mulai Gratis'}</span>
+                      <span>{userProfile ? 'Gas Bikin Baru' : 'Cobain Gratis'}</span>
                       <ArrowRight className="w-4 h-4" />
                     </button>
                     <button
@@ -576,10 +576,10 @@ export function HomeView({
                       onClick={() => scrollTo('proyek')}
                       className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] text-sm font-semibold text-[#0f172a] dark:text-white border border-slate-900/15 dark:border-white/20 hover:border-[#3178c6] dark:hover:border-[#00e5ff] hover:text-[#3178c6] dark:hover:text-[#00e5ff] rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0"
                     >
-                      <span>Lihat proyek asli</span>
+                      <span>Intip karya asli</span>
                     </button>
                     <span className="text-xs text-slate-500 dark:text-slate-400 sm:ml-1">
-                      Tanpa kartu kredit
+                      Nggak perlu kartu kredit
                     </span>
                   </div>
                 </div>
@@ -623,8 +623,8 @@ export function HomeView({
                       </div>
                       <span className="hidden sm:inline text-xs text-slate-500 dark:text-slate-400">
                         {composerMode === 'build'
-                          ? 'Review blueprint sebelum build'
-                          : 'Diskusi & brainstorming bebas'}
+                          ? 'Cek dulu rencananya sebelum dibangun'
+                          : 'Ngobrol santai & cari ide bebas'}
                       </span>
                     </div>
 
@@ -662,8 +662,8 @@ export function HomeView({
                       rows={3}
                       placeholder={
                         composerMode === 'build'
-                          ? 'Contoh: Buat game balap 3D drift malam dengan efek lampu volumetrik, atau aplikasi SaaS kasir multi-cabang...'
-                          : 'Tanyakan ide game, debugging kode, arsitektur runtime, atau review konsep aplikasi...'
+                          ? 'Misal: Bikin game balap 3D drift malam lampu neon, atau app catat keuangan anak kos...'
+                          : 'Tanya ide game, bantuin benerin kode error, atau bahas konsep web keren...'
                       }
                       className="w-full px-4 sm:px-5 pt-4 pb-2 bg-transparent text-sm text-[#0f172a] dark:text-[#eef4fb] placeholder:text-slate-400 dark:placeholder:text-slate-500 resize-none focus:outline-none leading-relaxed"
                     />
@@ -685,12 +685,12 @@ export function HomeView({
                               className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-[#eef3f9] dark:hover:bg-[#131b29] rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
                             >
                               <ImagePlus className="w-4 h-4" />
-                              <span>Lampirkan sketsa</span>
+                              <span>Drop sketsa</span>
                             </button>
                           </>
                         ) : (
                           <span className="text-xs text-slate-500 dark:text-slate-400">
-                            Mode: Coding, Santai, Konten, atau Riset
+                            Mode: Ngoding, Santai, Konten, atau Riset
                           </span>
                         )}
                       </div>
@@ -703,7 +703,7 @@ export function HomeView({
                             : 'bg-[#0f172a] hover:bg-[#1e293b] text-white dark:bg-[#3178c6] dark:hover:bg-[#2563eb]'
                         }`}
                       >
-                        <span>{composerMode === 'build' ? 'Mulai bangun' : 'Buka obrolan'}</span>
+                        <span>{composerMode === 'build' ? 'Gas bikin!' : 'Yuk ngobrol'}</span>
                         <ArrowUp className="w-4 h-4" />
                       </button>
                     </div>
@@ -806,7 +806,7 @@ export function HomeView({
                       onClick={() => scrollTo('proyek')}
                       className="font-medium text-[#00e5ff] hover:underline cursor-pointer"
                     >
-                      Lihat proyek asli
+                      Intip karya asli
                     </button>
                   </div>
                 </div>
@@ -820,7 +820,7 @@ export function HomeView({
                   11
                 </p>
                 <p className="mt-1 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-                  Target runtime web, 2D, 3D &amp; API
+                  Mode jalan web, 2D, 3D &amp; API
                 </p>
               </div>
               <div>
@@ -828,7 +828,7 @@ export function HomeView({
                   92
                 </p>
                 <p className="mt-1 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-                  Skill game dev terverifikasi otomatis
+                  Skill bikin game udah dicek aman
                 </p>
               </div>
               <div>
@@ -836,7 +836,7 @@ export function HomeView({
                   15
                 </p>
                 <p className="mt-1 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-                  Skill engineering &amp; verifikasi kode
+                  Skill ngoding &amp; cek kode otomatis
                 </p>
               </div>
               <div>
@@ -844,7 +844,7 @@ export function HomeView({
                   {GAME_STARTER_TEMPLATES.length + STARTER_TEMPLATES.length}
                 </p>
                 <p className="mt-1 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-                  Proyek asli siap buka &amp; remix
+                  Karya asli siap buka &amp; oprek
                 </p>
               </div>
             </div>
@@ -859,15 +859,15 @@ export function HomeView({
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-10">
             <div>
               <p className="text-xs font-medium text-[#3178c6] dark:text-[#00e5ff] mb-2">
-                Catatan Rilis Platform
+                Yang Baru Banget
               </p>
               <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#0f172a] dark:text-white">
-                Pembaruan terbaru
+                Update terbaru
               </h2>
             </div>
             <p className="text-sm text-slate-600 dark:text-slate-400 max-w-md leading-relaxed">
-              Peningkatan nyata pada runtime multi-engine, shader 3D, kualitas kode, dan sistem
-              ekspor proyek yang langsung aktif di builder ini.
+              Upgrade beneran buat jalanin banyak mesin bareng, visual 3D makin tajam, kode makin
+              rapi, dan ekspor ZIP yang langsung kepake.
             </p>
           </div>
 
@@ -911,10 +911,10 @@ export function HomeView({
               <div className="flex flex-wrap items-baseline justify-between gap-3 mb-6">
                 <div>
                   <p className="text-xs font-medium text-[#3178c6] dark:text-[#00e5ff] mb-1">
-                    Ruang Kerja Pribadi
+                    Simpanan Kamu
                   </p>
                   <h2 className="text-2xl font-bold tracking-tight text-[#0f172a] dark:text-white">
-                    Proyek tersimpan Anda
+                    Karya yang udah kamu simpan
                   </h2>
                 </div>
                 <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
@@ -971,14 +971,14 @@ export function HomeView({
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-5 mb-8">
             <div>
               <p className="text-xs font-medium text-[#3178c6] dark:text-[#00e5ff] mb-2">
-                Galeri Proyek Asli
+                Showcase Karya Asli
               </p>
               <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#0f172a] dark:text-white">
-                Buka dan mainkan langsung
+                Langsung buka &amp; mainin
               </h2>
               <p className="mt-2 text-sm sm:text-base text-slate-600 dark:text-slate-400 max-w-xl">
-                Semua proyek di bawah menggunakan kode asli yang langsung terkompilasi di pratinjau,
-                lolos pengujian QA otomatis, dan siap dimodifikasi.
+                Semua di bawah ini beneran jalan, bukan pajangan doang. Udah lolos tes otomatis
+                dan bebas kamu oprek sesuai selera.
               </p>
             </div>
 
@@ -1065,7 +1065,7 @@ export function HomeView({
                         onClick={() => onOpenGameTemplate(gtpl)}
                         className="inline-flex items-center justify-between w-full px-4 py-2.5 min-h-[42px] text-sm font-semibold text-white bg-[#0f172a] hover:bg-[#3178c6] dark:bg-[#00e5ff] dark:text-[#07090d] dark:hover:bg-[#38e8ff] rounded-xl transition-colors cursor-pointer"
                       >
-                        <span>Buka di Game Studio</span>
+                        <span>Mainin di Game Studio</span>
                         <ArrowRight className="w-4 h-4" />
                       </button>
                     </div>
@@ -1148,7 +1148,7 @@ export function HomeView({
                       onClick={() => onOpenTemplate(template)}
                       className="inline-flex items-center justify-between w-full px-4 py-2.5 min-h-[42px] text-sm font-semibold text-[#0f172a] dark:text-white bg-[#f4f8fc] dark:bg-[#101827] hover:bg-[#3178c6] hover:text-white dark:hover:bg-[#00e5ff] dark:hover:text-[#07090d] border border-slate-900/10 dark:border-white/12 rounded-xl transition-colors cursor-pointer"
                     >
-                      <span>Buka templat</span>
+                      <span>Oprek template</span>
                       <ArrowRight className="w-4 h-4" />
                     </button>
                   </div>
@@ -1165,11 +1165,11 @@ export function HomeView({
         >
           <div className="mb-8 sm:mb-10">
             <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#0f172a] dark:text-white">
-              Alur kerja dari ide ke rilis
+              Dari ide random sampai rilis beneran
             </h2>
             <p className="mt-2 text-sm sm:text-base text-slate-600 dark:text-slate-400 max-w-2xl leading-relaxed">
-              Setiap tahap dirancang agar Anda tetap memegang kendali penuh: diskusikan ide, setujui
-              rencana AI, jalankan banyak runtime bersamaan, lalu publikasikan atau ekspor.
+              Semuanya tetap kamu yang pegang kendali: brainstorming santai, acc rencana AI, jalanin
+              banyak mesin barengan, terus tinggal rilis atau download.
             </p>
           </div>
 
@@ -1179,11 +1179,11 @@ export function HomeView({
                 <div>
                   <p className="text-xs font-mono text-[#3178c6] dark:text-[#00e5ff] mb-2">01</p>
                   <h3 className="text-xl sm:text-2xl font-bold tracking-tight text-[#0f172a] dark:text-white">
-                    Playground AI sebelum membangun
+                    Ngobrol dulu di Playground AI
                   </h3>
                   <p className="mt-2.5 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                    Matangkan alur aplikasi, mekanik game, atau struktur database bersama model AI
-                    pilihan Anda, lalu kirim langsung ke builder saat sudah sesuai.
+                    Matangin konsep app, alur game, atau struktur data bareng AI pilihan kamu.
+                    Kalau udah sreg, tinggal lempar ke builder!
                   </p>
                 </div>
                 <div>
@@ -1193,7 +1193,7 @@ export function HomeView({
                     className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] text-sm font-semibold text-white bg-[#3178c6] hover:bg-[#2563eb] dark:text-[#07090d] dark:bg-[#00e5ff] dark:hover:bg-[#38e8ff] rounded-xl transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <MessageSquareText className="w-4 h-4" />
-                    <span>Masuk Playground</span>
+                    <span>Mampir ke Playground</span>
                   </button>
                 </div>
               </div>
@@ -1216,25 +1216,25 @@ export function HomeView({
               <div>
                 <p className="text-xs font-mono text-[#00e5ff] mb-2">02</p>
                 <h3 className="text-xl font-bold tracking-tight">
-                  Edit visual langsung di pratinjau
+                  Klik langsung bagian yang mau diubah
                 </h3>
                 <p className="mt-2.5 text-sm text-slate-300 leading-relaxed">
-                  Klik elemen di layar pratinjau untuk mengubah tata letak, warna, atau interaksi
-                  tanpa mencari baris kode secara manual.
+                  Nggak usah pusing nyari baris kode. Tinggal pencet elemen di layar preview buat
+                  ganti warna, layout, atau teksnya.
                 </p>
               </div>
-              <p className="text-xs text-[#7dd3fc]">Desktop · Tablet · Mobile</p>
+              <p className="text-xs text-[#7dd3fc]">Desktop · Tablet · HP</p>
             </article>
 
             <article className="bg-[#3178c6] text-white rounded-2xl p-6 sm:p-7 flex flex-col justify-between gap-6">
               <div>
                 <p className="text-xs font-mono text-[#bae6fd] mb-2">03</p>
                 <h3 className="text-xl font-bold tracking-tight">
-                  QA &amp; perbaikan error otomatis
+                  Cek error &amp; benerin otomatis
                 </h3>
                 <p className="mt-2.5 text-sm text-white/90 leading-relaxed">
-                  Audit kompatibilitas engine, tangkap error runtime, dan jalankan perbaikan cepat
-                  sebelum proyek dirilis ke publik.
+                  Ada bug? Sistem langsung nangkep error-nya dan nawarin perbaikan sat-set biar
+                  karya kamu mulus sebelum dipamerin.
                 </p>
               </div>
               <p className="text-xs text-[#e0f2fe]">Three.js · Phaser · PixiJS · React</p>
@@ -1244,11 +1244,11 @@ export function HomeView({
               <div className="max-w-lg">
                 <p className="text-xs font-mono text-[#3178c6] dark:text-[#00e5ff] mb-2">04</p>
                 <h3 className="text-xl sm:text-2xl font-bold tracking-tight text-[#0f172a] dark:text-white">
-                  Publikasi bersih &amp; ekspor ZIP lengkap
+                  Rilis bersih &amp; download ZIP lengkap
                 </h3>
                 <p className="mt-2.5 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                  Tayangkan ke tautan publik tanpa watermark, kembalikan versi lama kapan saja, atau
-                  unduh ZIP berisi hasil kompilasi, dependensi, dan manifes aset 3D.
+                  Share ke link publik tanpa watermark, balikin ke versi lama kapan aja, atau sedot
+                  ZIP yang udah lengkap sama aset 3D-nya.
                 </p>
               </div>
               <button
@@ -1256,7 +1256,7 @@ export function HomeView({
                 onClick={() => scrollTo('proyek')}
                 className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[42px] text-sm font-semibold text-[#0f172a] dark:text-white border border-slate-900/20 dark:border-white/20 hover:border-[#3178c6] dark:hover:border-[#00e5ff] hover:text-[#3178c6] dark:hover:text-[#00e5ff] rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-center"
               >
-                <span>Jelajahi proyek</span>
+                <span>Kepoin karya</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
             </article>
@@ -1271,14 +1271,14 @@ export function HomeView({
           <div className="rounded-3xl bg-[#0b1220] text-white border border-[#3178c6]/35 px-6 sm:px-10 lg:px-12 py-10 sm:py-12 flex flex-col lg:flex-row lg:items-center justify-between gap-8">
             <div className="max-w-2xl">
               <p className="text-xs font-medium text-[#00e5ff] mb-2">
-                Mulai Tanpa Kartu Kredit
+                Gratis, Nggak Perlu Kartu Kredit
               </p>
               <h2 className="text-2xl sm:text-3xl font-bold tracking-tight">
-                Siap bangun web, aplikasi, dan game pertama Anda?
+                Udah siap bikin web, app, atau game pertamamu?
               </h2>
               <p className="mt-2.5 text-sm sm:text-base text-slate-300 leading-relaxed">
-                Daftar gratis untuk membuka ruang kerja multi-engine, mencoba seluruh template 2D
-                dan 3D asli, serta mengunduh proyek Anda sebagai arsip ZIP lengkap.
+                Daftar gratis buat buka semua ruang kerja, cobain template 2D &amp; 3D yang beneran
+                jalan, terus download hasil karyamu jadi ZIP lengkap.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-3 shrink-0">
@@ -1287,7 +1287,7 @@ export function HomeView({
                 onClick={userProfile ? onOpenUserDashboard : onSignIn}
                 className="inline-flex items-center gap-2 px-6 py-3 min-h-[46px] text-sm font-semibold text-[#07090d] bg-[#00e5ff] hover:bg-[#38e8ff] rounded-xl transition-colors cursor-pointer whitespace-nowrap"
               >
-                <span>{userProfile ? 'Buka Dasbor' : 'Mulai Gratis'}</span>
+                <span>{userProfile ? 'Buka Dasbor' : 'Gas Daftar Gratis'}</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
               <button
@@ -1296,7 +1296,7 @@ export function HomeView({
                 className="inline-flex items-center gap-2 px-5 py-3 min-h-[46px] text-sm font-semibold text-white border border-white/25 hover:border-[#00e5ff] hover:text-[#00e5ff] rounded-xl transition-colors cursor-pointer whitespace-nowrap"
               >
                 <MessageSquareText className="w-4 h-4" />
-                <span>Coba Playground</span>
+                <span>Main ke Playground</span>
               </button>
             </div>
           </div>
@@ -1316,8 +1316,8 @@ export function HomeView({
                 <BrandLogo size="md" />
               </button>
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed max-w-sm">
-                Platform pengembangan web, aplikasi, dan game multi-engine dengan alur kerja
-                transparan dari ide hingga publikasi.
+                Tempat bikin web, app, dan game bareng AI — alurnya jelas, anti ribet, dari ide
+                sampai live.
               </p>
             </div>
 
@@ -1330,7 +1330,7 @@ export function HomeView({
                     onClick={() => scrollTo('pembaruan')}
                     className="hover:text-[#3178c6] dark:hover:text-[#00e5ff] transition-colors cursor-pointer"
                   >
-                    Pembaruan
+                    Update
                   </button>
                 </li>
                 <li>
@@ -1339,7 +1339,7 @@ export function HomeView({
                     onClick={() => scrollTo('proyek')}
                     className="hover:text-[#3178c6] dark:hover:text-[#00e5ff] transition-colors cursor-pointer"
                   >
-                    Proyek Asli
+                    Karya Asli
                   </button>
                 </li>
                 <li>
@@ -1409,7 +1409,7 @@ export function HomeView({
               <p className="text-xs font-semibold text-[#0f172a] dark:text-white">Bantuan &amp; CS</p>
               <div className="space-y-2.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
                 <p className="leading-relaxed">
-                  Butuh bantuan cepat? Hubungi Customer Service kami lewat WhatsApp.
+                  Butuh bantuan cepat? Chat CS kita aja langsung lewat WhatsApp.
                 </p>
                 {(() => {
                   const activeWa = buildWhatsappUrl(supportWhatsapp)
@@ -1452,7 +1452,7 @@ export function HomeView({
                 Ezzaisme Engineering
               </span>
             </span>
-            <span>Bayar dengan QRIS tanpa kartu kredit</span>
+            <span>Bayar pakai QRIS, tanpa kartu kredit</span>
           </div>
         </div>
       </footer>

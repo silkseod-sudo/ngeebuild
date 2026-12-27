@@ -50,6 +50,12 @@ export interface ChatAttachment {
   dataUrl: string;
 }
 
+export interface ReviewClarifyingQuestion {
+  id: string;
+  question: string;
+  options: string[];
+}
+
 export interface PendingBuildReview {
   prompt: string;
   attachment?: ChatAttachment | null;
@@ -57,6 +63,24 @@ export interface PendingBuildReview {
   planText: string;
   status: 'streaming' | 'ready' | 'approved' | 'cancelled' | 'error';
   revisionNote?: string;
+  stage?: 'clarifying' | 'plan';
+  round?: number;
+  introText?: string;
+  questions?: ReviewClarifyingQuestion[];
+  answers?: Record<string, string>;
+  qaHistory?: Array<{ question: string; answer: string }>;
+}
+
+export interface BuildProcessStep {
+  id: string;
+  label: string;
+  detail?: string;
+  status: 'pending' | 'active' | 'done' | 'error';
+}
+
+export interface StreamedFileItem {
+  path: string;
+  status: 'writing' | 'done';
 }
 
 export interface ChatMessage {
@@ -84,6 +108,7 @@ export interface ChatMessage {
   validation?: BuildValidationSummary;
   gamePlan?: GameDirectorPlan;
   qaReport?: GameQaReport;
+  buildSteps?: BuildProcessStep[];
 }
 
 export interface ProjectVersion {
@@ -948,3 +973,201 @@ export interface BulkLibraryStats {
   totalImports: number;
   totalBytesStored: number;
 }
+
+// --- Long Prompt Processing Engine Types ---
+export type PromptRequirementCategory =
+  | 'projectIdentity'
+  | 'mainObjectives'
+  | 'technicalRequirements'
+  | 'frontendRequirements'
+  | 'backendRequirements'
+  | 'databaseRequirements'
+  | 'assetRequirements'
+  | 'uiUxRequirements'
+  | 'functionalFeatures'
+  | 'securityRequirements'
+  | 'testingRequirements'
+  | 'deploymentRequirements';
+
+export const LONG_PROMPT_CATEGORY_LABELS: Record<PromptRequirementCategory, string> = {
+  projectIdentity: 'Identitas Proyek',
+  mainObjectives: 'Tujuan Utama',
+  technicalRequirements: 'Persyaratan Teknis',
+  frontendRequirements: 'Frontend',
+  backendRequirements: 'Backend',
+  databaseRequirements: 'Database',
+  assetRequirements: 'Aset & Media',
+  uiUxRequirements: 'UI/UX',
+  functionalFeatures: 'Fitur Fungsional',
+  securityRequirements: 'Keamanan',
+  testingRequirements: 'Pengujian',
+  deploymentRequirements: 'Deployment',
+};
+
+export interface LongPromptReferenceFile {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  content: string;
+  hash: string;
+}
+
+export interface ParsedRequirementItem {
+  id: string;
+  category: PromptRequirementCategory;
+  text: string;
+  priority: 'critical' | 'high' | 'normal';
+  sourceChunkId: string;
+  dependsOn: string[];
+  keywords: string[];
+}
+
+export type ParsedSpecificationGroups = Record<PromptRequirementCategory, ParsedRequirementItem[]>;
+
+export interface PromptChunk {
+  id: string;
+  order: number;
+  title: string;
+  categoryHint: PromptRequirementCategory;
+  text: string;
+  charCount: number;
+  estimatedTokens: number;
+  dependsOnChunkIds: string[];
+  hash: string;
+  status: 'parsed' | 'merged';
+  requirementIds: string[];
+}
+
+export interface PromptConflictItem {
+  id: string;
+  topic: string;
+  description: string;
+  requirementIds: string[];
+  snippets: [string, string];
+  status: 'unresolved' | 'resolved';
+  resolution?: string;
+}
+
+export type LongPromptTaskStatus = 'pending' | 'in_progress' | 'done' | 'failed';
+
+export interface LongPromptTaskNode {
+  id: string;
+  order: number;
+  title: string;
+  category: PromptRequirementCategory | 'integration';
+  dependsOn: string[];
+  requirementIds: string[];
+  targetPatterns: string[];
+  instruction: string;
+  estimatedInputTokens: number;
+  status: LongPromptTaskStatus;
+  attempts: number;
+  lastError?: string;
+  changedFiles: string[];
+  summary?: string;
+  updatedAt: number;
+}
+
+export interface LongPromptValidationCheck {
+  id: string;
+  label: string;
+  passed: boolean;
+  detail: string;
+  severity: 'error' | 'warning' | 'info';
+}
+
+export interface LongPromptValidationReport {
+  ok: boolean;
+  score: number;
+  coveragePercent: number;
+  totalSourceUnits: number;
+  coveredSourceUnits: number;
+  checks: LongPromptValidationCheck[];
+  conflicts: PromptConflictItem[];
+  blockingErrors: string[];
+  warnings: string[];
+}
+
+export interface LongPromptBudgetInfo {
+  providerId: 'bankai' | 'gemini';
+  modelId: string;
+  contextWindowTokens: number;
+  reservedOutputTokens: number;
+  maxInputTokens: number;
+  maxSystemTokens: number;
+  maxPromptTokens: number;
+  maxFilesContextTokens: number;
+  maxHistoryTokens: number;
+  safetyMarginTokens: number;
+  tier: 'compact' | 'standard' | 'large' | 'ultra';
+}
+
+export interface LongPromptSession {
+  id: string;
+  ownerId: string;
+  projectId: string;
+  title: string;
+  originalPrompt: string;
+  originalPromptHash: string;
+  charCount: number;
+  estimatedTokens: number;
+  budget: LongPromptBudgetInfo;
+  referenceFiles: LongPromptReferenceFile[];
+  chunks: PromptChunk[];
+  spec: ParsedSpecificationGroups;
+  totalRequirements: number;
+  conflicts: PromptConflictItem[];
+  tasks: LongPromptTaskNode[];
+  currentTaskId: string | null;
+  contextStore: {
+    projectRequirements: string[];
+    decisions: string[];
+    completedTaskIds: string[];
+    pendingTaskIds: string[];
+    fileChangeHistory: Array<{
+      taskId: string;
+      files: string[];
+      summary: string;
+      timestamp: number;
+    }>;
+    conversationSummary: string;
+    buildStatus: 'idle' | 'ready' | 'running' | 'paused_checkpoint' | 'completed' | 'failed';
+  };
+  validation: LongPromptValidationReport;
+  lastCheckpointAt: number;
+  lastError?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MasterPromptSummary {
+  id: string;
+  ownerId: string;
+  title: string;
+  description: string;
+  originalPromptHash: string;
+  charCount: number;
+  estimatedTokens: number;
+  referenceCount: number;
+  preview: string;
+  tags: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MasterPromptDetail {
+  id: string;
+  ownerId: string;
+  title: string;
+  description: string;
+  originalPrompt: string;
+  originalPromptHash: string;
+  charCount: number;
+  estimatedTokens: number;
+  referenceFiles: LongPromptReferenceFile[];
+  tags: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+

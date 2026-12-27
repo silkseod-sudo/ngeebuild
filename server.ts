@@ -232,6 +232,20 @@ import {
   validateAllEngineeringSkills,
   validateSingleEngineeringSkill,
 } from './server/engineeringSkillsRegistry.ts';
+import {
+  createOrAnalyzeLongPromptSession,
+  deleteMasterPrompt,
+  getLongPromptSession,
+  getMasterPrompt,
+  getNextRunnableTask,
+  listMasterPrompts,
+  MAX_LONG_PROMPT_CHARS,
+  resolveSessionConflicts,
+  resumeLongPromptFromCheckpoint,
+  retrieveTaskContext,
+  saveMasterPrompt,
+  updateLongPromptTaskStatus,
+} from './server/longPromptEngine.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -4139,6 +4153,11 @@ async function startServer() {
     const body = (req.body ?? {}) as {
       projectName?: string;
       summary?: string;
+      lastPrompt?: string;
+      lastChangedFiles?: string[];
+      isGame?: boolean;
+      gameGenre?: string;
+      validationWarnings?: string[];
       providerId?: 'bankai' | 'gemini';
       modelId?: string;
       currentFiles?: Record<string, string>;
@@ -4147,7 +4166,22 @@ async function startServer() {
 
     const currentFiles =
       body.currentFiles && typeof body.currentFiles === 'object' ? body.currentFiles : {};
-    const fileEntries = Object.entries(currentFiles).slice(0, 6);
+    const changedSet = new Set(
+      Array.isArray(body.lastChangedFiles) ? body.lastChangedFiles.map(String) : []
+    );
+    const fileEntries = Object.entries(currentFiles)
+      .sort(([pathA], [pathB]) => {
+        const score = (p: string) => {
+          let s = 0;
+          if (changedSet.has(p)) s += 10;
+          if (/^src\/(App|game\/engine|main)\./i.test(p)) s += 6;
+          if (/^src\/components\//i.test(p)) s += 4;
+          if (/^(index\.html|app\.js|package\.json)$/i.test(p)) s += 3;
+          return s;
+        };
+        return score(pathB) - score(pathA);
+      })
+      .slice(0, 10);
     if (fileEntries.length === 0) {
       res.json({ suggestions: buildServerFallbackSuggestions({}) });
       return;
@@ -4156,20 +4190,35 @@ async function startServer() {
     const providerId = body.providerId === 'bankai' ? 'bankai' : 'gemini';
     const modelId = (body.modelId || (providerId === 'bankai' ? 'auto' : 'gemini-helium')).trim();
     const compactFiles = fileEntries
-      .map(([p, c]) => `<file path="${p}">\n${String(c).slice(0, 2600)}\n</file>`)
+      .map(([p, c]) => `<file path="${p}">\n${String(c).slice(0, 2200)}\n</file>`)
       .join('\n\n');
     const prevBlock =
       Array.isArray(body.previousSuggestions) && body.previousSuggestions.length > 0
         ? `\nHindari mengulang saran sebelumnya ini:\n${body.previousSuggestions.map((s) => `- ${s}`).join('\n')}`
         : '';
+    const changedBlock =
+      changedSet.size > 0
+        ? `File yang baru diubah pada build terakhir: ${Array.from(changedSet).slice(0, 10).join(', ')}`
+        : '';
+    const warnBlock =
+      Array.isArray(body.validationWarnings) && body.validationWarnings.length > 0
+        ? `Catatan/warning build terakhir:\n${body.validationWarnings.slice(0, 4).map((w) => `- ${w}`).join('\n')}`
+        : '';
 
     const systemInstruction =
-      'Kamu adalah product engineer senior di NgeeVibe. Analisis file proyek web yang diberikan, lalu berikan tepat 3 saran fitur atau peningkatan spesifik untuk pengembangan selanjutnya dalam Bahasa Indonesia. Format wajib:\n<suggestions>\n- Saran singkat 1 (maks 12 kata)\n- Saran singkat 2 (maks 12 kata)\n- Saran singkat 3 (maks 12 kata)\n</suggestions>\nJangan tulis teks lain di luar tag tersebut.';
+      'Kamu adalah product engineer senior di NgeeVibe. Analisis file proyek yang baru saja dibuild secara teliti, lalu berikan tepat 4 saran pengembangan selanjutnya yang BENAR-BENAR relevan, spesifik terhadap fitur/komponen/mekanik yang ada di kode (bukan saran generik seperti "tambahkan mode gelap" jika sudah ada atau tidak nyambung). Prioritaskan dampak nyata bagi pengguna (UX, fitur inti lanjutan, penyimpanan data, performa, atau polish visual/gameplay). Format wajib:\n<suggestions>\n- Saran konkret 1 (maks 14 kata, langsung bisa jadi prompt build)\n- Saran konkret 2 (maks 14 kata, langsung bisa jadi prompt build)\n- Saran konkret 3 (maks 14 kata, langsung bisa jadi prompt build)\n- Saran konkret 4 (maks 14 kata, langsung bisa jadi prompt build)\n</suggestions>\nJangan tulis teks lain di luar tag tersebut.';
 
     const userText = [
       `Nama proyek: ${String(body.projectName || 'Aplikasi Web').slice(0, 120)}`,
+      body.isGame
+        ? `Tipe proyek: Game${body.gameGenre ? ` (${String(body.gameGenre).slice(0, 60)})` : ''}`
+        : 'Tipe proyek: Aplikasi / Website interaktif',
+      body.lastPrompt ? `Prompt build terakhir pengguna: ${String(body.lastPrompt).slice(0, 500)}` : '',
       body.summary ? `Ringkasan perubahan terakhir: ${String(body.summary).slice(0, 400)}` : '',
+      changedBlock,
+      warnBlock,
       prevBlock,
+      `Daftar seluruh file proyek (${Object.keys(currentFiles).length}): ${Object.keys(currentFiles).slice(0, 24).join(', ')}`,
       `Cuplikan kode proyek saat ini:\n${compactFiles}`,
     ]
       .filter(Boolean)
@@ -4182,7 +4231,7 @@ async function startServer() {
           modelId,
           systemInstruction,
           userText,
-          temperature: 0.7,
+          temperature: 0.65,
           retryAttempts: 1,
           timeoutMs: 25_000,
           onDelta: () => {},
@@ -4191,7 +4240,12 @@ async function startServer() {
       } else {
         if (!isGeminiConfigured()) {
           res.json({
-            suggestions: buildServerFallbackSuggestions(currentFiles),
+            suggestions: buildContextAwareSuggestions({
+              prompt: String(body.lastPrompt || body.projectName || ''),
+              files: currentFiles,
+              previousSuggestions: Array.isArray(body.previousSuggestions) ? body.previousSuggestions : undefined,
+              maxCount: 4,
+            }),
             source: 'fallback',
           });
           return;
@@ -4206,22 +4260,644 @@ async function startServer() {
       }
 
       const suggestions = parseSuggestions(fullText, {
-        prompt: String(body.projectName || ''),
+        prompt: String(body.lastPrompt || body.projectName || ''),
         files: currentFiles,
         previousSuggestions: Array.isArray(body.previousSuggestions) ? body.previousSuggestions : undefined,
-      }).slice(0, 3);
+      }).slice(0, 4);
       res.json({ suggestions, source: 'ai' });
     } catch {
       res.json({
         suggestions: buildContextAwareSuggestions({
-          prompt: String(body.projectName || ''),
+          prompt: String(body.lastPrompt || body.projectName || ''),
           files: currentFiles,
           previousSuggestions: Array.isArray(body.previousSuggestions) ? body.previousSuggestions : undefined,
-          maxCount: 3,
+          maxCount: 4,
         }),
         source: 'fallback',
       });
     }
+  });
+
+  // --- Long Prompt Processing Engine API (100k+ chars, semantic chunking, DAG tasks, checkpoints, master prompts) ---
+  app.post('/api/long-prompt/analyze', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const rl = checkRateLimit(`longprompt:${decoded.uid}`, 30);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Terlalu banyak permintaan. Coba lagi dalam ${rl.retryAfterSec} detik.` });
+      return;
+    }
+
+    const body = (req.body ?? {}) as {
+      projectId?: string;
+      title?: string;
+      prompt?: string;
+      referenceFiles?: unknown;
+      providerId?: 'bankai' | 'gemini';
+      modelId?: string;
+      maxTokensHint?: number;
+      preserveCompletedTasks?: boolean;
+      saveAsMaster?: boolean;
+      masterDescription?: string;
+      masterTags?: string[];
+    };
+
+    const projectId =
+      String(body.projectId || 'active_project').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) ||
+      'active_project';
+    const rawPrompt = typeof body.prompt === 'string' ? body.prompt : '';
+
+    if (!rawPrompt.trim()) {
+      res.status(400).json({ error: 'Prompt tidak boleh kosong.' });
+      return;
+    }
+    if (rawPrompt.length > MAX_LONG_PROMPT_CHARS) {
+      res.status(400).json({
+        error: `Prompt melebihi batas maksimum ${MAX_LONG_PROMPT_CHARS.toLocaleString('id-ID')} karakter.`,
+      });
+      return;
+    }
+
+    try {
+      const session = createOrAnalyzeLongPromptSession({
+        ownerId: decoded.uid,
+        projectId,
+        title: typeof body.title === 'string' ? body.title : undefined,
+        originalPrompt: rawPrompt,
+        referenceFiles: body.referenceFiles,
+        providerId: body.providerId === 'bankai' ? 'bankai' : 'gemini',
+        modelId: typeof body.modelId === 'string' ? body.modelId : undefined,
+        maxTokensHint: typeof body.maxTokensHint === 'number' ? body.maxTokensHint : undefined,
+        preserveCompletedTasks: body.preserveCompletedTasks === true,
+      });
+
+      let savedMasterId: string | undefined;
+      if (body.saveAsMaster) {
+        const master = saveMasterPrompt({
+          ownerId: decoded.uid,
+          title: session.title,
+          description: typeof body.masterDescription === 'string' ? body.masterDescription : undefined,
+          originalPrompt: session.originalPrompt,
+          referenceFiles: session.referenceFiles,
+          tags: Array.isArray(body.masterTags) ? body.masterTags.map(String) : undefined,
+        });
+        savedMasterId = master.id;
+      }
+
+      res.json({ session, savedMasterId });
+    } catch (err) {
+      res.status(400).json({ error: sanitizeErrorMessage(err) });
+    }
+  });
+
+  app.get('/api/long-prompt/sessions/:projectId', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const projectId =
+      String(req.params.projectId || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) ||
+      'active_project';
+    const session = getLongPromptSession(decoded.uid, projectId);
+    res.json({ session });
+  });
+
+  app.get('/api/long-prompt/sessions/:projectId/task-context/:taskId', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const projectId =
+      String(req.params.projectId || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) ||
+      'active_project';
+    const session = getLongPromptSession(decoded.uid, projectId);
+    if (!session) {
+      res.status(404).json({ error: 'Sesi Long Prompt tidak ditemukan.' });
+      return;
+    }
+    try {
+      const taskContext = retrieveTaskContext(session, String(req.params.taskId || ''));
+      res.json({ taskContext });
+    } catch (err) {
+      res.status(404).json({ error: sanitizeErrorMessage(err) });
+    }
+  });
+
+  app.post('/api/long-prompt/sessions/:projectId/resolve-conflicts', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const projectId =
+      String(req.params.projectId || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) ||
+      'active_project';
+    const session = getLongPromptSession(decoded.uid, projectId);
+    if (!session) {
+      res.status(404).json({ error: 'Sesi Long Prompt tidak ditemukan.' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      policy?: 'latest_explicit' | 'custom';
+      customNotes?: Record<string, string>;
+    };
+    const policy = body.policy === 'custom' ? 'custom' : 'latest_explicit';
+    const updated = resolveSessionConflicts(session, policy, body.customNotes);
+    res.json({ session: updated });
+  });
+
+  app.post('/api/long-prompt/sessions/:projectId/resume', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const projectId =
+      String(req.params.projectId || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) ||
+      'active_project';
+    const session = getLongPromptSession(decoded.uid, projectId);
+    if (!session) {
+      res.status(404).json({ error: 'Sesi Long Prompt tidak ditemukan.' });
+      return;
+    }
+    const result = resumeLongPromptFromCheckpoint(session);
+    res.json({ session: result.session, nextTask: result.nextTask });
+  });
+
+  app.post('/api/long-prompt/sessions/:projectId/task-status', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const projectId =
+      String(req.params.projectId || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) ||
+      'active_project';
+    const session = getLongPromptSession(decoded.uid, projectId);
+    if (!session) {
+      res.status(404).json({ error: 'Sesi Long Prompt tidak ditemukan.' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      taskId?: string;
+      status?: 'pending' | 'in_progress' | 'done' | 'failed';
+      changedFiles?: string[];
+      summary?: string;
+      error?: string;
+    };
+    const allowedStatuses = new Set(['pending', 'in_progress', 'done', 'failed']);
+    if (!body.taskId || !body.status || !allowedStatuses.has(body.status)) {
+      res.status(400).json({ error: 'taskId dan status yang valid wajib diisi.' });
+      return;
+    }
+    const updated = updateLongPromptTaskStatus({
+      session,
+      taskId: String(body.taskId),
+      status: body.status,
+      changedFiles: Array.isArray(body.changedFiles) ? body.changedFiles.map(String) : undefined,
+      summary: typeof body.summary === 'string' ? body.summary : undefined,
+      error: typeof body.error === 'string' ? body.error : undefined,
+    });
+    res.json({ session: updated });
+  });
+
+  // Execute ONE independent task from a Long Prompt session via existing AI Gateway with timeout protection + checkpointing
+  app.post('/api/long-prompt/sessions/:projectId/execute-task', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const rl = checkRateLimit(`build:${decoded.uid}`, 20);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Terlalu banyak permintaan. Tunggu ${rl.retryAfterSec} detik.` });
+      return;
+    }
+
+    const projectId =
+      String(req.params.projectId || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) ||
+      'active_project';
+    const session = getLongPromptSession(decoded.uid, projectId);
+    if (!session) {
+      res.status(404).json({ error: 'Sesi Long Prompt belum ada. Analisis prompt terlebih dahulu.' });
+      return;
+    }
+
+    const body = (req.body ?? {}) as {
+      taskId?: string;
+      currentFiles?: Record<string, string>;
+      providerId?: 'bankai' | 'gemini';
+      modelId?: string;
+      timeoutMs?: number;
+      baseUrl?: string;
+    };
+
+    const targetTask = body.taskId
+      ? session.tasks.find((t) => t.id === body.taskId) ?? null
+      : getNextRunnableTask(session);
+
+    if (!targetTask) {
+      res.status(409).json({ error: 'Tidak ada task yang siap dijalankan (semua selesai atau menunggu dependency).' });
+      return;
+    }
+    if (targetTask.status === 'done' && !body.taskId) {
+      res.status(409).json({ error: 'Task ini sudah selesai.' });
+      return;
+    }
+
+    const currentFiles =
+      body.currentFiles && typeof body.currentFiles === 'object' ? body.currentFiles : {};
+    const providerId: 'bankai' | 'gemini' = body.providerId === 'bankai' ? 'bankai' : session.budget.providerId;
+    const modelId = (body.modelId || session.budget.modelId || (providerId === 'bankai' ? 'auto' : 'gemini-helium')).trim();
+    const taskTimeoutMs = Math.min(115_000, Math.max(25_000, Number(body.timeoutMs) || 95_000));
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    let clientClosed = false;
+    const controller = new AbortController();
+    const timeoutTimer = setTimeout(() => {
+      controller.abort(new Error(`Task timeout setelah ${Math.round(taskTimeoutMs / 1000)} detik.`));
+    }, taskTimeoutMs);
+    const keepaliveTimer = setInterval(() => {
+      if (!clientClosed && !res.writableEnded) {
+        res.write(': keepalive\n\n');
+      }
+    }, 15_000);
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+        controller.abort(new Error('Koneksi klien terputus.'));
+      }
+      clearTimeout(timeoutTimer);
+      clearInterval(keepaliveTimer);
+    });
+
+    updateLongPromptTaskStatus({
+      session,
+      taskId: targetTask.id,
+      status: 'in_progress',
+    });
+
+    try {
+      const taskCtx = retrieveTaskContext(session, targetTask.id);
+      const budget = resolveModelTokenBudget({ providerId, modelId });
+      const relevantFiles = selectRelevantContextFiles({
+        files: currentFiles,
+        prompt: taskCtx.promptText,
+        targetStage: {
+          id: targetTask.id,
+          order: targetTask.order,
+          title: targetTask.title,
+          scope: targetTask.category === 'integration' ? 'integration' : 'ui',
+          dependsOn: targetTask.dependsOn,
+          targetPatterns: targetTask.targetPatterns,
+          status: 'in_progress',
+          instruction: targetTask.instruction,
+        },
+        maxFilesTokens: budget.maxFilesContextTokens,
+      });
+
+      const targetStack = Object.keys(currentFiles).some((k) => /\.(tsx|jsx)$/.test(k))
+        ? 'react-ts'
+        : session.tasks.some((t) => /react|tsx|vite|tailwind/i.test(t.title + ' ' + t.instruction)) ||
+            /react|tsx|vite|tailwind|dashboard|aplikasi|game/i.test(session.originalPrompt)
+          ? 'react-ts'
+          : 'static-web';
+
+      writeSse(res, {
+        type: 'orchestration',
+        targetStack,
+        stackReason: `Long Prompt Task ${targetTask.order}/${session.tasks.length}: ${targetTask.title} (${taskCtx.estimatedInputTokens.toLocaleString('id-ID')} token input, hemat ${taskCtx.savedTokensVsRaw.toLocaleString('id-ID')} token vs prompt mentah)`,
+        specialists: [{ id: 'long-prompt', name: `Task ${targetTask.order}/${session.tasks.length}` }],
+      });
+      writeSse(res, {
+        type: 'status',
+        message: `Menjalankan Task ${targetTask.order}/${session.tasks.length}: ${targetTask.title} (konteks terfokus: ${taskCtx.includedRequirementIds.length} requirement)...`,
+      });
+
+      const systemInstruction = `Kamu adalah senior full-stack engineer di NgeeVibe yang mengerjakan SATU task terfokus dari rencana proyek besar (Long Prompt Engine).
+Aturan wajib:
+1. Fokus kerjakan task "${targetTask.title}" dengan rapi dan lengkap.
+2. Pertahankan SELURUH file & fitur dari task sebelumnya yang sudah selesai. Jangan menghapus helper atau modul lain.
+3. Kembalikan file lengkap yang dibuat/diubah dengan tag XML persis:
+<file path="src/contoh.tsx">
+...kode lengkap...
+</file>
+4. Sertakan tag ringkasan singkat di akhir:
+<summary>Ringkasan singkat perubahan task ini dalam Bahasa Indonesia.</summary>
+5. Jangan menulis placeholder "TODO" atau memotong kode. Pastikan semua import valid dan konsisten dengan ${targetStack === 'react-ts' ? 'React + TypeScript + Tailwind CSS' : 'HTML/CSS/JS statis'}.`;
+
+      const fullPrompt = [
+        taskCtx.promptText,
+        relevantFiles.formattedContext
+          ? `FILE PROYEK RELEVAN SAAT INI (${relevantFiles.includedPaths.length}/${Object.keys(currentFiles).length} file):\n${relevantFiles.formattedContext}`
+          : 'Belum ada file proyek. Buat file fondasi yang langsung dapat dijalankan.',
+      ].join('\n\n---\n\n');
+
+      const hasBankAi = isBankAiConfigured();
+      const hasGemini = isGeminiConfigured();
+      if (!hasBankAi && !hasGemini) {
+        throw new Error('Belum ada API key AI yang dikonfigurasi (GEMINI_API_KEY atau BANKAI_API_KEY).');
+      }
+
+      let activeProvider: 'bankai' | 'gemini' = providerId;
+      let activeModel = modelId;
+      if (activeProvider === 'bankai' && !hasBankAi && hasGemini) {
+        activeProvider = 'gemini';
+        activeModel = 'gemini-helium';
+      } else if (activeProvider === 'gemini' && !hasGemini && hasBankAi) {
+        activeProvider = 'bankai';
+        activeModel = 'auto';
+      }
+
+      const callOnce = async (prov: 'bankai' | 'gemini', mod: string) => {
+        let localLastOpen = 0;
+        let localLastClose = 0;
+        let localPath = '';
+        const track = (acc: string) => {
+          const opens = Array.from(acc.matchAll(/<file\b[^>]*\bpath=["']([^"']+)["'][^>]*>/gi));
+          if (opens.length > localLastOpen) {
+            localLastOpen = opens.length;
+            localPath = opens[opens.length - 1][1].trim();
+            writeSse(res, { type: 'file_start', path: localPath });
+          }
+          const closes = acc.match(/<\/file>/gi) ?? [];
+          if (closes.length > localLastClose) {
+            localLastClose = closes.length;
+            writeSse(res, { type: 'file_end', path: localPath });
+          }
+        };
+
+        if (prov === 'bankai') {
+          return streamBankAiChat({
+            baseUrl: body.baseUrl,
+            modelId: mod,
+            systemInstruction,
+            userText: fullPrompt,
+            timeoutMs: taskTimeoutMs,
+            retryAttempts: 1,
+            signal: controller.signal,
+            onDelta: (chunk, acc) => {
+              if (clientClosed) return;
+              track(acc);
+              writeSse(res, { type: 'delta', text: chunk });
+            },
+          });
+        }
+
+        const resolvedModel = mod && mod !== 'auto' ? mod : 'gemini-helium';
+        const stream = await getGeminiClient().interactions.create({
+          model: resolvedModel,
+          system_instruction: systemInstruction,
+          input: fullPrompt,
+          stream: true,
+          store: false,
+        });
+        let fullText = '';
+        for await (const ev of stream) {
+          if (clientClosed || controller.signal.aborted) break;
+          if (ev.event_type === 'error') {
+            const msg = (ev as { error?: { message?: string } }).error?.message || 'Stream error.';
+            throw new Error(msg);
+          }
+          if (ev.event_type === 'step.delta' && ev.delta.type === 'text' && ev.delta.text) {
+            fullText += ev.delta.text;
+            track(fullText);
+            writeSse(res, { type: 'delta', text: ev.delta.text });
+          }
+        }
+        const pTok = estimateTokens(systemInstruction + fullPrompt);
+        const cTok = estimateTokens(fullText);
+        return {
+          fullText,
+          promptTokens: pTok,
+          completionTokens: cTok,
+          totalTokens: pTok + cTok,
+          estimatedUsage: true,
+        };
+      };
+
+      // Retry with exponential backoff on transient failures (never repeats completed tasks)
+      let result: Awaited<ReturnType<typeof callOnce>> | null = null;
+      let lastErr: unknown = null;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        if (clientClosed || controller.signal.aborted) break;
+        try {
+          if (attempt > 0) {
+            const backoffMs = 800 * Math.pow(2, attempt);
+            writeSse(res, {
+              type: 'status',
+              message: `Koneksi sempat terganggu, mencoba ulang (${attempt}/1) dalam ${backoffMs}ms...`,
+            });
+            await new Promise((r) => setTimeout(r, backoffMs));
+            const fallbackProv: 'bankai' | 'gemini' =
+              activeProvider === 'bankai' && hasGemini
+                ? 'gemini'
+                : activeProvider === 'gemini' && hasBankAi
+                  ? 'bankai'
+                  : activeProvider;
+            activeProvider = fallbackProv;
+            activeModel = fallbackProv === 'gemini' ? 'gemini-helium' : 'auto';
+          }
+          result = await callOnce(activeProvider, activeModel);
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (controller.signal.aborted || clientClosed) break;
+        }
+      }
+
+      if (!result) {
+        throw lastErr ?? new Error('Task gagal atau melewati batas waktu.');
+      }
+
+      const parsed = parseGeneratedFilesDetailed(result.fullText);
+      const applied = applyParsedFileUpdates(currentFiles, parsed);
+      let mergedFiles = applied.files;
+      let changedFiles = applied.appliedPaths;
+
+      const scaffold = ensureMinimalProjectScaffold(mergedFiles, targetStack, session.title);
+      if (scaffold.addedPaths.length > 0) {
+        mergedFiles = scaffold.files;
+        changedFiles = Array.from(new Set([...changedFiles, ...scaffold.addedPaths]));
+      }
+      const entryFix = repairReactEntryInFiles(mergedFiles);
+      if (entryFix.repairedPath) {
+        mergedFiles = entryFix.files;
+        if (!changedFiles.includes(entryFix.repairedPath)) {
+          changedFiles.push(entryFix.repairedPath);
+        }
+      }
+
+      if (changedFiles.length === 0) {
+        throw new Error('Model tidak mengembalikan file kode yang valid untuk task ini. Checkpoint disimpan untuk retry.');
+      }
+
+      writeSse(res, { type: 'status', message: 'Validasi perubahan task & menyimpan checkpoint...' });
+      const check = runPreBuildErrorPreventionCheck({
+        files: mergedFiles,
+        targetStack,
+        truncatedFiles: parsed.truncatedFiles,
+      });
+
+      const taskSummary =
+        extractTag(result.fullText, 'summary') ||
+        `Task ${targetTask.order}/${session.tasks.length} (${targetTask.title}) selesai · ${changedFiles.length} file diperbarui.`;
+
+      const updatedSession = updateLongPromptTaskStatus({
+        session,
+        taskId: targetTask.id,
+        status: 'done',
+        changedFiles,
+        summary: taskSummary,
+      });
+
+      checkpointBuildStage({
+        buildId: updatedSession.id,
+        ownerId: decoded.uid,
+        projectId,
+        stage: updatedSession.contextStore.pendingTaskIds.length === 0 ? 'BUILD_COMPLETION' : 'BUILDER_ENGINE',
+        status: updatedSession.contextStore.pendingTaskIds.length === 0 ? 'completed' : 'in_progress',
+        prompt: updatedSession.title,
+        targetStack,
+        requirements: analyzeRequirements({
+          prompt: taskSummary,
+          currentFiles: mergedFiles,
+          recommendedStack: targetStack,
+        }),
+        files: mergedFiles,
+        completedTasks: updatedSession.contextStore.completedTaskIds,
+        pendingTasks: updatedSession.contextStore.pendingTaskIds,
+        currentTask: updatedSession.currentTaskId || 'All tasks completed',
+        errorState: [],
+        repairAttempts: 0,
+        nextExecutionInstructions:
+          updatedSession.contextStore.pendingTaskIds.length > 0
+            ? `Lanjutkan ke task berikutnya: ${updatedSession.currentTaskId}`
+            : 'Semua task selesai.',
+      });
+
+      writeSse(res, {
+        type: 'done',
+        title: session.title,
+        summary: taskSummary,
+        files: mergedFiles,
+        changedFiles,
+        targetStack,
+        validation: {
+          ok: check.ok,
+          errorCount: check.blockingIssues.length,
+          warningCount: check.warnings.length,
+          bundleVerified: false,
+          gateStatus: check.ok ? 'passed' : 'failed',
+          errors: check.blockingIssues,
+          warnings: check.warnings,
+        },
+        usage: {
+          promptTokens: result.promptTokens,
+          completionTokens: result.completionTokens,
+          totalTokens: result.totalTokens,
+        },
+        longPromptSession: updatedSession,
+        executedTaskId: targetTask.id,
+        nextTaskId: getNextRunnableTask(updatedSession)?.id ?? null,
+      });
+    } catch (err) {
+      const msg = sanitizeErrorMessage(err);
+      const updatedSession = updateLongPromptTaskStatus({
+        session,
+        taskId: targetTask.id,
+        status: 'failed',
+        error: msg,
+      });
+      if (!clientClosed && !res.writableEnded) {
+        writeSse(res, {
+          type: 'error',
+          error: `${msg} Checkpoint aman disimpan — task yang sudah selesai tidak akan diulang.`,
+          longPromptSession: updatedSession,
+          executedTaskId: targetTask.id,
+        });
+      }
+    } finally {
+      clearTimeout(timeoutTimer);
+      clearInterval(keepaliveTimer);
+      if (!res.writableEnded) {
+        res.end();
+      }
+    }
+  });
+
+  // Master Prompt library CRUD
+  app.get('/api/long-prompt/masters', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    res.json({ masters: listMasterPrompts(decoded.uid) });
+  });
+
+  app.get('/api/long-prompt/masters/:id', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const master = getMasterPrompt(decoded.uid, String(req.params.id || ''));
+    if (!master) {
+      res.status(404).json({ error: 'Master prompt tidak ditemukan.' });
+      return;
+    }
+    res.json({ master });
+  });
+
+  app.post('/api/long-prompt/masters', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      id?: string;
+      title?: string;
+      description?: string;
+      originalPrompt?: string;
+      referenceFiles?: unknown;
+      tags?: string[];
+    };
+    try {
+      const master = saveMasterPrompt({
+        ownerId: decoded.uid,
+        id: typeof body.id === 'string' ? body.id : undefined,
+        title: typeof body.title === 'string' ? body.title : 'Master Prompt',
+        description: typeof body.description === 'string' ? body.description : undefined,
+        originalPrompt: typeof body.originalPrompt === 'string' ? body.originalPrompt : '',
+        referenceFiles: body.referenceFiles,
+        tags: Array.isArray(body.tags) ? body.tags.map(String) : undefined,
+      });
+      res.json({ master });
+    } catch (err) {
+      res.status(400).json({ error: sanitizeErrorMessage(err) });
+    }
+  });
+
+  app.delete('/api/long-prompt/masters/:id', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const deleted = deleteMasterPrompt(decoded.uid, String(req.params.id || ''));
+    res.json({ ok: deleted });
   });
 
   if (!isProduction) {

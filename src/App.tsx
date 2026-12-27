@@ -38,10 +38,12 @@ import { VersionDrawer } from './components/VersionDrawer';
 import { CustomerSupportWidget } from './components/CustomerSupportWidget';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { BrandLogo } from './components/BrandLogo';
+import { LongPromptStudio } from './components/LongPromptStudio';
 import type { StarterTemplate } from './templates';
 import type { GameStarterTemplate } from './gameTemplates';
 import type {
   AiModel,
+  BuildProcessStep,
   BuildValidationSummary,
   BuilderProject,
   ChatAttachment,
@@ -51,11 +53,14 @@ import type {
   GameQaReport,
   GameTelemetrySnapshot,
   LegalSection,
+  LongPromptSession,
   ProjectFileMap,
   PublishedSite,
+  ReviewClarifyingQuestion,
   RuntimeLogEntry,
   SelectedElement,
   SpecialistBadge,
+  StreamedFileItem,
   SubscriptionPlan,
   TargetStack,
   UserProfile,
@@ -125,6 +130,205 @@ function getPublishedSlugFromLocation(): string | null {
   return match ? match[1].toLowerCase() : null;
 }
 
+function createInitialBuildSteps(): BuildProcessStep[] {
+  return [
+    { id: 'analyze', label: 'Menganalisis prompt & konteks', status: 'active' },
+    { id: 'orchestrate', label: 'Memilih stack & tim spesialis', status: 'pending' },
+    { id: 'generate', label: 'Menulis kode & file proyek', status: 'pending' },
+    { id: 'verify', label: 'Validasi Build Gate & QA', status: 'pending' },
+    { id: 'done', label: 'Menyimpan versi & pratinjau', status: 'pending' },
+  ];
+}
+
+interface ParsedClarifyingResult {
+  introText: string;
+  needsFollowUp: boolean;
+  questions: ReviewClarifyingQuestion[];
+}
+
+function parseClarifyingResponse(rawText: string): ParsedClarifyingResult {
+  const cleaned = rawText.trim();
+  const tagMatch = cleaned.match(/<questions>([\s\S]*?)<\/questions>/i);
+  const fenceMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = (tagMatch?.[1] ?? fenceMatch?.[1] ?? '').trim();
+
+  const tryParseJson = (str: string): ParsedClarifyingResult | null => {
+    if (!str) return null;
+    try {
+      const parsed = JSON.parse(str) as {
+        intro?: string;
+        needsFollowUp?: boolean;
+        questions?: Array<{ id?: string; question?: string; options?: unknown }>;
+      };
+      const rawQuestions = Array.isArray(parsed?.questions) ? parsed.questions : [];
+      const questions: ReviewClarifyingQuestion[] = rawQuestions
+        .map((q, idx) => ({
+          id: typeof q?.id === 'string' && q.id.trim() ? q.id.trim() : `q${idx + 1}`,
+          question: typeof q?.question === 'string' ? q.question.trim() : '',
+          options: Array.isArray(q?.options)
+            ? q.options
+                .map((opt) => (typeof opt === 'string' ? opt.trim() : ''))
+                .filter(Boolean)
+                .slice(0, 4)
+            : [],
+        }))
+        .filter((q) => q.question.length > 0)
+        .slice(0, 4);
+      if (questions.length === 0) return null;
+      return {
+        introText:
+          typeof parsed?.intro === 'string' && parsed.intro.trim()
+            ? parsed.intro.trim()
+            : 'Biar hasil build-nya sesuai ekspektasi kamu, jawab beberapa pertanyaan singkat ini dulu ya:',
+        needsFollowUp: Boolean(parsed?.needsFollowUp),
+        questions,
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  const fromBlock = tryParseJson(candidate);
+  if (fromBlock) return fromBlock;
+
+  const fromWhole = tryParseJson(cleaned);
+  if (fromWhole) return fromWhole;
+
+  // Fallback: extract numbered questions if model answered in plain markdown
+  const lines = cleaned
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const numbered = lines
+    .map((l) => l.match(/^(?:\d+[.)]|[-*])\s*(.+)$/)?.[1]?.trim() ?? '')
+    .filter((l) => l.endsWith('?') || l.length > 12)
+    .slice(0, 4);
+  if (numbered.length > 0) {
+    return {
+      introText:
+        'Biar hasil build-nya langsung pas, boleh konfirmasi beberapa hal singkat ini dulu?',
+      needsFollowUp: false,
+      questions: numbered.map((question, idx) => ({
+        id: `q${idx + 1}`,
+        question,
+        options: [],
+      })),
+    };
+  }
+
+  return { introText: '', needsFollowUp: false, questions: [] };
+}
+
+function buildEnrichedBuildPrompt(params: {
+  prompt: string;
+  qaHistory?: Array<{ question: string; answer: string }>;
+  answers?: Record<string, string>;
+  questions?: ReviewClarifyingQuestion[];
+  revisionNote?: string;
+  planText?: string;
+}): string {
+  const parts: string[] = [params.prompt.trim()];
+  const mergedQa: Array<{ question: string; answer: string }> = [...(params.qaHistory ?? [])];
+  if (params.questions && params.answers) {
+    for (const q of params.questions) {
+      const ans = (params.answers[q.id] ?? '').trim();
+      if (ans && !mergedQa.some((x) => x.question === q.question && x.answer === ans)) {
+        mergedQa.push({ question: q.question, answer: ans });
+      }
+    }
+  }
+  if (mergedQa.length > 0) {
+    parts.push(
+      'Detail & jawaban klarifikasi pengguna:\n' +
+        mergedQa.map((item, idx) => `${idx + 1}. ${item.question}\n   Jawaban: ${item.answer}`).join('\n')
+    );
+  }
+  if (params.revisionNote?.trim()) {
+    parts.push(`Catatan revisi pengguna: ${params.revisionNote.trim()}`);
+  }
+  if (params.planText?.trim()) {
+    parts.push(`Rencana build yang sudah disetujui pengguna:\n${params.planText.trim()}`);
+  }
+  return parts.filter(Boolean).join('\n\n');
+}
+
+async function streamChatText(params: {
+  token: string | null;
+  prompt: string;
+  systemInstruction: string;
+  providerId: 'bankai' | 'gemini';
+  modelId: string;
+  attachment?: ChatAttachment | null;
+  history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+  signal: AbortSignal;
+  onDelta?: (fullText: string) => void;
+}): Promise<string> {
+  const res = await fetch('/api/chat', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(params.token ? { Authorization: `Bearer ${params.token}` } : {}),
+    },
+    body: JSON.stringify({
+      prompt: params.prompt,
+      systemInstruction: params.systemInstruction,
+      providerId: params.providerId,
+      modelId: params.modelId,
+      temperature: 0.4,
+      attachment: params.attachment
+        ? {
+            name: params.attachment.name,
+            mimeType: params.attachment.mimeType,
+            dataUrl: params.attachment.dataUrl,
+          }
+        : null,
+      history: params.history ?? [],
+    }),
+    signal: params.signal,
+  });
+
+  if (!res.ok || !res.body) {
+    const errText = await res.text().catch(() => 'Gagal menghubungi server AI.');
+    throw new Error(errText || `HTTP ${res.status}`);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let fullText = '';
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const frames = buffer.split('\n\n');
+    buffer = frames.pop() ?? '';
+
+    for (const frame of frames) {
+      const line = frame.split('\n').find((l) => l.startsWith('data:'));
+      if (!line) continue;
+      const rawJson = line.slice(5).trim();
+      if (!rawJson) continue;
+      let event: { type?: string; text?: string; error?: string };
+      try {
+        event = JSON.parse(rawJson) as { type?: string; text?: string; error?: string };
+      } catch {
+        continue;
+      }
+      if (event.type === 'delta' && event.text) {
+        fullText += event.text;
+        params.onDelta?.(fullText);
+      } else if (event.type === 'error') {
+        throw new Error(event.error || 'Terjadi kesalahan saat menyusun review.');
+      } else if (event.type === 'done' && typeof event.text === 'string' && !fullText) {
+        fullText = event.text;
+      }
+    }
+  }
+
+  return fullText.trim();
+}
+
 export function App() {
   const publishedSlug = useMemo(() => getPublishedSlugFromLocation(), []);
   const initialState = useMemo(() => loadAppState(), []);
@@ -182,14 +386,21 @@ export function App() {
   const [activeSpecialists, setActiveSpecialists] = useState<SpecialistBadge[]>([]);
   const [activeStack, setActiveStack] = useState<TargetStack | null>(null);
   const [activeStackReason, setActiveStackReason] = useState('');
+  const [buildSteps, setBuildSteps] = useState<BuildProcessStep[]>([]);
+  const [streamedFiles, setStreamedFiles] = useState<StreamedFileItem[]>([]);
 
   // UI Overlays
   const [versionDrawerOpen, setVersionDrawerOpen] = useState(false);
   const [publishModalOpen, setPublishModalOpen] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [longPromptSession, setLongPromptSession] = useState<LongPromptSession | null>(null);
+  const [longPromptStudioOpen, setLongPromptStudioOpen] = useState(false);
+  const [longPromptDraft, setLongPromptDraft] = useState<string | undefined>(undefined);
+  const [executingTaskId, setExecutingTaskId] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const sequentialStopRef = useRef(false);
   const commandSeqRef = useRef(0);
   const elapsedTimerRef = useRef<number | null>(null);
 
@@ -372,6 +583,65 @@ export function App() {
     [firebaseUser]
   );
 
+  const refreshSuggestionsForProject = useCallback(
+    async (params: {
+      project: BuilderProject;
+      currentFiles?: ProjectFileMap;
+      summary?: string;
+      lastPrompt?: string;
+      lastChangedFiles?: string[];
+      isGame?: boolean;
+      gameGenre?: string;
+      validationWarnings?: string[];
+      previousSuggestions?: string[];
+    }): Promise<string[] | null> => {
+      if (!firebaseUser) return null;
+      const filesToAnalyze = params.currentFiles ?? params.project.files;
+      if (Object.keys(filesToAnalyze).length === 0) return null;
+      setIsRefreshingSuggestions(true);
+      try {
+        const token = await safeIdToken(firebaseUser);
+        const res = await fetch('/api/suggestions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({
+            projectName: params.project.name,
+            summary: params.summary ?? params.project.description,
+            lastPrompt: params.lastPrompt,
+            lastChangedFiles: params.lastChangedFiles,
+            isGame: params.isGame ?? Boolean(params.project.isGame),
+            gameGenre: params.gameGenre ?? params.project.gameGenre,
+            validationWarnings: params.validationWarnings,
+            providerId: selectedModel?.providerId ?? 'gemini',
+            modelId: selectedModel?.modelId ?? 'gemini-helium',
+            currentFiles: filesToAnalyze,
+            previousSuggestions: params.previousSuggestions ?? [],
+          }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { suggestions?: string[] };
+          if (Array.isArray(data.suggestions) && data.suggestions.length > 0) {
+            const nextSuggestions = data.suggestions.slice(0, 4);
+            setProjectSuggestionsMap((prev) => ({
+              ...prev,
+              [params.project.id]: nextSuggestions,
+            }));
+            return nextSuggestions;
+          }
+        }
+      } catch {
+        // ignore suggestion refresh failure
+      } finally {
+        setIsRefreshingSuggestions(false);
+      }
+      return null;
+    },
+    [firebaseUser, selectedModel]
+  );
+
   const runBuildRequest = useCallback(
     async (
       project: BuilderProject,
@@ -413,10 +683,42 @@ export function App() {
         updatedAt: Date.now(),
       }));
 
+      let stepsState: BuildProcessStep[] = createInitialBuildSteps();
+      let filesState: StreamedFileItem[] = [];
+      const setStep = (
+        id: string,
+        status: BuildProcessStep['status'],
+        detail?: string
+      ) => {
+        stepsState = stepsState.map((step) =>
+          step.id === id
+            ? {
+                ...step,
+                status,
+                ...(detail !== undefined ? { detail } : {}),
+              }
+            : step
+        );
+        setBuildSteps(stepsState);
+      };
+      const markPriorDone = (upToIds: string[]) => {
+        stepsState = stepsState.map((step) =>
+          upToIds.includes(step.id) && step.status !== 'error'
+            ? { ...step, status: 'done' }
+            : step
+        );
+        setBuildSteps(stepsState);
+      };
+
       setIsGenerating(true);
-      setStatusMessage('Menyiapkan orkestrator AI...');
+      setStatusMessage('Menganalisis prompt & konteks proyek...');
       setActiveStreamFile('');
       setStreamCharCount(0);
+      setActiveSpecialists([]);
+      setActiveStack(null);
+      setActiveStackReason('');
+      setBuildSteps(stepsState);
+      setStreamedFiles([]);
 
       let streamedText = '';
 
@@ -496,11 +798,69 @@ export function App() {
                   gamePlan: event.gamePlan,
                 }));
               }
+              const stackLabel =
+                event.targetStack === 'react-ts'
+                  ? 'React + TypeScript'
+                  : event.targetStack === 'static-web'
+                    ? 'Web Statis'
+                    : '';
+              const specialistNames = Array.isArray(event.specialists)
+                ? event.specialists
+                    .slice(0, 3)
+                    .map((s) => s.name)
+                    .join(', ')
+                : '';
+              const orchDetail =
+                [stackLabel, specialistNames].filter(Boolean).join(' · ') ||
+                event.stackReason ||
+                'Orkestrasi siap';
+              setStep('analyze', 'done');
+              setStep('orchestrate', 'done', orchDetail);
+              setStep('generate', 'active', 'Menyiapkan struktur file...');
             } else if (event.type === 'status' && event.message) {
               setStatusMessage(event.message);
+              if (/validasi|gate|audit|qa|perbaik|repair|bundle/i.test(event.message)) {
+                markPriorDone(['analyze', 'orchestrate', 'generate']);
+                setStep('verify', 'active', event.message);
+              } else if (/simpan|versi|pratinjau|selesai/i.test(event.message)) {
+                markPriorDone(['analyze', 'orchestrate', 'generate', 'verify']);
+                setStep('done', 'active', event.message);
+              } else if (
+                stepsState.find((s) => s.id === 'orchestrate')?.status !== 'done'
+              ) {
+                setStep('analyze', 'active', event.message);
+              } else if (
+                stepsState.find((s) => s.id === 'generate')?.status === 'active'
+              ) {
+                setStep('generate', 'active', event.message);
+              }
             } else if (event.type === 'file_start' && event.path) {
               setActiveStreamFile(event.path);
+              markPriorDone(['analyze', 'orchestrate']);
+              setStep('generate', 'active', `Menulis ${event.path}`);
+              const existingIdx = filesState.findIndex((f) => f.path === event.path);
+              if (existingIdx >= 0) {
+                filesState = filesState.map((f, idx) =>
+                  idx === existingIdx ? { ...f, status: 'writing' } : f
+                );
+              } else {
+                filesState = [...filesState, { path: event.path, status: 'writing' }];
+              }
+              setStreamedFiles(filesState);
             } else if (event.type === 'file_end') {
+              if (event.path) {
+                const existingIdx = filesState.findIndex((f) => f.path === event.path);
+                if (existingIdx >= 0) {
+                  filesState = filesState.map((f, idx) =>
+                    idx === existingIdx ? { ...f, status: 'done' } : f
+                  );
+                } else {
+                  filesState = [...filesState, { path: event.path, status: 'done' }];
+                }
+                setStreamedFiles(filesState);
+                const doneCount = filesState.filter((f) => f.status === 'done').length;
+                setStep('generate', 'active', `${doneCount} file selesai ditulis`);
+              }
               setActiveStreamFile('');
             } else if (event.type === 'delta' && event.text) {
               streamedText += event.text;
@@ -516,14 +876,53 @@ export function App() {
                 nextFiles,
                 changedFiles
               );
-              const suggestions =
+              const initialSuggestions =
                 Array.isArray(event.suggestions) && event.suggestions.length > 0
-                  ? event.suggestions
+                  ? event.suggestions.slice(0, 4)
                   : buildFallbackSuggestions(nextFiles);
+
+              filesState = filesState.map((f) => ({ ...f, status: 'done' as const }));
+              setStreamedFiles(filesState);
+
+              const verifyDetail = event.validation
+                ? event.validation.ok
+                  ? `Build Gate lolos${event.validation.warningCount > 0 ? ` (${event.validation.warningCount} catatan)` : ''}`
+                  : `${event.validation.errorCount} error perlu dicek`
+                : 'Pemeriksaan selesai';
+
+              const finalizedSteps: BuildProcessStep[] = stepsState.map((step) => {
+                if (step.id === 'generate') {
+                  return {
+                    ...step,
+                    status: 'done',
+                    detail:
+                      changedFiles.length > 0
+                        ? `${changedFiles.length} file diperbarui`
+                        : step.detail,
+                  };
+                }
+                if (step.id === 'verify') {
+                  return {
+                    ...step,
+                    status: event.validation && !event.validation.ok ? 'error' : 'done',
+                    detail: verifyDetail,
+                  };
+                }
+                if (step.id === 'done') {
+                  return {
+                    ...step,
+                    status: 'done',
+                    detail: `${changedFiles.length} file tersimpan · v${nextVersion.number}`,
+                  };
+                }
+                return { ...step, status: 'done' };
+              });
+              stepsState = finalizedSteps;
+              setBuildSteps(finalizedSteps);
 
               setProjectSuggestionsMap((prev) => ({
                 ...prev,
-                [project.id]: suggestions,
+                [project.id]: initialSuggestions,
               }));
 
               let updatedProjectSnapshot: BuilderProject | null = null;
@@ -550,7 +949,7 @@ export function App() {
                           content: event.summary || streamedText || 'Proyek berhasil diperbarui.',
                           status: 'done',
                           changedFiles,
-                          suggestions,
+                          suggestions: initialSuggestions,
                           versionId: nextVersion.id,
                           providerId: selectedModel?.providerId,
                           modelId: selectedModel?.modelId,
@@ -560,6 +959,7 @@ export function App() {
                           validation: event.validation,
                           gamePlan: event.gamePlan,
                           qaReport: event.qaReport,
+                          buildSteps: finalizedSteps,
                         }
                       : m
                   ),
@@ -571,6 +971,27 @@ export function App() {
               if (updatedProjectSnapshot) {
                 void persistToCloudIfSignedIn(updatedProjectSnapshot);
               }
+
+              // Automatically fetch fresh, code-grounded development suggestions after build completes
+              void refreshSuggestionsForProject({
+                project: updatedProjectSnapshot ?? { ...project, files: nextFiles },
+                currentFiles: nextFiles,
+                summary: event.summary,
+                lastPrompt: promptText,
+                lastChangedFiles: changedFiles,
+                isGame: Boolean(event.gamePlan || project.isGame || gameMode),
+                gameGenre: event.gamePlan?.genreLabel ?? project.gameGenre,
+                validationWarnings: event.validation?.warnings,
+                previousSuggestions: projectSuggestionsMap[project.id] ?? [],
+              }).then((freshSuggestions) => {
+                if (!freshSuggestions || freshSuggestions.length === 0) return;
+                updateProjectById(project.id, (prev) => ({
+                  ...prev,
+                  messages: prev.messages.map((m) =>
+                    m.id === assistantMsgId ? { ...m, suggestions: freshSuggestions } : m
+                  ),
+                }));
+              });
 
               if (selectedModel && event.usage?.totalTokens) {
                 const totalTokens = event.usage.totalTokens;
@@ -600,21 +1021,40 @@ export function App() {
         }
       } catch (err) {
         if ((err as Error)?.name === 'AbortError') {
+          const stoppedSteps: BuildProcessStep[] = stepsState.map((s) =>
+            s.status === 'active' ? { ...s, status: 'pending', detail: 'Dihentikan' } : s
+          );
           updateProjectById(project.id, (prev) => ({
             ...prev,
             messages: prev.messages.map((m) =>
               m.id === assistantMsgId
-                ? { ...m, content: 'Pembuatan dihentikan oleh pengguna.', status: 'done' }
+                ? {
+                    ...m,
+                    content: 'Pembuatan dihentikan oleh pengguna.',
+                    status: 'done',
+                    buildSteps: stoppedSteps,
+                  }
                 : m
             ),
           }));
         } else {
           const message = err instanceof Error ? err.message : 'Gagal menghubungi server AI.';
+          const hasActive = stepsState.some((s) => s.status === 'active');
+          const failedSteps: BuildProcessStep[] = stepsState.map((s) =>
+            s.status === 'active' || (!hasActive && s.id === 'analyze')
+              ? { ...s, status: 'error', detail: message.slice(0, 120) }
+              : s
+          );
           updateProjectById(project.id, (prev) => ({
             ...prev,
             messages: prev.messages.map((m) =>
               m.id === assistantMsgId
-                ? { ...m, content: `Gagal memproses permintaan: ${message}`, status: 'error' }
+                ? {
+                    ...m,
+                    content: `Gagal memproses permintaan: ${message}`,
+                    status: 'error',
+                    buildSteps: failedSteps,
+                  }
                 : m
             ),
           }));
@@ -624,6 +1064,8 @@ export function App() {
         setIsGenerating(false);
         setStatusMessage('');
         setActiveStreamFile('');
+        setBuildSteps([]);
+        setStreamedFiles([]);
         abortRef.current = null;
       }
     },
@@ -633,8 +1075,664 @@ export function App() {
       gameMode,
       persistToCloudIfSignedIn,
       preferredGameRuntime,
+      projectSuggestionsMap,
+      refreshSuggestionsForProject,
       selectedModel,
       showToast,
+      updateProjectById,
+    ]
+  );
+
+  const runReviewPlanRequest = useCallback(
+    async (
+      project: BuilderProject,
+      targetMsgId: string,
+      basePrompt: string,
+      attachment: ChatAttachment | null,
+      qaHistory: Array<{ question: string; answer: string }>,
+      revisionNote?: string
+    ) => {
+      if (!firebaseUser) {
+        showToast('Silakan masuk terlebih dahulu untuk menggunakan review AI.');
+        return;
+      }
+
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      updateProjectById(project.id, (prev) => ({
+        ...prev,
+        messages: prev.messages.map((m) =>
+          m.id === targetMsgId && m.review
+            ? {
+                ...m,
+                content: 'Menyusun rencana build berdasarkan jawabanmu...',
+                status: 'streaming',
+                review: {
+                  ...m.review,
+                  stage: 'plan',
+                  status: 'streaming',
+                  planText: '',
+                  qaHistory,
+                  ...(revisionNote !== undefined ? { revisionNote } : {}),
+                },
+              }
+            : m
+        ),
+        updatedAt: Date.now(),
+      }));
+
+      setIsGenerating(true);
+      setStatusMessage('Menyusun rencana build sesuai jawabanmu...');
+      setActiveStreamFile('');
+      setStreamCharCount(0);
+      setBuildSteps([]);
+      setStreamedFiles([]);
+
+      try {
+        const token = await safeIdToken(firebaseUser);
+        const existingFilesList = Object.keys(project.files);
+        const fileSummary =
+          existingFilesList.length > 0
+            ? `File proyek saat ini: ${existingFilesList.slice(0, 12).join(', ')}.`
+            : 'Ini proyek baru (belum ada file).';
+        const qaBlock =
+          qaHistory.length > 0
+            ? `\n\nJawaban klarifikasi dari pengguna:\n${qaHistory
+                .map((x, i) => `${i + 1}. ${x.question}\n   → ${x.answer}`)
+                .join('\n')}`
+            : '';
+        const revBlock = revisionNote?.trim()
+          ? `\n\nCatatan revisi pengguna: ${revisionNote.trim()}`
+          : '';
+        const userText = `Permintaan awal pengguna:\n${basePrompt}\n\n${fileSummary}${
+          gameMode || project.isGame ? '\nMode: Game 2D/3D aktif.' : ''
+        }${qaBlock}${revBlock}\n\nSusun rencana build singkat dan jelas sebelum dieksekusi.`;
+
+        const planText = await streamChatText({
+          token,
+          prompt: userText,
+          systemInstruction:
+            'Kamu adalah product architect di NgeeVibe Builder. Susun rencana build yang ringkas, jelas, dan siap dieksekusi dalam Bahasa Indonesia yang santai tapi rapi berdasarkan prompt dan jawaban klarifikasi pengguna. Gunakan tepat format Markdown ringan dengan bagian:\n## Ringkasan\n(1-2 kalimat singkat)\n## Fitur & Tampilan\n- poin singkat\n## Langkah Build\n- poin singkat\nJangan menulis kode panjang. Maksimal 220 kata.',
+          providerId: selectedModel?.providerId === 'bankai' ? 'bankai' : 'gemini',
+          modelId: selectedModel?.modelId ?? 'gemini-helium',
+          attachment,
+          signal: controller.signal,
+          onDelta: (partial) => {
+            setStreamCharCount(partial.length);
+            updateProjectById(project.id, (prev) => ({
+              ...prev,
+              messages: prev.messages.map((m) =>
+                m.id === targetMsgId && m.review
+                  ? { ...m, review: { ...m.review, planText: partial } }
+                  : m
+              ),
+            }));
+          },
+        });
+
+        updateProjectById(project.id, (prev) => ({
+          ...prev,
+          messages: prev.messages.map((m) =>
+            m.id === targetMsgId && m.review
+              ? {
+                  ...m,
+                  content: planText || 'Rencana build siap ditinjau.',
+                  status: 'done',
+                  review: {
+                    ...m.review,
+                    stage: 'plan',
+                    status: 'ready',
+                    planText,
+                    qaHistory,
+                    ...(revisionNote !== undefined ? { revisionNote } : {}),
+                  },
+                }
+              : m
+          ),
+          updatedAt: Date.now(),
+        }));
+      } catch (err) {
+        if ((err as Error)?.name === 'AbortError') {
+          updateProjectById(project.id, (prev) => ({
+            ...prev,
+            messages: prev.messages.map((m) =>
+              m.id === targetMsgId && m.review
+                ? {
+                    ...m,
+                    content: 'Penyusunan rencana dihentikan.',
+                    status: 'done',
+                    review: { ...m.review, status: 'cancelled' },
+                  }
+                : m
+            ),
+          }));
+        } else {
+          const message = err instanceof Error ? err.message : 'Gagal menyusun rencana.';
+          updateProjectById(project.id, (prev) => ({
+            ...prev,
+            messages: prev.messages.map((m) =>
+              m.id === targetMsgId && m.review
+                ? {
+                    ...m,
+                    content: `Gagal menyusun rencana: ${message}`,
+                    status: 'error',
+                    review: { ...m.review, stage: 'plan', status: 'error' },
+                  }
+                : m
+            ),
+          }));
+          showToast(message);
+        }
+      } finally {
+        setIsGenerating(false);
+        setStatusMessage('');
+        abortRef.current = null;
+      }
+    },
+    [firebaseUser, gameMode, selectedModel, showToast, updateProjectById]
+  );
+
+  const runReviewQuestionsRequest = useCallback(
+    async (
+      project: BuilderProject,
+      promptText: string,
+      attachment: ChatAttachment | null,
+      options?: {
+        elementContext?: SelectedElement | null;
+        round?: number;
+        qaHistory?: Array<{ question: string; answer: string }>;
+        addUserMessage?: boolean;
+      }
+    ) => {
+      if (!firebaseUser) {
+        showToast('Silakan masuk terlebih dahulu untuk menggunakan review AI.');
+        return;
+      }
+
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      const round = options?.round ?? 1;
+      const qaHistory = options?.qaHistory ?? [];
+      const addUserMessage = options?.addUserMessage !== false;
+
+      const reviewMsgId = createId('msg');
+      const reviewMsg: ChatMessage = {
+        id: reviewMsgId,
+        role: 'assistant',
+        content: 'AI lagi nyiapin pertanyaan klarifikasi...',
+        timestamp: Date.now(),
+        status: 'streaming',
+        kind: 'plan_review',
+        review: {
+          prompt: promptText,
+          attachment,
+          elementContext: options?.elementContext ?? null,
+          planText: '',
+          status: 'streaming',
+          stage: 'clarifying',
+          round,
+          introText: '',
+          questions: [],
+          answers: {},
+          qaHistory,
+        },
+      };
+
+      const messagesToAdd: ChatMessage[] = [];
+      if (addUserMessage) {
+        messagesToAdd.push({
+          id: createId('msg'),
+          role: 'user',
+          content: promptText || 'Review ide ini dulu sebelum build',
+          timestamp: Date.now(),
+          ...(attachment ? { attachment } : {}),
+          ...(options?.elementContext ? { elementContext: options.elementContext } : {}),
+        });
+      }
+      messagesToAdd.push(reviewMsg);
+
+      updateProjectById(project.id, (prev) => ({
+        ...prev,
+        messages: [...prev.messages, ...messagesToAdd],
+        updatedAt: Date.now(),
+      }));
+
+      setIsGenerating(true);
+      setStatusMessage(
+        round === 1
+          ? 'Menganalisis prompt & menyiapkan pertanyaan klarifikasi...'
+          : 'Mengecek apakah masih ada detail yang perlu dikonfirmasi...'
+      );
+      setActiveStreamFile('');
+      setStreamCharCount(0);
+      setBuildSteps([]);
+      setStreamedFiles([]);
+
+      try {
+        const token = await safeIdToken(firebaseUser);
+        const existingFilesList = Object.keys(project.files);
+        const fileSummary =
+          existingFilesList.length > 0
+            ? `File proyek saat ini: ${existingFilesList.slice(0, 12).join(', ')}.`
+            : 'Ini proyek baru (belum ada file).';
+        const qaBlock =
+          qaHistory.length > 0
+            ? `\n\nJawaban klarifikasi sebelumnya:\n${qaHistory
+                .map((x, i) => `${i + 1}. ${x.question}\n   → ${x.answer}`)
+                .join('\n')}`
+            : '';
+
+        const systemInstruction =
+          round === 1
+            ? `Kamu adalah product engineer di NgeeVibe Builder yang selalu ngobrol sebentar dulu sebelum mulai build.
+Tugasmu: analisis prompt pengguna, lalu tanyakan 3 pertanyaan balik yang PALING relevan & praktis terkait proyek yang akan dibangun (contoh: nuansa/tema visual, fitur utama yang wajib ada, target perangkat/layout, jenis data/interaksi atau mekanik game).
+WAJIB balas HANYA dalam format JSON valid di dalam tag <questions>...</questions>:
+<questions>
+{
+  "intro": "1 kalimat pembuka santai & akrab dalam Bahasa Indonesia",
+  "needsFollowUp": false,
+  "questions": [
+    {
+      "id": "q1",
+      "question": "Pertanyaan singkat & jelas?",
+      "options": ["Opsi 1", "Opsi 2", "Opsi 3"]
+    }
+  ]
+}
+</questions>
+Aturan:
+- Maksimal 3-4 pertanyaan, masing-masing punya 3 opsi jawaban singkat (2-5 kata).
+- Jangan bertanya soal hal teknis rumit (database server, API key, dll) kecuali pengguna menyebutkannya.
+- Gunakan Bahasa Indonesia yang santai, jelas, dan mudah dipahami.`
+            : `Kamu adalah product engineer di NgeeVibe Builder.
+Pengguna sudah menjawab putaran pertama pertanyaan klarifikasi.
+Jika masih ada 1-2 hal krusial yang benar-benar belum jelas, set "needsFollowUp": true dan tanyakan maksimal 2 pertanyaan lanjutan singkat.
+Jika sudah cukup jelas untuk menyusun rencana build, set "needsFollowUp": false dan "questions": [].
+Balas HANYA dalam tag <questions>...</questions> berisi JSON valid:
+<questions>
+{
+  "intro": "1 kalimat singkat",
+  "needsFollowUp": false,
+  "questions": []
+}
+</questions>`;
+
+        const userText = `Prompt pengguna:\n${promptText}\n\n${fileSummary}${
+          gameMode || project.isGame ? '\nMode: Game 2D/3D aktif.' : ''
+        }${
+          options?.elementContext
+            ? `\nTarget elemen terpilih: <${options.elementContext.tagName}> (${options.elementContext.selector})`
+            : ''
+        }${qaBlock}`;
+
+        const rawResponse = await streamChatText({
+          token,
+          prompt: userText,
+          systemInstruction,
+          providerId: selectedModel?.providerId === 'bankai' ? 'bankai' : 'gemini',
+          modelId: selectedModel?.modelId ?? 'gemini-helium',
+          attachment,
+          signal: controller.signal,
+          onDelta: (partial) => setStreamCharCount(partial.length),
+        });
+
+        const parsed = parseClarifyingResponse(rawResponse);
+
+        // Round >= 2 or no further clarifying questions needed -> proceed directly to plan review
+        if (parsed.questions.length === 0 || (round >= 2 && !parsed.needsFollowUp)) {
+          await runReviewPlanRequest(project, reviewMsgId, promptText, attachment, qaHistory);
+          return;
+        }
+
+        updateProjectById(project.id, (prev) => ({
+          ...prev,
+          messages: prev.messages.map((m) =>
+            m.id === reviewMsgId && m.review
+              ? {
+                  ...m,
+                  content: parsed.introText,
+                  status: 'done',
+                  review: {
+                    ...m.review,
+                    status: 'ready',
+                    stage: 'clarifying',
+                    round,
+                    introText: parsed.introText,
+                    questions: parsed.questions,
+                    answers: {},
+                    qaHistory,
+                  },
+                }
+              : m
+          ),
+          updatedAt: Date.now(),
+        }));
+      } catch (err) {
+        if ((err as Error)?.name === 'AbortError') {
+          updateProjectById(project.id, (prev) => ({
+            ...prev,
+            messages: prev.messages.map((m) =>
+              m.id === reviewMsgId && m.review
+                ? {
+                    ...m,
+                    content: 'Review dihentikan.',
+                    status: 'done',
+                    review: { ...m.review, status: 'cancelled' },
+                  }
+                : m
+            ),
+          }));
+        } else {
+          const message = err instanceof Error ? err.message : 'Gagal menyiapkan pertanyaan review.';
+          updateProjectById(project.id, (prev) => ({
+            ...prev,
+            messages: prev.messages.map((m) =>
+              m.id === reviewMsgId && m.review
+                ? {
+                    ...m,
+                    content: `Gagal menyiapkan pertanyaan: ${message}`,
+                    status: 'error',
+                    review: { ...m.review, status: 'error' },
+                  }
+                : m
+            ),
+          }));
+          showToast(message);
+        }
+      } finally {
+        setIsGenerating(false);
+        setStatusMessage('');
+        abortRef.current = null;
+      }
+    },
+    [firebaseUser, gameMode, runReviewPlanRequest, selectedModel, showToast, updateProjectById]
+  );
+
+  const handleSubmitReviewAnswers = useCallback(
+    (msgId: string, answers: Record<string, string>, directBuild = false) => {
+      if (!activeProject) return;
+      const targetMsg = activeProject.messages.find((m) => m.id === msgId);
+      const rv = targetMsg?.review;
+      if (!rv) return;
+
+      const qaEntries = (rv.questions ?? [])
+        .map((q) => ({
+          question: q.question,
+          answer: (answers[q.id] ?? '').trim(),
+        }))
+        .filter((x) => x.answer.length > 0);
+      const nextQaHistory = [...(rv.qaHistory ?? []), ...qaEntries];
+
+      const qaSummaryText = qaEntries
+        .map((x, idx) => `${idx + 1}. ${x.answer}`)
+        .join('\n');
+
+      updateProjectById(activeProject.id, (prev) => ({
+        ...prev,
+        messages: [
+          ...prev.messages.map((m) =>
+            m.id === msgId && m.review
+              ? {
+                  ...m,
+                  status: 'done' as const,
+                  review: {
+                    ...m.review,
+                    status: 'approved' as const,
+                    answers,
+                    qaHistory: nextQaHistory,
+                  },
+                }
+              : m
+          ),
+          ...(qaSummaryText
+            ? [
+                {
+                  id: createId('msg'),
+                  role: 'user' as const,
+                  content: `Jawaban aku:\n${qaSummaryText}`,
+                  timestamp: Date.now(),
+                },
+              ]
+            : []),
+        ],
+        updatedAt: Date.now(),
+      }));
+
+      if (directBuild) {
+        const enriched = buildEnrichedBuildPrompt({
+          prompt: rv.prompt,
+          qaHistory: nextQaHistory,
+          revisionNote: rv.revisionNote,
+        });
+        void runBuildRequest(activeProject, enriched, rv.attachment ?? null, {
+          elementContext: rv.elementContext ?? null,
+        });
+        return;
+      }
+
+      const nextRound = (rv.round ?? 1) + 1;
+      if (nextRound <= 2 && qaEntries.length > 0) {
+        // Let AI decide if 1 brief follow-up is really needed, or transition straight to the final build plan
+        void runReviewQuestionsRequest(activeProject, rv.prompt, rv.attachment ?? null, {
+          elementContext: rv.elementContext ?? null,
+          round: nextRound,
+          qaHistory: nextQaHistory,
+          addUserMessage: false,
+        });
+        return;
+      }
+
+      void runReviewPlanRequest(
+        activeProject,
+        msgId,
+        rv.prompt,
+        rv.attachment ?? null,
+        nextQaHistory,
+        rv.revisionNote
+      );
+    },
+    [
+      activeProject,
+      runBuildRequest,
+      runReviewPlanRequest,
+      runReviewQuestionsRequest,
+      updateProjectById,
+    ]
+  );
+
+  const handleApproveReview = useCallback(
+    (msgId: string) => {
+      if (!activeProject) return;
+      const targetMsg = activeProject.messages.find((m) => m.id === msgId);
+      const rv = targetMsg?.review;
+      if (!rv) return;
+
+      updateProjectById(activeProject.id, (prev) => ({
+        ...prev,
+        messages: prev.messages.map((m) =>
+          m.id === msgId && m.review
+            ? {
+                ...m,
+                status: 'done',
+                review: { ...m.review, status: 'approved' },
+              }
+            : m
+        ),
+        updatedAt: Date.now(),
+      }));
+
+      const enriched = buildEnrichedBuildPrompt({
+        prompt: rv.prompt,
+        qaHistory: rv.qaHistory,
+        answers: rv.answers,
+        questions: rv.questions,
+        revisionNote: rv.revisionNote,
+        planText: rv.planText,
+      });
+
+      void runBuildRequest(activeProject, enriched, rv.attachment ?? null, {
+        elementContext: rv.elementContext ?? null,
+      });
+    },
+    [activeProject, runBuildRequest, updateProjectById]
+  );
+
+  const handleReviseReview = useCallback(
+    (msgId: string, revisionNote: string) => {
+      if (!activeProject) return;
+      const targetMsg = activeProject.messages.find((m) => m.id === msgId);
+      const rv = targetMsg?.review;
+      if (!rv) return;
+
+      if (rv.stage === 'clarifying' && !revisionNote) {
+        void runReviewQuestionsRequest(activeProject, rv.prompt, rv.attachment ?? null, {
+          elementContext: rv.elementContext ?? null,
+          round: rv.round ?? 1,
+          qaHistory: rv.qaHistory ?? [],
+          addUserMessage: false,
+        });
+        return;
+      }
+
+      void runReviewPlanRequest(
+        activeProject,
+        msgId,
+        rv.prompt,
+        rv.attachment ?? null,
+        rv.qaHistory ?? [],
+        revisionNote
+      );
+    },
+    [activeProject, runReviewPlanRequest, runReviewQuestionsRequest]
+  );
+
+  const handleCancelReview = useCallback(
+    (msgId: string) => {
+      if (!activeProject) return;
+      updateProjectById(activeProject.id, (prev) => ({
+        ...prev,
+        messages: prev.messages.map((m) =>
+          m.id === msgId && m.review
+            ? {
+                ...m,
+                status: 'done',
+                review: { ...m.review, status: 'cancelled' },
+              }
+            : m
+        ),
+        updatedAt: Date.now(),
+      }));
+      showToast('Review dibatalkan.');
+    },
+    [activeProject, showToast, updateProjectById]
+  );
+
+  const handleChatSend = useCallback(
+    (text: string, att: ChatAttachment | null) => {
+      if (!activeProject) return;
+
+      // If the AI is currently waiting for answers to clarifying questions, route the chat reply as the answer!
+      const pendingClarifying = [...activeProject.messages]
+        .reverse()
+        .find(
+          (m) =>
+            m.kind === 'plan_review' &&
+            m.review?.stage === 'clarifying' &&
+            m.review?.status === 'ready'
+        );
+
+      if (pendingClarifying && pendingClarifying.review && text.trim()) {
+        const rv = pendingClarifying.review;
+        const nextQaHistory = [
+          ...(rv.qaHistory ?? []),
+          { question: 'Jawaban langsung dari chat', answer: text.trim() },
+        ];
+        const nextMsgId = pendingClarifying.id;
+
+        updateProjectById(activeProject.id, (prev) => ({
+          ...prev,
+          messages: [
+            ...prev.messages.map((m) =>
+              m.id === nextMsgId && m.review
+                ? {
+                    ...m,
+                    review: {
+                      ...m.review,
+                      status: 'approved' as const,
+                      qaHistory: nextQaHistory,
+                    },
+                  }
+                : m
+            ),
+            {
+              id: createId('msg'),
+              role: 'user' as const,
+              content: text.trim(),
+              timestamp: Date.now(),
+              ...(att ? { attachment: att } : {}),
+            },
+          ],
+          updatedAt: Date.now(),
+        }));
+
+        const planMsgId = createId('msg');
+        updateProjectById(activeProject.id, (prev) => ({
+          ...prev,
+          messages: [
+            ...prev.messages,
+            {
+              id: planMsgId,
+              role: 'assistant' as const,
+              content: 'Menyusun rencana build berdasarkan jawabanmu...',
+              timestamp: Date.now(),
+              status: 'streaming' as const,
+              kind: 'plan_review' as const,
+              review: {
+                prompt: rv.prompt,
+                attachment: att ?? rv.attachment ?? null,
+                elementContext: rv.elementContext ?? null,
+                planText: '',
+                status: 'streaming' as const,
+                stage: 'plan' as const,
+                qaHistory: nextQaHistory,
+              },
+            },
+          ],
+          updatedAt: Date.now(),
+        }));
+
+        void runReviewPlanRequest(
+          activeProject,
+          planMsgId,
+          rv.prompt,
+          att ?? rv.attachment ?? null,
+          nextQaHistory
+        );
+        return;
+      }
+
+      if (reviewBeforeBuild) {
+        void runReviewQuestionsRequest(activeProject, text, att, {
+          elementContext: selectedElement,
+        });
+        return;
+      }
+
+      void runBuildRequest(activeProject, text, att, {
+        elementContext: selectedElement,
+      });
+    },
+    [
+      activeProject,
+      reviewBeforeBuild,
+      runBuildRequest,
+      runReviewPlanRequest,
+      runReviewQuestionsRequest,
+      selectedElement,
       updateProjectById,
     ]
   );
@@ -649,12 +1747,16 @@ export function App() {
       setSelectedElement(null);
       setAppView('builder');
       if (firebaseUser) {
-        void runBuildRequest(created, promptText, attachment);
+        if (reviewBeforeBuild) {
+          void runReviewQuestionsRequest(created, promptText, attachment);
+        } else {
+          void runBuildRequest(created, promptText, attachment);
+        }
       } else {
         showToast('Masuk untuk mulai membangun ide ini dengan AI.');
       }
     },
-    [firebaseUser, runBuildRequest, showToast]
+    [firebaseUser, reviewBeforeBuild, runBuildRequest, runReviewQuestionsRequest, showToast]
   );
 
   const handleOpenTemplate = useCallback((template: StarterTemplate) => {
@@ -839,39 +1941,375 @@ export function App() {
 
   const handleRefreshSuggestions = useCallback(async () => {
     if (!activeProject || !firebaseUser) return;
-    setIsRefreshingSuggestions(true);
+    const lastUserPrompt = [...activeProject.messages]
+      .reverse()
+      .find((m) => m.role === 'user')?.content;
+    const lastBuildMsg = [...activeProject.messages]
+      .reverse()
+      .find(
+        (m) =>
+          m.role === 'assistant' &&
+          m.kind !== 'plan_review' &&
+          (m.changedFiles?.length || m.validation)
+      );
+    await refreshSuggestionsForProject({
+      project: activeProject,
+      summary: lastBuildMsg?.content || activeProject.description,
+      lastPrompt: lastUserPrompt,
+      lastChangedFiles: lastBuildMsg?.changedFiles,
+      isGame: Boolean(activeProject.isGame || gameMode),
+      gameGenre: activeProject.gameGenre,
+      validationWarnings: lastBuildMsg?.validation?.warnings,
+      previousSuggestions: projectSuggestionsMap[activeProject.id] ?? [],
+    });
+  }, [activeProject, firebaseUser, gameMode, projectSuggestionsMap, refreshSuggestionsForProject]);
+
+  // Load persisted Long Prompt session when switching active project
+  useEffect(() => {
+    if (!activeProjectId || !firebaseUser) {
+      setLongPromptSession(null);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const token = await safeIdToken(firebaseUser);
+        const res = await fetch(
+          `/api/long-prompt/sessions/${encodeURIComponent(activeProjectId)}`,
+          { headers: token ? { Authorization: `Bearer ${token}` } : {} }
+        );
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as { session?: LongPromptSession | null };
+        if (!cancelled) {
+          setLongPromptSession(data.session ?? null);
+        }
+      } catch {
+        // non-fatal
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeProjectId, firebaseUser]);
+
+  const executeLongPromptTask = useCallback(
+    async (
+      taskId?: string,
+      filesOverride?: ProjectFileMap
+    ): Promise<{
+      ok: boolean;
+      session: LongPromptSession | null;
+      files: ProjectFileMap;
+      nextTaskId: string | null;
+    }> => {
+      const currentProj = activeProject;
+      if (!currentProj || !firebaseUser) {
+        showToast('Silakan masuk terlebih dahulu untuk menjalankan task Long Prompt.');
+        return { ok: false, session: longPromptSession, files: currentProj?.files ?? {}, nextTaskId: null };
+      }
+
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      const workingFiles = filesOverride ?? currentProj.files;
+      const assistantMsgId = createId('msg');
+      const taskLabel =
+        longPromptSession?.tasks.find((t) => t.id === (taskId || longPromptSession.currentTaskId))
+          ?.title ?? 'Task berikutnya';
+
+      updateProjectById(currentProj.id, (prev) => ({
+        ...prev,
+        messages: [
+          ...prev.messages,
+          {
+            id: assistantMsgId,
+            role: 'assistant',
+            content: `Menjalankan task bertahap: ${taskLabel}...`,
+            timestamp: Date.now(),
+            status: 'streaming',
+          },
+        ],
+        updatedAt: Date.now(),
+      }));
+
+      let stepsState: BuildProcessStep[] = createInitialBuildSteps();
+      let filesState: StreamedFileItem[] = [];
+      const setStep = (id: string, status: BuildProcessStep['status'], detail?: string) => {
+        stepsState = stepsState.map((s) =>
+          s.id === id ? { ...s, status, ...(detail !== undefined ? { detail } : {}) } : s
+        );
+        setBuildSteps(stepsState);
+      };
+
+      setIsGenerating(true);
+      setExecutingTaskId(taskId ?? longPromptSession?.currentTaskId ?? null);
+      setStatusMessage(`Menyiapkan konteks terfokus untuk ${taskLabel}...`);
+      setActiveStreamFile('');
+      setStreamCharCount(0);
+      setBuildSteps(stepsState);
+      setStreamedFiles([]);
+
+      let latestSession: LongPromptSession | null = longPromptSession;
+      let latestFiles: ProjectFileMap = workingFiles;
+      let nextTaskId: string | null = null;
+      let ok = false;
+
+      try {
+        const token = await safeIdToken(firebaseUser);
+        const res = await fetch(
+          `/api/long-prompt/sessions/${encodeURIComponent(currentProj.id)}/execute-task`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
+            body: JSON.stringify({
+              taskId,
+              currentFiles: workingFiles,
+              providerId: selectedModel?.providerId === 'bankai' ? 'bankai' : 'gemini',
+              modelId: selectedModel?.modelId ?? 'gemini-helium',
+              timeoutMs: 95_000,
+            }),
+            signal: controller.signal,
+          }
+        );
+
+        if (!res.ok || !res.body) {
+          const errText = await res.text().catch(() => 'Gagal menjalankan task.');
+          throw new Error(errText || `HTTP ${res.status}`);
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split('\n\n');
+          buffer = frames.pop() ?? '';
+
+          for (const frame of frames) {
+            const line = frame.split('\n').find((l) => l.startsWith('data:'));
+            if (!line) continue;
+            const rawJson = line.slice(5).trim();
+            if (!rawJson) continue;
+            let event: BuildSsePayload & {
+              longPromptSession?: LongPromptSession;
+              executedTaskId?: string;
+              nextTaskId?: string | null;
+            };
+            try {
+              event = JSON.parse(rawJson) as typeof event;
+            } catch {
+              continue;
+            }
+
+            if (event.type === 'orchestration') {
+              if (event.targetStack) setActiveStack(event.targetStack);
+              if (event.stackReason) setActiveStackReason(event.stackReason);
+              if (Array.isArray(event.specialists)) setActiveSpecialists(event.specialists);
+              setStep('analyze', 'done');
+              setStep('orchestrate', 'done', event.stackReason || 'Konteks task dipilih');
+              setStep('generate', 'active', 'Menulis file task...');
+            } else if (event.type === 'status' && event.message) {
+              setStatusMessage(event.message);
+              if (/validasi|checkpoint/i.test(event.message)) {
+                setStep('generate', 'done');
+                setStep('verify', 'active', event.message);
+              }
+            } else if (event.type === 'file_start' && event.path) {
+              setActiveStreamFile(event.path);
+              const idx = filesState.findIndex((f) => f.path === event.path);
+              filesState =
+                idx >= 0
+                  ? filesState.map((f, i) => (i === idx ? { ...f, status: 'writing' } : f))
+                  : [...filesState, { path: event.path, status: 'writing' }];
+              setStreamedFiles(filesState);
+            } else if (event.type === 'file_end' && event.path) {
+              filesState = filesState.map((f) =>
+                f.path === event.path ? { ...f, status: 'done' } : f
+              );
+              setStreamedFiles(filesState);
+              setActiveStreamFile('');
+            } else if (event.type === 'delta' && event.text) {
+              setStreamCharCount((c) => c + event.text!.length);
+            } else if (event.type === 'error') {
+              if (event.longPromptSession) {
+                latestSession = event.longPromptSession;
+                setLongPromptSession(event.longPromptSession);
+              }
+              throw new Error(event.error || event.message || 'Task gagal dijalankan.');
+            } else if (event.type === 'done') {
+              ok = true;
+              latestFiles = event.files ?? workingFiles;
+              const changedFiles = event.changedFiles ?? [];
+              if (event.longPromptSession) {
+                latestSession = event.longPromptSession;
+                setLongPromptSession(event.longPromptSession);
+              }
+              nextTaskId = event.nextTaskId ?? null;
+
+              const nextVersion = createVersionSnapshot(
+                (currentProj.versions?.length ?? 0) + 1,
+                event.summary?.slice(0, 48) || taskLabel,
+                latestFiles,
+                changedFiles
+              );
+              const finalizedSteps: BuildProcessStep[] = stepsState.map((s) =>
+                s.id === 'verify'
+                  ? {
+                      ...s,
+                      status: event.validation && !event.validation.ok ? 'error' : 'done',
+                      detail: event.validation?.ok
+                        ? 'Validasi task lolos'
+                        : `${event.validation?.errorCount ?? 0} catatan`,
+                    }
+                  : s.id === 'done'
+                    ? { ...s, status: 'done', detail: `${changedFiles.length} file · checkpoint tersimpan` }
+                    : { ...s, status: 'done' }
+              );
+              setBuildSteps(finalizedSteps);
+
+              let updatedSnap: BuilderProject | null = null;
+              updateProjectById(currentProj.id, (prev) => {
+                const updated: BuilderProject = {
+                  ...prev,
+                  files: latestFiles,
+                  versions: [...prev.versions, nextVersion],
+                  activeVersionId: nextVersion.id,
+                  updatedAt: Date.now(),
+                  stack: event.targetStack ?? prev.stack,
+                  messages: prev.messages.map((m) =>
+                    m.id === assistantMsgId
+                      ? {
+                          ...m,
+                          content: event.summary || `Task "${taskLabel}" selesai.`,
+                          status: 'done',
+                          changedFiles,
+                          versionId: nextVersion.id,
+                          validation: event.validation,
+                          buildSteps: finalizedSteps,
+                        }
+                      : m
+                  ),
+                };
+                updatedSnap = updated;
+                return updated;
+              });
+
+              if (updatedSnap) {
+                void persistToCloudIfSignedIn(updatedSnap);
+              }
+            }
+          }
+        }
+      } catch (err) {
+        const isAbort = (err as Error)?.name === 'AbortError';
+        const message = isAbort
+          ? 'Eksekusi task dihentikan. Checkpoint aman tersimpan.'
+          : err instanceof Error
+            ? err.message
+            : 'Gagal menjalankan task.';
+        const failedSteps: BuildProcessStep[] = stepsState.map((s) =>
+          s.status === 'active'
+            ? { ...s, status: isAbort ? 'pending' : 'error', detail: message.slice(0, 120) }
+            : s
+        );
+        updateProjectById(currentProj.id, (prev) => ({
+          ...prev,
+          messages: prev.messages.map((m) =>
+            m.id === assistantMsgId
+              ? { ...m, content: message, status: isAbort ? 'done' : 'error', buildSteps: failedSteps }
+              : m
+          ),
+        }));
+        showToast(message);
+      } finally {
+        setIsGenerating(false);
+        setExecutingTaskId(null);
+        setStatusMessage('');
+        setActiveStreamFile('');
+        setBuildSteps([]);
+        setStreamedFiles([]);
+        abortRef.current = null;
+      }
+
+      return { ok, session: latestSession, files: latestFiles, nextTaskId };
+    },
+    [activeProject, firebaseUser, longPromptSession, persistToCloudIfSignedIn, selectedModel, showToast, updateProjectById]
+  );
+
+  const executeAllLongPromptTasks = useCallback(async () => {
+    if (!activeProject || !longPromptSession) return;
+    sequentialStopRef.current = false;
+    setLongPromptStudioOpen(false);
+    let workingFiles = activeProject.files;
+    let currentSession: LongPromptSession | null = longPromptSession;
+
+    while (!sequentialStopRef.current && currentSession) {
+      const next = currentSession.tasks.find((t) => t.status === 'pending' || t.status === 'failed');
+      if (!next) break;
+      const result = await executeLongPromptTask(next.id, workingFiles);
+      workingFiles = result.files;
+      currentSession = result.session;
+      if (!result.ok || !result.nextTaskId) {
+        break;
+      }
+    }
+
+    if (
+      currentSession &&
+      currentSession.contextStore.pendingTaskIds.length === 0 &&
+      !sequentialStopRef.current
+    ) {
+      showToast('Seluruh task Long Prompt selesai! Menyusun saran pengembangan...');
+      void refreshSuggestionsForProject({
+        project: { ...activeProject, files: workingFiles },
+        currentFiles: workingFiles,
+        lastPrompt: currentSession.title,
+        previousSuggestions: projectSuggestionsMap[activeProject.id] ?? [],
+      });
+    }
+  }, [
+    activeProject,
+    executeLongPromptTask,
+    longPromptSession,
+    projectSuggestionsMap,
+    refreshSuggestionsForProject,
+    showToast,
+  ]);
+
+  const handleResumeLongPrompt = useCallback(async () => {
+    if (!activeProject || !firebaseUser) return;
     try {
       const token = await safeIdToken(firebaseUser);
-      const res = await fetch('/api/suggestions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({
-          projectName: activeProject.name,
-          summary: activeProject.description,
-          providerId: selectedModel?.providerId ?? 'gemini',
-          modelId: selectedModel?.modelId ?? 'gemini-helium',
-          currentFiles: activeProject.files,
-          previousSuggestions: projectSuggestionsMap[activeProject.id] ?? [],
-        }),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as { suggestions?: string[] };
-        if (Array.isArray(data.suggestions) && data.suggestions.length > 0) {
-          setProjectSuggestionsMap((prev) => ({
-            ...prev,
-            [activeProject.id]: data.suggestions!,
-          }));
+      const res = await fetch(
+        `/api/long-prompt/sessions/${encodeURIComponent(activeProject.id)}/resume`,
+        {
+          method: 'POST',
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
         }
+      );
+      if (!res.ok) throw new Error('Gagal melanjutkan dari checkpoint.');
+      const data = (await res.json()) as {
+        session?: LongPromptSession;
+        nextTask?: { id: string; title: string } | null;
+      };
+      if (data.session) setLongPromptSession(data.session);
+      if (data.nextTask) {
+        showToast(`Melanjutkan task: ${data.nextTask.title}`);
+        void executeLongPromptTask(data.nextTask.id);
+      } else {
+        showToast('Semua task sudah selesai.');
       }
-    } catch {
-      // ignore suggestion refresh failure
-    } finally {
-      setIsRefreshingSuggestions(false);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal melanjutkan checkpoint.');
     }
-  }, [activeProject, firebaseUser, projectSuggestionsMap, selectedModel]);
+  }, [activeProject, executeLongPromptTask, firebaseUser, showToast]);
 
   const isAdmin = Boolean(
     userProfile && (userProfile.role === 'admin' || userProfile.role === 'super_admin')
@@ -1138,19 +2576,16 @@ export function App() {
                   )
                 }
                 onDismissError={() => setDismissedErrorId(latestError?.id ?? null)}
-                onSendMessage={(text, att) =>
-                  void runBuildRequest(activeProject, text, att, {
-                    elementContext: selectedElement,
-                  })
-                }
+                onSendMessage={handleChatSend}
                 onStopGeneration={() => abortRef.current?.abort()}
                 onRestoreVersion={handleRestoreVersion}
                 onPublish={() => setPublishModalOpen(true)}
                 reviewBeforeBuild={reviewBeforeBuild}
                 onToggleReviewBeforeBuild={() => setReviewBeforeBuild((v) => !v)}
-                onApproveReview={() => {}}
-                onReviseReview={() => {}}
-                onCancelReview={() => {}}
+                onApproveReview={handleApproveReview}
+                onReviseReview={handleReviseReview}
+                onCancelReview={handleCancelReview}
+                onSubmitReviewAnswers={handleSubmitReviewAnswers}
                 hasProjectFiles={Object.keys(activeProject.files).length > 0}
                 suggestions={activeSuggestions}
                 isRefreshingSuggestions={isRefreshingSuggestions}
@@ -1158,8 +2593,16 @@ export function App() {
                 activeSpecialists={activeSpecialists}
                 activeStack={activeStack}
                 activeStackReason={activeStackReason}
+                buildSteps={buildSteps}
+                streamedFiles={streamedFiles}
                 gameMode={gameMode}
                 onToggleGameMode={() => setGameMode((v) => !v)}
+                longPromptSession={longPromptSession}
+                onOpenLongPromptStudio={(draft) => {
+                  setLongPromptDraft(draft);
+                  setLongPromptStudioOpen(true);
+                }}
+                onResumeLongPrompt={() => void handleResumeLongPrompt()}
               />
             </ErrorBoundary>
           </div>
@@ -1236,6 +2679,34 @@ export function App() {
             )}
           </div>
         </div>
+
+        <LongPromptStudio
+          open={longPromptStudioOpen}
+          onClose={() => setLongPromptStudioOpen(false)}
+          firebaseUser={firebaseUser}
+          projectId={activeProject.id}
+          projectName={activeProject.name}
+          selectedModel={selectedModel}
+          session={longPromptSession}
+          initialPromptDraft={longPromptDraft}
+          isExecuting={isGenerating && Boolean(executingTaskId)}
+          executingTaskId={executingTaskId}
+          onSessionUpdated={setLongPromptSession}
+          onExecuteNextTask={(taskId) => {
+            setLongPromptStudioOpen(false);
+            void executeLongPromptTask(taskId);
+          }}
+          onExecuteAllSequential={() => void executeAllLongPromptTasks()}
+          onStopExecution={() => {
+            sequentialStopRef.current = true;
+            abortRef.current?.abort();
+          }}
+          onResumeFromCheckpoint={() => {
+            setLongPromptStudioOpen(false);
+            void handleResumeLongPrompt();
+          }}
+          onToast={showToast}
+        />
 
         <VersionDrawer
           open={versionDrawerOpen}

@@ -12,10 +12,10 @@ export interface StarterTemplate {
 }
 
 export const PROMPT_SUGGESTIONS = [
-  'Buat game neon snake arcade dengan skor tertinggi, mode cepat, dan kontrol sentuh HP',
-  'Buat aplikasi pencatat keuangan Rupiah dengan batas bulanan, kategori, dan grafik interaktif',
-  'Buat website portofolio kreatif mode gelap dengan galeri proyek dan formulir kontak',
-  'Buat aplikasi timer fokus pomodoro dengan daftar tugas, streak harian, dan pintasan keyboard',
+  'Bikin game neon snake arcade yang seru buat main di HP, ada skor tertinggi',
+  'Bikin app catet jajan Rupiah biar nggak boncos lengkap sama grafik simpel',
+  'Bikin web portofolio estetik mode gelap ada galeri karya & form kontak',
+  'Bikin timer fokus pomodoro ada list tugas & streak harian biar makin produktif',
 ];
 
 export const STARTER_TEMPLATES: StarterTemplate[] = [
