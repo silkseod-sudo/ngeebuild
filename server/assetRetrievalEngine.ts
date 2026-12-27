@@ -217,7 +217,8 @@ function isAuthorizedFileReference(url: string): boolean {
     /^\/assets\//i.test(clean) ||
     /^\/storage\//i.test(clean) ||
     /^\/api\/asset-library\/files\//i.test(clean) ||
-    /^\/api\/asia-assets\/files\//i.test(clean)
+    /^\/api\/asia-assets\/files\//i.test(clean) ||
+    /^\/api\/global-vehicles\/files\//i.test(clean)
   ) {
     return true;
   }

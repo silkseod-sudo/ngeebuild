@@ -1,132 +1,17 @@
 @import "tailwindcss";
+
 @custom-variant dark (&:where(.dark, .dark *));
 
-@theme {
-  --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
-  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-
 @layer base {
-  html,
-  body,
-  #root {
-    height: 100%;
-  }
-
   body {
-    font-family: var(--font-sans);
-    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
   }
 
   h1, h2, h3, h4 {
-    font-family: var(--font-display);
+    font-family: 'Bricolage Grotesque', 'Plus Jakarta Sans', system-ui, sans-serif;
   }
 
-  /* Custom refined scrollbars */
-  ::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
+  code, pre, .font-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
   }
-
-  ::-webkit-scrollbar-track {
-    background: transparent;
-  }
-
-  ::-webkit-scrollbar-thumb {
-    background: rgba(17, 17, 16, 0.22);
-    border-radius: 9999px;
-  }
-
-  .dark ::-webkit-scrollbar-thumb {
-    background: rgba(244, 243, 238, 0.2);
-  }
-
-  ::-webkit-scrollbar-thumb:hover {
-    background: rgba(17, 17, 16, 0.38);
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    *,
-    *::before,
-    *::after {
-      animation-duration: 0.01ms !important;
-      animation-iteration-count: 1 !important;
-      transition-duration: 0.01ms !important;
-      scroll-behavior: auto !important;
-    }
-  }
-}
-
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
-}
-
-.builder-grid-bg {
-  background-image: radial-gradient(rgba(17, 17, 16, 0.09) 1px, transparent 1px);
-  background-size: 22px 22px;
-}
-
-.dark .builder-grid-bg {
-  background-image: radial-gradient(rgba(244, 243, 238, 0.09) 1px, transparent 1px);
-}
-
-.vibe-hero-surface {
-  background-color: #f4f8fc;
-  background-image:
-    radial-gradient(ellipse 65% 50% at 82% 22%, rgba(49, 120, 198, 0.14), transparent 70%),
-    radial-gradient(ellipse 50% 45% at 15% 10%, rgba(0, 194, 255, 0.10), transparent 65%),
-    linear-gradient(rgba(30, 41, 59, 0.05) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(30, 41, 59, 0.05) 1px, transparent 1px);
-  background-size: 100% 100%, 100% 100%, 36px 36px, 36px 36px;
-}
-
-.dark .vibe-hero-surface {
-  background-color: #07090d;
-  background-image:
-    radial-gradient(ellipse 60% 52% at 80% 24%, rgba(0, 229, 255, 0.14), transparent 70%),
-    radial-gradient(ellipse 55% 48% at 18% 12%, rgba(49, 120, 198, 0.22), transparent 68%),
-    linear-gradient(rgba(56, 189, 248, 0.065) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(56, 189, 248, 0.065) 1px, transparent 1px);
-  background-size: 100% 100%, 100% 100%, 36px 36px, 36px 36px;
-}
-
-.neon-ts-glow {
-  box-shadow: 0 0 0 1px rgba(49, 120, 198, 0.2), 0 18px 40px -24px rgba(49, 120, 198, 0.35);
-}
-
-.dark .neon-ts-glow {
-  box-shadow: 0 0 0 1px rgba(0, 229, 255, 0.2), 0 20px 48px -22px rgba(0, 229, 255, 0.28);
-}
-
-.neon-cta-glow {
-  box-shadow: 0 0 22px -6px rgba(49, 120, 198, 0.55);
-}
-
-.dark .neon-cta-glow {
-  box-shadow: 0 0 24px -5px rgba(0, 229, 255, 0.52);
-}
-
-@keyframes studioPanelEnter {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.studio-panel-enter {
-  animation: studioPanelEnter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-.no-scrollbar {
-  -ms-overflow-style: none;
-  scrollbar-width: none;
-}
-
-.no-scrollbar::-webkit-scrollbar {
-  display: none;
 }

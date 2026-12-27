@@ -146,6 +146,17 @@ import {
   syncAsia3DCatalog,
 } from './server/asia3DAssetsEngine.ts';
 import {
+  buildGlobalVehicleCatalog,
+  cacheAventadorVehicle,
+  generateGlobalVehicleRuntimeModule,
+  getGlobalVehicleSummary,
+  pruneGlobalVehicleCache,
+  resolveGlobalVehicleCachePath,
+  searchGlobalVehicles,
+  selectGlobalVehiclesForPrompt,
+  setGlobalVehicleEnabled,
+} from './server/globalVehicleAssetEngine.ts';
+import {
   ALMIGHTY_ORBIT_INTEGRATION,
   CHARACTER_ROLE_PROFILES,
   REQUIRED_ANIMATION_STATES,
@@ -1282,6 +1293,7 @@ async function startServer() {
       gltfSampleLoader: generateGltfSampleLoaderModule(),
       os3aLoader: generateOs3aLoaderModule(),
       asiaAssetLoader: generateAsiaAssetRuntimeModule(),
+      globalVehicleRuntime: generateGlobalVehicleRuntimeModule(),
       assetLibraryRuntime: generateAssetLibraryRuntimeModule(),
       characterPipelineRuntime: generateCharacterPipelineRuntimeModule(),
     });
@@ -1923,6 +1935,124 @@ async function startServer() {
     const onlyUnused = req.body?.onlyUnused !== false;
     const result = pruneAsiaCache({ key: key || undefined, onlyUnused });
     res.json({ ok: true, ...result, summary: getAsiaSummary() });
+  });
+
+  // --- GLOBAL 3D VEHICLE ASSET SYSTEM (aaronbernath143/3D-car-model MIT + Unified 11 Categories) ---
+  app.get('/api/global-vehicles/files/:vehicleId/*', (req, res) => {
+    const vehicleId = String(req.params.vehicleId || '');
+    const relPath = String((req.params as Record<string, unknown>)[0] || '');
+    const resolved = resolveGlobalVehicleCachePath(vehicleId, relPath);
+    if (!resolved || !fs.existsSync(resolved)) {
+      res.status(404).json({ error: 'File cache Global Vehicle tidak ditemukan.' });
+      return;
+    }
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile()) {
+      res.status(404).json({ error: 'File tidak valid.' });
+      return;
+    }
+    const ext = path.extname(resolved).toLowerCase();
+    const mimeMap: Record<string, string> = {
+      '.gltf': 'model/gltf+json',
+      '.glb': 'model/gltf-binary',
+      '.bin': 'application/octet-stream',
+      '.json': 'application/json',
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.webp': 'image/webp',
+    };
+    const mime = mimeMap[ext] || 'application/octet-stream';
+    res.setHeader('Content-Type', mime);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    fs.createReadStream(resolved).pipe(res);
+  });
+
+  app.get('/api/game/vehicles/global/catalog', async (_req, res) => {
+    await ensureAsiaCatalogLoaded().catch(() => {});
+    const summary = getGlobalVehicleSummary();
+    const vehicles = buildGlobalVehicleCatalog();
+    res.json({ ok: true, ...summary, vehicles });
+  });
+
+  app.get('/api/game/vehicles/global/search', async (req, res) => {
+    await ensureAsiaCatalogLoaded().catch(() => {});
+    const query = typeof req.query.q === 'string' ? req.query.q.slice(0, 120) : '';
+    const category = typeof req.query.category === 'string' ? req.query.category.slice(0, 40) : 'all';
+    const genre = typeof req.query.genre === 'string' ? req.query.genre.slice(0, 40) : '';
+    const verifiedOnly = req.query.verified === 'true' || req.query.verified === '1';
+    const results = searchGlobalVehicles({ query, category, genre, verifiedOnly });
+    res.json({ ok: true, total: results.length, results });
+  });
+
+  app.post('/api/game/vehicles/global/select', async (req, res) => {
+    await ensureAsiaCatalogLoaded().catch(() => {});
+    const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.slice(0, 800) : '';
+    const genre = typeof req.body?.genre === 'string' ? req.body.genre.slice(0, 40) : undefined;
+    if (!prompt.trim()) {
+      res.status(400).json({ ok: false, error: 'Prompt game wajib diisi.' });
+      return;
+    }
+    const selection = selectGlobalVehiclesForPrompt(prompt, genre);
+    res.json({ ok: true, ...selection });
+  });
+
+  app.get('/api/game/vehicles/global/runtime', (_req, res) => {
+    res.json({ ok: true, ...generateGlobalVehicleRuntimeModule() });
+  });
+
+  app.post('/api/admin/global-vehicles/toggle', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ ok: false, error: 'Silakan masuk sebagai admin terlebih dahulu.' });
+      return;
+    }
+    const config = setGlobalVehicleEnabled(Boolean(req.body?.enabled));
+    res.json({ ok: true, config, ...getGlobalVehicleSummary() });
+  });
+
+  app.post('/api/admin/global-vehicles/cache-aventador', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ ok: false, error: 'Silakan masuk sebagai admin terlebih dahulu.' });
+      return;
+    }
+    const rl = checkRateLimit(`global-vehicles-cache:${decoded.uid}`, 6);
+    if (!rl.allowed) {
+      res.status(429).json({ ok: false, error: `Terlalu sering mengunduh cache. Tunggu ${rl.retryAfterSec} detik.` });
+      return;
+    }
+    try {
+      const result = await cacheAventadorVehicle();
+      res.json({
+        ok: true,
+        ...result,
+        summary: getGlobalVehicleSummary(),
+        vehicles: buildGlobalVehicleCatalog(),
+      });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Gagal mengunduh model Aventador GLTF.',
+      });
+    }
+  });
+
+  app.post('/api/admin/global-vehicles/cache/prune', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ ok: false, error: 'Silakan masuk sebagai admin terlebih dahulu.' });
+      return;
+    }
+    const result = pruneGlobalVehicleCache();
+    res.json({
+      ok: true,
+      ...result,
+      summary: getGlobalVehicleSummary(),
+      vehicles: buildGlobalVehicleCatalog(),
+    });
   });
 
   app.get('/api/game/car-viewer/presets', (_req, res) => {

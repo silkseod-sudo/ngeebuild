@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Archive,
   Box,
+  Car,
   CheckCircle2,
   Clock,
   Edit3,
@@ -23,6 +24,7 @@ import {
 import { AdminAsiaAssetsPanel } from './AdminAsiaAssetsPanel';
 import { AdminBulkImporterPanel } from './AdminBulkImporterPanel';
 import { AdminCharacterManagerPanel } from './AdminCharacterManagerPanel';
+import { AdminGlobalVehiclesPanel } from './AdminGlobalVehiclesPanel';
 import type {
   Admin3DAsset,
   Admin3DAssetSummaryMetrics,
@@ -94,7 +96,7 @@ export function AdminAssetLibraryView({
   onRefresh,
   notify,
 }: AdminAssetLibraryViewProps) {
-  const [activeSubTab, setActiveSubTab] = useState<'catalog' | 'asia' | 'bulk' | 'characters'>('catalog');
+  const [activeSubTab, setActiveSubTab] = useState<'catalog' | 'asia' | 'vehicles' | 'bulk' | 'characters'>('catalog');
   const [bulkServerAssets, setBulkServerAssets] = useState<Admin3DAsset[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
@@ -557,6 +559,18 @@ export function AdminAssetLibraryView({
         </button>
         <button
           type="button"
+          onClick={() => setActiveSubTab('vehicles')}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
+            activeSubTab === 'vehicles'
+              ? 'bg-emerald-600 text-white shadow'
+              : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+          }`}
+        >
+          <Car className="w-3.5 h-3.5" />
+          <span>Global Vehicles (11 Kategori)</span>
+        </button>
+        <button
+          type="button"
           onClick={() => setActiveSubTab('bulk')}
           className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
             activeSubTab === 'bulk'
@@ -583,6 +597,11 @@ export function AdminAssetLibraryView({
 
       {activeSubTab === 'asia' ? (
         <AdminAsiaAssetsPanel
+          notify={notify}
+          onOpenViewer={(target) => handleOpenViewer(target)}
+        />
+      ) : activeSubTab === 'vehicles' ? (
+        <AdminGlobalVehiclesPanel
           notify={notify}
           onOpenViewer={(target) => handleOpenViewer(target)}
         />
