@@ -106,6 +106,13 @@ import {
   getGltfSampleAssetsSummary,
   searchGltfSampleAssets,
 } from './server/gltfSampleAssetsEngine.ts';
+import {
+  fetchOs3aCollectionAssets,
+  generateOs3aLoaderModule,
+  getOs3aSummary,
+  loadOs3aCollections,
+  searchOs3aAssets,
+} from './server/os3aGalleryEngine.ts';
 import { buildGameDirectorPlan, type GameDirectorPlan } from './server/gameDirector.ts';
 import {
   getAstraKnowledgeStats,
@@ -1231,6 +1238,7 @@ async function startServer() {
       npcVoice: generateNpcConversationRuntimeModule(),
       carViewer: generateCarViewerRuntimeModule(),
       gltfSampleLoader: generateGltfSampleLoaderModule(),
+      os3aLoader: generateOs3aLoaderModule(),
     });
   });
 
@@ -1257,6 +1265,44 @@ async function startServer() {
       return;
     }
     res.json({ ok: true, model: entry });
+  });
+
+  app.get('/api/game/assets/os3a/summary', (_req, res) => {
+    res.json({ ok: true, ...getOs3aSummary() });
+  });
+
+  app.get('/api/game/assets/os3a/collections', (_req, res) => {
+    const collections = loadOs3aCollections();
+    res.json({ ok: true, total: collections.length, collections });
+  });
+
+  app.get('/api/game/assets/os3a/collections/:id', async (req, res) => {
+    const id = String(req.params.id || '').slice(0, 64);
+    const data = await fetchOs3aCollectionAssets(id);
+    if (!data.collection) {
+      res.status(404).json({ ok: false, error: data.error || 'Koleksi OS3A tidak ditemukan.' });
+      return;
+    }
+    res.json({ ok: true, collection: data.collection, total: data.assets.length, assets: data.assets, warning: data.error });
+  });
+
+  app.get('/api/game/assets/os3a/search', async (req, res) => {
+    const query = typeof req.query.q === 'string' ? req.query.q.slice(0, 120) : '';
+    const collection = typeof req.query.collection === 'string' ? req.query.collection.slice(0, 64) : undefined;
+    const rawLimit = Number(req.query.limit);
+    const limit = Number.isFinite(rawLimit) ? rawLimit : 18;
+    const out = await searchOs3aAssets({ query, collection, limit });
+    res.json({
+      ok: true,
+      total: out.results.length,
+      matchedCollections: out.matchedCollections.map((c) => c.id),
+      results: out.results,
+      warning: out.warning,
+    });
+  });
+
+  app.get('/api/game/assets/os3a/loader', (_req, res) => {
+    res.json({ ok: true, ...generateOs3aLoaderModule() });
   });
 
   app.get('/api/game/car-viewer/presets', (_req, res) => {
