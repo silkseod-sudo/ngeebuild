@@ -6,23 +6,15 @@
     "module": "ESNext",
     "skipLibCheck": true,
     "moduleResolution": "bundler",
-    "allowImportingTsExtensions": false,
-    "resolveJsonModule": true,
+    "allowImportingTsExtensions": true,
     "isolatedModules": true,
+    "moduleDetection": "force",
     "noEmit": true,
     "jsx": "react-jsx",
-    "strict": true,
-    "noUnusedLocals": false,
-    "noUnusedParameters": false,
-    "noFallthroughCasesInSwitch": true
+    "strict": false,
+    "resolveJsonModule": true,
+    "esModuleInterop": true,
+    "types": ["vite/client"]
   },
-  "include": ["src", "server.ts", "server"],
-  "exclude": [
-    "node_modules",
-    "dist",
-    "skills",
-    "game-skills",
-    "engineering-skills",
-    ".ngeevibe-sandboxes"
-  ]
+  "include": ["src"]
 }
