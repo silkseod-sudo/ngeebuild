@@ -9,6 +9,7 @@ import {
   Eye,
   FileArchive,
   FileCheck2,
+  Globe2,
   Plus,
   RefreshCw,
   Search,
@@ -19,6 +20,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { AdminAsiaAssetsPanel } from './AdminAsiaAssetsPanel';
 import { AdminBulkImporterPanel } from './AdminBulkImporterPanel';
 import { AdminCharacterManagerPanel } from './AdminCharacterManagerPanel';
 import type {
@@ -92,7 +94,7 @@ export function AdminAssetLibraryView({
   onRefresh,
   notify,
 }: AdminAssetLibraryViewProps) {
-  const [activeSubTab, setActiveSubTab] = useState<'catalog' | 'bulk' | 'characters'>('catalog');
+  const [activeSubTab, setActiveSubTab] = useState<'catalog' | 'asia' | 'bulk' | 'characters'>('catalog');
   const [bulkServerAssets, setBulkServerAssets] = useState<Admin3DAsset[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
@@ -543,6 +545,18 @@ export function AdminAssetLibraryView({
         </button>
         <button
           type="button"
+          onClick={() => setActiveSubTab('asia')}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
+            activeSubTab === 'asia'
+              ? 'bg-emerald-600 text-white shadow'
+              : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+          }`}
+        >
+          <Globe2 className="w-3.5 h-3.5" />
+          <span>Asia 3D Assets (171 GLB)</span>
+        </button>
+        <button
+          type="button"
           onClick={() => setActiveSubTab('bulk')}
           className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
             activeSubTab === 'bulk'
@@ -567,7 +581,12 @@ export function AdminAssetLibraryView({
         </button>
       </div>
 
-      {activeSubTab === 'bulk' ? (
+      {activeSubTab === 'asia' ? (
+        <AdminAsiaAssetsPanel
+          notify={notify}
+          onOpenViewer={(target) => handleOpenViewer(target)}
+        />
+      ) : activeSubTab === 'bulk' ? (
         <AdminBulkImporterPanel
           profile={profile}
           existingAssets={assets}

@@ -213,7 +213,14 @@ function isAuthorizedFileReference(url: string): boolean {
   if (!clean) return false;
   if (clean.includes('..') || clean.includes('\0')) return false;
   if (/^https:\/\//i.test(clean)) return true;
-  if (/^\/assets\//i.test(clean) || /^\/storage\//i.test(clean) || /^\/api\/asset-library\/files\//i.test(clean)) return true;
+  if (
+    /^\/assets\//i.test(clean) ||
+    /^\/storage\//i.test(clean) ||
+    /^\/api\/asset-library\/files\//i.test(clean) ||
+    /^\/api\/asia-assets\/files\//i.test(clean)
+  ) {
+    return true;
+  }
   return false;
 }
 

@@ -30,6 +30,11 @@ import {
   type RetrievableAssetRecord,
 } from './assetRetrievalEngine.ts';
 import { formatCharacterPipelineContext } from './characterPipelineEngine.ts';
+import {
+  formatAsiaAssetsForAiBuilder,
+  getAsiaSourceConfig,
+  selectAsiaAssetsForPrompt,
+} from './asia3DAssetsEngine.ts';
 
 export type TargetStack = 'react-ts' | 'static-web';
 
@@ -674,17 +679,29 @@ export function orchestrateBuildRequest(params: {
       ? `\n\n${formatCharacterPipelineContext()}`
       : '';
 
+    const wantsAsiaAssets =
+      getAsiaSourceConfig().enabled &&
+      (gamePlan.runtimeMode === 'threejs-3d' || gamePlan.runtimeMode === 'multi-runtime');
+    const asiaSelection = wantsAsiaAssets ? selectAsiaAssetsForPrompt(params.prompt) : null;
+    const asiaAddendum = asiaSelection ? formatAsiaAssetsForAiBuilder(asiaSelection) : '';
+
     const systemInstruction =
       (targetStack === 'static-web'
         ? `${buildStaticWebSystemInstruction(specialists, context)}${buildStaticGameDirectorAddendum(gamePlan)}`
         : buildGameDirectorSystemInstruction(gamePlan, context.stack !== 'empty')) +
       (manifestAddendum ? `\n\n${manifestAddendum}` : '') +
+      (asiaAddendum ? `\n\n${asiaAddendum}` : '') +
       runtimeIntegrationNote +
       characterPipelineAddendum;
 
     if (assetManifest) {
       planSteps.push(
         `[asset-library] Phase 4 Manifest: ${assetManifest.resolvedAssets.length} cocok, ${assetManifest.missingAssets.length} fallback procedural, ${assetManifest.rejectedAssetIds.length} ditolak (failed/unsafe)`
+      );
+    }
+    if (asiaSelection && asiaSelection.selected.length > 0) {
+      planSteps.push(
+        `[asia-3d-assets] Auto-selected ${asiaSelection.selected.length} GLB asli (PandhuWibowo/asia-3d-assets, tema: ${asiaSelection.detectedTheme.join(', ') || '3d'})`
       );
     }
 

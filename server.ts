@@ -131,6 +131,21 @@ import {
   resolveStoredAssetPath,
 } from './server/bulkAssetImporter.ts';
 import {
+  downloadAndCacheAsiaAsset,
+  ensureAsiaCatalogLoaded,
+  generateAsiaAssetRuntimeModule,
+  getAsiaAssetById,
+  getAsiaSummary,
+  importAsiaAssetsToProject,
+  pruneAsiaCache,
+  resolveAsiaCachePath,
+  runAsiaAssetBuildGate,
+  searchAsiaAssets,
+  selectAsiaAssetsForPrompt,
+  setAsiaSourceEnabled,
+  syncAsia3DCatalog,
+} from './server/asia3DAssetsEngine.ts';
+import {
   ALMIGHTY_ORBIT_INTEGRATION,
   CHARACTER_ROLE_PROFILES,
   REQUIRED_ANIMATION_STATES,
@@ -1266,6 +1281,7 @@ async function startServer() {
       carViewer: generateCarViewerRuntimeModule(),
       gltfSampleLoader: generateGltfSampleLoaderModule(),
       os3aLoader: generateOs3aLoaderModule(),
+      asiaAssetLoader: generateAsiaAssetRuntimeModule(),
       assetLibraryRuntime: generateAssetLibraryRuntimeModule(),
       characterPipelineRuntime: generateCharacterPipelineRuntimeModule(),
     });
@@ -1712,6 +1728,201 @@ async function startServer() {
 
   app.get('/api/game/assets/os3a/loader', (_req, res) => {
     res.json({ ok: true, ...generateOs3aLoaderModule() });
+  });
+
+  // --- ASIA 3D ASSETS CONNECTOR (PandhuWibowo/asia-3d-assets, branch main) ---
+  app.get('/api/asia-assets/files/:category/:name/:filename', (req, res) => {
+    const category = String(req.params.category || '');
+    const name = String(req.params.name || '');
+    const filename = String(req.params.filename || '');
+    const resolved = resolveAsiaCachePath(category, name, filename);
+    if (!resolved || !fs.existsSync(resolved)) {
+      res.status(404).json({ error: 'File cache Asia 3D Assets tidak ditemukan.' });
+      return;
+    }
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile()) {
+      res.status(404).json({ error: 'File tidak valid.' });
+      return;
+    }
+    const ext = path.extname(resolved).toLowerCase();
+    const mime =
+      ext === '.glb'
+        ? 'model/gltf-binary'
+        : ext === '.png'
+          ? 'image/png'
+          : ext === '.jpg' || ext === '.jpeg'
+            ? 'image/jpeg'
+            : ext === '.webp'
+              ? 'image/webp'
+              : 'application/octet-stream';
+    res.setHeader('Content-Type', mime);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    fs.createReadStream(resolved).pipe(res);
+  });
+
+  app.get('/api/game/assets/asia/summary', async (_req, res) => {
+    await ensureAsiaCatalogLoaded();
+    res.json({ ok: true, ...getAsiaSummary() });
+  });
+
+  app.get('/api/game/assets/asia/search', async (req, res) => {
+    await ensureAsiaCatalogLoaded();
+    const query = typeof req.query.q === 'string' ? req.query.q.slice(0, 120) : '';
+    const category = typeof req.query.category === 'string' ? req.query.category.slice(0, 40) : 'all';
+    const onlyCached = req.query.cached === 'true' || req.query.cached === '1';
+    const rawLimit = Number(req.query.limit);
+    const limit = Number.isFinite(rawLimit) ? rawLimit : 60;
+    const results = searchAsiaAssets({ query, category, onlyCached, limit });
+    res.json({ ok: true, total: results.length, results });
+  });
+
+  app.get('/api/game/assets/asia/model/:category/:name', async (req, res) => {
+    await ensureAsiaCatalogLoaded();
+    const asset = getAsiaAssetById(`${String(req.params.category || '')}/${String(req.params.name || '')}`);
+    if (!asset) {
+      res.status(404).json({ ok: false, error: 'Model Asia 3D Assets tidak ditemukan.' });
+      return;
+    }
+    res.json({ ok: true, model: asset });
+  });
+
+  app.post('/api/game/assets/asia/select', async (req, res) => {
+    await ensureAsiaCatalogLoaded();
+    const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim().slice(0, 4000) : '';
+    if (!prompt) {
+      res.status(400).json({ ok: false, error: 'Prompt game wajib diisi.' });
+      return;
+    }
+    const maxTotal = Math.max(1, Math.min(24, Number(req.body?.maxTotal) || 14));
+    const selection = selectAsiaAssetsForPrompt(prompt, maxTotal);
+    res.json({ ok: true, selection });
+  });
+
+  app.post('/api/game/assets/asia/import', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ ok: false, error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const rl = checkRateLimit(`asia-import:${decoded.uid}`, 12);
+    if (!rl.allowed) {
+      res.status(429).json({ ok: false, error: `Terlalu banyak permintaan import. Tunggu ${rl.retryAfterSec} detik.` });
+      return;
+    }
+    await ensureAsiaCatalogLoaded();
+    const assetIds = Array.isArray(req.body?.assetIds)
+      ? req.body.assetIds.map((x: unknown) => String(x || '').trim()).filter(Boolean)
+      : [];
+    if (assetIds.length === 0) {
+      res.status(400).json({ ok: false, error: 'Pilih minimal satu assetId Asia 3D Assets.' });
+      return;
+    }
+    const projectId = typeof req.body?.projectId === 'string' ? req.body.projectId.trim() : 'active_project';
+    const preferLod = req.body?.preferLod === 'lod0' || req.body?.preferLod === 'lod2' ? req.body.preferLod : 'lod1';
+    const includeLods = req.body?.includeLods === true;
+    try {
+      const result = await importAsiaAssetsToProject({ assetIds, projectId, includeLods, preferLod });
+      res.json({ ok: true, ...result, summary: getAsiaSummary() });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Gagal mengimpor Asia 3D Assets.' });
+    }
+  });
+
+  app.post('/api/game/assets/asia/build-gate', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ ok: false, error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    await ensureAsiaCatalogLoaded();
+    const assets = Array.isArray(req.body?.assets) ? req.body.assets : [];
+    const autoCacheMissing = req.body?.autoCacheMissing === true;
+    try {
+      const report = await runAsiaAssetBuildGate({ assets, autoCacheMissing });
+      res.json({ ok: report.status !== 'failed', report });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Build Gate gagal dijalankan.' });
+    }
+  });
+
+  app.get('/api/game/assets/asia/loader', (_req, res) => {
+    res.json({ ok: true, ...generateAsiaAssetRuntimeModule() });
+  });
+
+  app.get('/api/admin/asia-assets/status', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ ok: false, error: 'Silakan masuk sebagai admin terlebih dahulu.' });
+      return;
+    }
+    await ensureAsiaCatalogLoaded();
+    res.json({ ok: true, ...getAsiaSummary() });
+  });
+
+  app.post('/api/admin/asia-assets/toggle', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ ok: false, error: 'Silakan masuk sebagai admin terlebih dahulu.' });
+      return;
+    }
+    const config = setAsiaSourceEnabled(Boolean(req.body?.enabled));
+    res.json({ ok: true, config, ...getAsiaSummary() });
+  });
+
+  app.post('/api/admin/asia-assets/sync', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ ok: false, error: 'Silakan masuk sebagai admin terlebih dahulu.' });
+      return;
+    }
+    const rl = checkRateLimit(`asia-sync:${decoded.uid}`, 8);
+    if (!rl.allowed) {
+      res.status(429).json({ ok: false, error: `Terlalu sering sinkronisasi. Tunggu ${rl.retryAfterSec} detik.` });
+      return;
+    }
+    try {
+      const result = await syncAsia3DCatalog();
+      res.json({ ok: true, ...result, ...getAsiaSummary() });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Gagal menyinkronkan katalog PandhuWibowo/asia-3d-assets.',
+      });
+    }
+  });
+
+  app.post('/api/admin/asia-assets/cache-asset', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ ok: false, error: 'Silakan masuk sebagai admin terlebih dahulu.' });
+      return;
+    }
+    const assetId = typeof req.body?.assetId === 'string' ? req.body.assetId.trim() : '';
+    const rawVariant = typeof req.body?.variant === 'string' ? req.body.variant : 'lod0';
+    const variant = (['lod0', 'lod1', 'lod2', 'preview'] as const).includes(rawVariant as 'lod0')
+      ? (rawVariant as 'lod0' | 'lod1' | 'lod2' | 'preview')
+      : 'lod0';
+    try {
+      const cached = await downloadAndCacheAsiaAsset({ assetId, variant });
+      res.json({ ok: true, cached, summary: getAsiaSummary() });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Gagal mengunduh model ke cache.' });
+    }
+  });
+
+  app.post('/api/admin/asia-assets/cache/prune', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ ok: false, error: 'Silakan masuk sebagai admin terlebih dahulu.' });
+      return;
+    }
+    const key = typeof req.body?.key === 'string' ? req.body.key.trim() : undefined;
+    const onlyUnused = req.body?.onlyUnused !== false;
+    const result = pruneAsiaCache({ key: key || undefined, onlyUnused });
+    res.json({ ok: true, ...result, summary: getAsiaSummary() });
   });
 
   app.get('/api/game/car-viewer/presets', (_req, res) => {
