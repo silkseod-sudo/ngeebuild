@@ -2248,7 +2248,8 @@ export function stitchAppendedFileTail(
  * Never executes any generated code on the server.
  */
 export async function bundleVirtualReactProject(
-  rawFiles: Record<string, string>
+  rawFiles: Record<string, string>,
+  options?: { minify?: boolean }
 ): Promise<VirtualBundleResult> {
   const { files, errors: normErrors } = normalizeVirtualFileMap(rawFiles);
   if (normErrors.length > 0 && Object.keys(files).length === 0) {
@@ -2461,7 +2462,7 @@ export async function bundleVirtualReactProject(
       outdir: 'virtual-out',
       entryNames: 'bundle',
       sourcemap: false,
-      minify: false,
+      minify: Boolean(options?.minify),
       logLevel: 'silent',
       define: {
         'process.env.NODE_ENV': '"production"',

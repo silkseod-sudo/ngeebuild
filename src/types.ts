@@ -865,8 +865,86 @@ export interface Admin3DAsset {
   validationSummary?: Admin3DAssetSummaryMetrics;
   validationReport?: AssetValidationReport;
   extractedFilesCount?: number;
+  sha256?: string;
+  importId?: string;
+  relativePath?: string;
+  assetKind?: 'model' | 'character' | 'animation' | 'vehicle' | 'architecture' | 'environment' | 'weapon' | 'prop' | 'texture' | 'material';
+  animationOnly?: boolean;
+  linkedTextureUrls?: string[];
+  linkedMaterialUrls?: string[];
+  skeletonStandard?: string;
+  licenseApproved?: boolean;
   createdAt: number;
   updatedAt: number;
 }
 
+export interface BulkTextureRecord {
+  id: string;
+  importId: string;
+  name: string;
+  relativePath: string;
+  fileUrl: string;
+  format: string;
+  fileSize: number;
+  sha256: string;
+  textureRole: 'baseColor' | 'normal' | 'roughness' | 'metalness' | 'ao' | 'emissive' | 'opacity' | 'orm' | 'unknown';
+  source: string;
+  license: string;
+  attribution: string;
+  linkedModelIds: string[];
+  createdAt: number;
+  updatedAt: number;
+}
 
+export interface BulkImportHistoryRecord {
+  id: string;
+  sourceType: 'github' | 'zip';
+  sourceUrl: string;
+  repositoryName: string;
+  branch: string;
+  commitSha: string;
+  license: string;
+  attribution: string;
+  status: 'completed' | 'partial' | 'failed';
+  actorId: string;
+  actorEmail: string;
+  stats: {
+    totalFilesInArchive: number;
+    scannedSupportedFiles: number;
+    registeredModels: number;
+    registeredCharacters: number;
+    registeredAnimations: number;
+    registeredVehicles: number;
+    registeredEnvironments: number;
+    registeredProps: number;
+    registeredTextures: number;
+    registeredMaterials: number;
+    skippedDuplicates: number;
+    failedFiles: number;
+    linkedTexturePairs: number;
+    totalBytesStored: number;
+  };
+  warnings: string[];
+  errors: string[];
+  failedFileDetails: Array<{ path: string; reason: string }>;
+  durationMs: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BulkLibraryStats {
+  totalAssets: number;
+  characters: number;
+  animations: number;
+  vehicles: number;
+  architecture: number;
+  environments: number;
+  props: number;
+  weapons: number;
+  textures: number;
+  validAssets: number;
+  warningAssets: number;
+  failedAssets: number;
+  totalImports: number;
+  totalBytesStored: number;
+}

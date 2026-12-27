@@ -378,10 +378,63 @@
         "validationMessage": { "type": "string", "maxLength": 500 },
         "validationSummary": { "type": "object" },
         "extractedFilesCount": { "type": "number" },
+        "sha256": { "type": "string", "maxLength": 64 },
+        "importId": { "type": "string", "maxLength": 128 },
+        "relativePath": { "type": "string", "maxLength": 300 },
+        "assetKind": { "type": "string", "enum": ["model", "character", "animation", "vehicle", "architecture", "environment", "weapon", "prop", "texture", "material"] },
+        "animationOnly": { "type": "boolean" },
+        "linkedTextureUrls": { "type": "array" },
+        "linkedMaterialUrls": { "type": "array" },
+        "skeletonStandard": { "type": "string", "maxLength": 64 },
+        "licenseApproved": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "name", "category", "format", "fileSize", "fileUrl", "validationStatus", "createdAt", "updatedAt"]
+    },
+    "AssetImportHistory": {
+      "title": "AssetImportHistory",
+      "description": "Audit log for bulk GitHub and ZIP 3D asset imports.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "sourceType": { "type": "string", "enum": ["github", "zip"] },
+        "sourceUrl": { "type": "string", "maxLength": 500 },
+        "repositoryName": { "type": "string", "maxLength": 160 },
+        "branch": { "type": "string", "maxLength": 80 },
+        "commitSha": { "type": "string", "maxLength": 64 },
+        "license": { "type": "string", "maxLength": 80 },
+        "attribution": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["completed", "partial", "failed"] },
+        "actorId": { "type": "string", "maxLength": 128 },
+        "registeredModels": { "type": "number" },
+        "registeredTextures": { "type": "number" },
+        "skippedDuplicates": { "type": "number" },
+        "failedFiles": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "sourceType", "sourceUrl", "repositoryName", "status", "actorId", "createdAt", "updatedAt"]
+    },
+    "AssetTextureRecord": {
+      "title": "AssetTextureRecord",
+      "description": "Indexed texture metadata linked to imported 3D models.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "importId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "relativePath": { "type": "string", "maxLength": 300 },
+        "fileUrl": { "type": "string", "maxLength": 500 },
+        "format": { "type": "string", "maxLength": 16 },
+        "fileSize": { "type": "number" },
+        "sha256": { "type": "string", "maxLength": 64 },
+        "textureRole": { "type": "string", "maxLength": 32 },
+        "license": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "importId", "name", "fileUrl", "format", "fileSize", "sha256", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -407,6 +460,8 @@
     "/credit_packages/{packageId}": { "schema": { "$ref": "#/entities/CreditPackage" }, "description": "Credit top-up packages priced in IDR." },
     "/payment_configurations/{configId}": { "schema": { "$ref": "#/entities/PaymentConfiguration" }, "description": "Non-secret QRIS payment gateway settings." },
     "/payment_orders/{orderId}": { "schema": { "$ref": "#/entities/PaymentOrder" }, "description": "QRIS payment invoices for subscriptions and top-ups." },
-    "/admin_3d_assets/{assetId}": { "schema": { "$ref": "#/entities/Admin3DAsset" }, "description": "Admin managed 3D assets." }
+    "/admin_3d_assets/{assetId}": { "schema": { "$ref": "#/entities/Admin3DAsset" }, "description": "Admin managed 3D assets." },
+    "/asset_imports/{importId}": { "schema": { "$ref": "#/entities/AssetImportHistory" }, "description": "Bulk 3D asset import history." },
+    "/asset_textures/{textureId}": { "schema": { "$ref": "#/entities/AssetTextureRecord" }, "description": "Indexed texture library records." }
   }
 }

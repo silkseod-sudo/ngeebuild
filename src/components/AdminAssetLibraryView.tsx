@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
   Box,
   CheckCircle2,
   Clock,
@@ -18,6 +19,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { AdminBulkImporterPanel } from './AdminBulkImporterPanel';
 import { AdminCharacterManagerPanel } from './AdminCharacterManagerPanel';
 import type {
   Admin3DAsset,
@@ -90,8 +92,8 @@ export function AdminAssetLibraryView({
   onRefresh,
   notify,
 }: AdminAssetLibraryViewProps) {
-  const [activeSubTab, setActiveSubTab] = useState<'catalog' | 'characters'>('catalog');
-  const [activeSubTab, setActiveSubTab] = useState<'catalog' | 'characters'>('catalog');
+  const [activeSubTab, setActiveSubTab] = useState<'catalog' | 'bulk' | 'characters'>('catalog');
+  const [bulkServerAssets, setBulkServerAssets] = useState<Admin3DAsset[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [formatFilter, setFormatFilter] = useState<string>('all');
@@ -137,30 +139,39 @@ export function AdminAssetLibraryView({
     };
   }, [uploadLocalUrl, viewingLocalUrl]);
 
+  const mergedAssets = useMemo(() => {
+    const map = new Map<string, Admin3DAsset>();
+    for (const a of assets) map.set(a.id, a);
+    for (const a of bulkServerAssets) {
+      if (!map.has(a.id)) map.set(a.id, a);
+    }
+    return Array.from(map.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  }, [assets, bulkServerAssets]);
+
   // Summary metrics
   const summary = useMemo(() => {
-    const total = assets.length;
-    const characters = assets.filter((a) => a.category === 'character').length;
-    const vehicles = assets.filter((a) => a.category === 'vehicle').length;
-    const environments = assets.filter((a) => a.category === 'environment').length;
-    const validated = assets.filter((a) => normalizeStatus(a.validationStatus) === 'valid').length;
-    const warnings = assets.filter((a) => normalizeStatus(a.validationStatus) === 'warning').length;
-    const failed = assets.filter((a) => normalizeStatus(a.validationStatus) === 'failed').length;
+    const total = mergedAssets.length;
+    const characters = mergedAssets.filter((a) => a.category === 'character').length;
+    const vehicles = mergedAssets.filter((a) => a.category === 'vehicle').length;
+    const environments = mergedAssets.filter((a) => a.category === 'environment').length;
+    const validated = mergedAssets.filter((a) => normalizeStatus(a.validationStatus) === 'valid').length;
+    const warnings = mergedAssets.filter((a) => normalizeStatus(a.validationStatus) === 'warning').length;
+    const failed = mergedAssets.filter((a) => normalizeStatus(a.validationStatus) === 'failed').length;
     return { total, characters, vehicles, environments, validated, warnings, failed };
-  }, [assets]);
+  }, [mergedAssets]);
 
   const allTags = useMemo(() => {
     const s = new Set<string>();
-    for (const a of assets) {
+    for (const a of mergedAssets) {
       if (Array.isArray(a.tags)) {
         for (const t of a.tags) s.add(t);
       }
     }
     return Array.from(s).sort();
-  }, [assets]);
+  }, [mergedAssets]);
 
   const filteredAssets = useMemo(() => {
-    return assets.filter((a) => {
+    return mergedAssets.filter((a) => {
       const q = searchQuery.toLowerCase();
       const matchQuery =
         !q ||
@@ -173,7 +184,7 @@ export function AdminAssetLibraryView({
       const matchTag = selectedTag === 'all' || (Array.isArray(a.tags) && a.tags.includes(selectedTag));
       return matchQuery && matchCategory && matchFormat && matchStatus && matchTag;
     });
-  }, [assets, searchQuery, categoryFilter, formatFilter, statusFilter, selectedTag]);
+  }, [mergedAssets, searchQuery, categoryFilter, formatFilter, statusFilter, selectedTag]);
 
   const callServerValidator = async (payload: {
     fileName: string;
@@ -532,6 +543,18 @@ export function AdminAssetLibraryView({
         </button>
         <button
           type="button"
+          onClick={() => setActiveSubTab('bulk')}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
+            activeSubTab === 'bulk'
+              ? 'bg-emerald-600 text-white shadow'
+              : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+          }`}
+        >
+          <Archive className="w-3.5 h-3.5" />
+          <span>Bulk Importer (GitHub / ZIP)</span>
+        </button>
+        <button
+          type="button"
           onClick={() => setActiveSubTab('characters')}
           className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
             activeSubTab === 'characters'
@@ -544,47 +567,18 @@ export function AdminAssetLibraryView({
         </button>
       </div>
 
-      {activeSubTab === 'characters' ? (
-        <AdminCharacterManagerPanel
-          assets={assets}
+      {activeSubTab === 'bulk' ? (
+        <AdminBulkImporterPanel
           profile={profile}
-          onRefresh={onRefresh}
+          existingAssets={assets}
+          onRefreshParent={onRefresh}
           notify={notify}
           onOpenViewer={(target) => handleOpenViewer(target)}
+          onLibrarySnapshotLoaded={setBulkServerAssets}
         />
-      ) : (
-        <>
-      {/* Sub-tab Toggle */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
-        <button
-          type="button"
-          onClick={() => setActiveSubTab('catalog')}
-          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
-            activeSubTab === 'catalog'
-              ? 'bg-emerald-600 text-white shadow'
-              : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-          }`}
-        >
-          <Box className="w-3.5 h-3.5" />
-          <span>Katalog 3D</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveSubTab('characters')}
-          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
-            activeSubTab === 'characters'
-              ? 'bg-emerald-600 text-white shadow'
-              : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-          }`}
-        >
-          <Users className="w-3.5 h-3.5" />
-          <span>Character Pipeline (8 Role + Orbit)</span>
-        </button>
-      </div>
-
-      {activeSubTab === 'characters' ? (
+      ) : activeSubTab === 'characters' ? (
         <AdminCharacterManagerPanel
-          assets={assets}
+          assets={mergedAssets}
           profile={profile}
           onRefresh={onRefresh}
           notify={notify}
@@ -693,8 +687,6 @@ export function AdminAssetLibraryView({
           </div>
         )}
       </div>
-        </>
-      )}
 
       {/* Asset Table */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden">
@@ -726,9 +718,18 @@ export function AdminAssetLibraryView({
                     <tr key={asset.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/50 transition">
                       <td className="py-3 px-4">
                         <div className="flex items-center gap-3">
-                          <div className="w-10 h-10 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 shrink-0 font-bold uppercase text-[10px]">
-                            {asset.format}
-                          </div>
+                          {asset.thumbnailUrl ? (
+                            <img
+                              src={asset.thumbnailUrl}
+                              alt={asset.name}
+                              loading="lazy"
+                              className="w-10 h-10 rounded-lg object-cover border border-slate-200 dark:border-slate-700 bg-slate-950 shrink-0"
+                            />
+                          ) : (
+                            <div className="w-10 h-10 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 shrink-0 font-bold uppercase text-[10px]">
+                              {asset.format}
+                            </div>
+                          )}
                           <div>
                             <p className="font-semibold text-slate-900 dark:text-white">{asset.name}</p>
                             <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1 max-w-xs">

@@ -3,7 +3,6 @@ import {
   bundleVirtualReactProject,
   checkFilesSyntax,
   isReactProjectFiles,
-  needsModuleBundlerFiles,
   normalizeVirtualPath,
 } from './reactBundler.ts';
 
@@ -74,7 +73,7 @@ export async function runAutomatedGameQa(
   // 3. Bundle & dependency verification
   let bundleOk = true;
   let bundleDetail = 'Static HTML siap dirender di sandbox preview.';
-  if (needsModuleBundlerFiles(files)) {
+  if (isReactProjectFiles(files)) {
     const bundleRes = await bundleVirtualReactProject(files);
     bundleOk = bundleRes.ok;
     if (!bundleRes.ok) {

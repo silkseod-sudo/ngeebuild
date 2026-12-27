@@ -261,7 +261,7 @@ export function GameWorkspaceDrawer({
     }
   };
 
-  const activeSkillsSet = new Set(checkpoint?.activeSkillIds ?? []);
+  const activeSkillsSet = new Set(project.gamePlan?.selectedSkills ?? []);
 
   return (
     <div
@@ -355,13 +355,13 @@ export function GameWorkspaceDrawer({
                         Checkpoint: <strong className="text-slate-900 dark:text-slate-200">{checkpoint.status.toUpperCase()}</strong>
                       </span>
                       <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                        {checkpoint.completedFiles.length} file tersimpan
+                        {Object.keys(project.files).length} file tersimpan
                       </span>
                     </div>
 
-                    {checkpoint.lastError && (
-                      <div className="p-2.5 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-300 text-[11px]">
-                        Kendala terakhir: {checkpoint.lastError}
+                    {checkpoint.currentStep && (
+                      <div className="p-2.5 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 text-[11px]">
+                        Tahap saat ini: {checkpoint.currentStep}
                       </div>
                     )}
 
@@ -379,37 +379,39 @@ export function GameWorkspaceDrawer({
                       </button>
                     )}
 
-                    <div className="space-y-1.5">
-                      <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                        Antrean Task ({checkpoint.tasks.filter((t) => t.status === 'done').length}/{checkpoint.tasks.length} selesai)
-                      </p>
+                    {project.gamePlan?.tasks && project.gamePlan.tasks.length > 0 && (
                       <div className="space-y-1.5">
-                        {checkpoint.tasks.map((task) => (
-                          <div
-                            key={task.id}
-                            className="flex items-start gap-2 p-2 rounded-lg bg-white dark:bg-[#0d1118] border border-slate-200/80 dark:border-slate-800"
-                          >
-                            {task.status === 'done' ? (
-                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
-                            ) : task.status === 'failed' ? (
-                              <XCircle className="w-3.5 h-3.5 text-red-500 shrink-0 mt-0.5" />
-                            ) : task.status === 'in_progress' ? (
-                              <Loader2 className="w-3.5 h-3.5 text-blue-500 animate-spin shrink-0 mt-0.5" />
-                            ) : (
-                              <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
-                            )}
-                            <div className="min-w-0 flex-1">
-                              <p className="font-medium text-slate-800 dark:text-slate-200 truncate">
-                                {task.title}
-                              </p>
-                              <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
-                                {task.skillId}
-                              </p>
+                        <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                          Antrean Task ({project.gamePlan.tasks.filter((t) => t.status === 'done').length}/{project.gamePlan.tasks.length} selesai)
+                        </p>
+                        <div className="space-y-1.5">
+                          {project.gamePlan.tasks.map((task) => (
+                            <div
+                              key={task.id}
+                              className="flex items-start gap-2 p-2 rounded-lg bg-white dark:bg-[#0d1118] border border-slate-200/80 dark:border-slate-800"
+                            >
+                              {task.status === 'done' ? (
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
+                              ) : task.status === 'failed' ? (
+                                <XCircle className="w-3.5 h-3.5 text-red-500 shrink-0 mt-0.5" />
+                              ) : task.status === 'in_progress' ? (
+                                <Loader2 className="w-3.5 h-3.5 text-blue-500 animate-spin shrink-0 mt-0.5" />
+                              ) : (
+                                <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <p className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                                  {task.title}
+                                </p>
+                                <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                                  {task.skillId}
+                                </p>
+                              </div>
                             </div>
-                          </div>
-                        ))}
+                          ))}
+                        </div>
                       </div>
-                    </div>
+                    )}
                   </div>
                 ) : (
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-200/80 dark:border-slate-800">
@@ -418,13 +420,13 @@ export function GameWorkspaceDrawer({
                 )}
               </div>
 
-              {checkpoint && checkpoint.activeSkillIds.length > 0 && (
+              {project.gamePlan && project.gamePlan.selectedSkills.length > 0 && (
                 <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2">
                   <p className="font-semibold text-slate-900 dark:text-white">
                     Skill Aktif pada Build Ini
                   </p>
                   <div className="flex flex-wrap gap-1.5">
-                    {checkpoint.activeSkillIds.map((id) => (
+                    {project.gamePlan.selectedSkills.map((id) => (
                       <span
                         key={id}
                         className="px-2 py-1 rounded-md text-[11px] font-mono bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-cyan-200 border border-slate-200 dark:border-slate-700"
@@ -453,12 +455,12 @@ export function GameWorkspaceDrawer({
                   {gameDiagnostics ? (
                     <span
                       className={`font-mono text-[11px] font-semibold ${
-                        gameDiagnostics.fps >= 45
+                        (gameDiagnostics.fps ?? 0) >= 45
                           ? 'text-emerald-600 dark:text-emerald-400'
                           : 'text-amber-600 dark:text-amber-400'
                       }`}
                     >
-                      {gameDiagnostics.fps} FPS
+                      {gameDiagnostics.fps ?? '—'} FPS
                     </span>
                   ) : (
                     <span className="text-[11px] text-slate-400">Menunggu canvas aktif</span>
@@ -471,19 +473,19 @@ export function GameWorkspaceDrawer({
                       <div className="p-2 rounded-lg bg-white dark:bg-[#0d1118] border border-slate-200 dark:border-slate-800">
                         <div className="text-[10px] text-slate-500">Renderer</div>
                         <div className="font-mono font-bold text-slate-900 dark:text-white mt-0.5">
-                          {gameDiagnostics.canvas.webgl ? 'WebGL2' : gameDiagnostics.canvas.hasCanvas ? '2D' : 'DOM'}
+                          {gameDiagnostics.hasWebgl ? (gameDiagnostics.webglVersion || 'WebGL') : gameDiagnostics.canvasFound ? '2D' : 'DOM'}
                         </div>
                       </div>
                       <div className="p-2 rounded-lg bg-white dark:bg-[#0d1118] border border-slate-200 dark:border-slate-800">
                         <div className="text-[10px] text-slate-500">Draw Calls</div>
                         <div className="font-mono font-bold tabular-nums text-slate-900 dark:text-white mt-0.5">
-                          {gameDiagnostics.calls ?? '—'}
+                          {gameDiagnostics.drawCalls ?? '—'}
                         </div>
                       </div>
                       <div className="p-2 rounded-lg bg-white dark:bg-[#0d1118] border border-slate-200 dark:border-slate-800">
                         <div className="text-[10px] text-slate-500">Triangles</div>
                         <div className="font-mono font-bold tabular-nums text-slate-900 dark:text-white mt-0.5">
-                          {gameDiagnostics.triangles !== null
+                          {typeof gameDiagnostics.triangles === 'number'
                             ? gameDiagnostics.triangles.toLocaleString()
                             : '—'}
                         </div>
@@ -498,17 +500,17 @@ export function GameWorkspaceDrawer({
 
                     <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 space-y-1">
                       <div>
-                        Kanvas: {gameDiagnostics.canvas.width ?? 0} × {gameDiagnostics.canvas.height ?? 0}px ·
-                        Test Hook: {gameDiagnostics.hasTestHooks ? 'Aktif' : 'Belum terpasang'}
+                        Kanvas: {gameDiagnostics.width ?? 0} × {gameDiagnostics.height ?? 0}px ·
+                        Test Hook: {gameDiagnostics.hasTestHook ? 'Aktif' : 'Belum terpasang'}
                       </div>
-                      {gameDiagnostics.canvas.gpuRenderer && (
+                      {gameDiagnostics.webglRenderer && (
                         <div className="truncate">
-                          GPU: {gameDiagnostics.canvas.gpuRenderer}
+                          GPU: {gameDiagnostics.webglRenderer}
                         </div>
                       )}
-                      {gameDiagnostics.canvas.softwareRendered && (
+                      {gameDiagnostics.webglContextLost && (
                         <div className="text-amber-600 dark:text-amber-400">
-                          Peringatan: Software rendering (SwiftShader) terdeteksi.
+                          Peringatan: Konteks WebGL terputus.
                         </div>
                       )}
                     </div>
@@ -588,17 +590,17 @@ export function GameWorkspaceDrawer({
                       ))}
                     </div>
 
-                    {qaReport.defects.length > 0 && !isGenerating && (
+                    {(qaReport.defects?.length ?? 0) > 0 && !isGenerating && (
                       <button
                         type="button"
                         onClick={() => {
                           onClose();
-                          onFixDefectsWithAi(qaReport.defects);
+                          onFixDefectsWithAi(qaReport.defects ?? []);
                         }}
                         className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white font-semibold cursor-pointer"
                       >
                         <Wrench className="w-3.5 h-3.5" />
-                        <span>Perbaiki {qaReport.defects.length} Defek via AI</span>
+                        <span>Perbaiki {qaReport.defects?.length ?? 0} Defek via AI</span>
                       </button>
                     )}
                   </div>
@@ -806,7 +808,7 @@ export function GameWorkspaceDrawer({
                                 {skill.id}
                               </span>
                               <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
-                                v{skill.versionTag}
+                                v{skill.version}
                               </span>
                               {isUsed && (
                                 <span className="text-[10px] font-semibold text-blue-600 dark:text-cyan-300">
@@ -821,39 +823,39 @@ export function GameWorkspaceDrawer({
 
                           <span
                             className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
-                              skill.securityVerdict === 'safe'
+                              skill.security.safe && skill.security.riskLevel === 'low'
                                 ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                                : skill.securityVerdict === 'warning'
+                                : skill.security.safe
                                   ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
                                   : 'bg-red-500/15 text-red-700 dark:text-red-300'
                             }`}
                           >
-                            {skill.securityVerdict === 'safe' ? (
+                            {skill.security.safe && skill.security.riskLevel === 'low' ? (
                               <ShieldCheck className="w-3 h-3" />
                             ) : (
                               <ShieldAlert className="w-3 h-3" />
                             )}
-                            <span>{skill.securityVerdict.toUpperCase()}</span>
+                            <span>{skill.security.safe ? skill.security.riskLevel.toUpperCase() : 'BLOCKED'}</span>
                           </span>
                         </div>
 
                         <div className="mt-2 flex items-center gap-3 text-[10px] font-mono text-slate-400">
-                          <span>{skill.referencesCount} ref</span>
-                          <span>{skill.scriptsCount} script (sandboxed)</span>
-                          <span>{skill.assetsCount} aset</span>
+                          <span>{skill.references.length} ref</span>
+                          <span>{skill.scripts.length} script (sandboxed)</span>
+                          <span>{skill.assets.length} aset</span>
                           <span className="ml-auto">
-                            {skill.activated ? 'Aktif' : 'Nonaktif'}
+                            {skill.status === 'active' ? 'Aktif' : 'Nonaktif'}
                           </span>
                         </div>
 
-                        {isExpanded && skill.findings.length > 0 && (
+                        {isExpanded && skill.security.findings.length > 0 && (
                           <div className="mt-2 pt-2 border-t border-slate-200/70 dark:border-slate-800 space-y-1">
-                            {skill.findings.map((f, idx) => (
+                            {skill.security.findings.map((f, idx) => (
                               <div
                                 key={`${f.file}-${idx}`}
                                 className="text-[10px] font-mono text-amber-700 dark:text-amber-300"
                               >
-                                [{f.severity}] {f.file}:{f.line} — {f.message}
+                                [{f.severity}] {f.file}:{f.line} — {f.rule}
                               </div>
                             ))}
                           </div>

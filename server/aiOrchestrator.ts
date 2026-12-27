@@ -30,7 +30,6 @@ import {
   type RetrievableAssetRecord,
 } from './assetRetrievalEngine.ts';
 import { formatCharacterPipelineContext } from './characterPipelineEngine.ts';
-import { formatCharacterPipelineContext } from './characterPipelineEngine.ts';
 
 export type TargetStack = 'react-ts' | 'static-web';
 

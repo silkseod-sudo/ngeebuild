@@ -123,14 +123,13 @@ import {
 } from './server/assetRetrievalEngine.ts';
 import { generateAssetLibraryRuntimeModule } from './server/assetLibraryRuntime.ts';
 import {
-  ALMIGHTY_ORBIT_INTEGRATION,
-  CHARACTER_ROLE_PROFILES,
-  REQUIRED_ANIMATION_STATES,
-  evaluateSkeletonCompatibility,
-  normalizeCustomization,
-  verifyCharacterLicense,
-} from './server/characterPipelineEngine.ts';
-import { generateCharacterPipelineRuntimeModule } from './server/characterRuntimeGenerator.ts';
+  downloadGitHubRepoZip,
+  getPersistentLibrarySnapshot,
+  loadPersistentAssets,
+  processBulkZipImport,
+  rescanPersistentLibrary,
+  resolveStoredAssetPath,
+} from './server/bulkAssetImporter.ts';
 import {
   ALMIGHTY_ORBIT_INTEGRATION,
   CHARACTER_ROLE_PROFILES,
@@ -1408,6 +1407,211 @@ async function startServer() {
     }
   });
 
+  // --- NGEEVIBE 3D ASSET LIBRARY: BULK IMPORTER & STORAGE API ---
+  const BULK_MIME_MAP: Record<string, string> = {
+    '.glb': 'model/gltf-binary',
+    '.gltf': 'model/gltf+json',
+    '.fbx': 'application/octet-stream',
+    '.obj': 'text/plain; charset=utf-8',
+    '.mtl': 'text/plain; charset=utf-8',
+    '.bin': 'application/octet-stream',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.ktx2': 'image/ktx2',
+    '.svg': 'image/svg+xml; charset=utf-8',
+  };
+
+  const toRetrievableRecord = (a: ReturnType<typeof loadPersistentAssets>[number]): RetrievableAssetRecord => ({
+    id: a.id,
+    name: a.name,
+    description: a.description,
+    category: a.category,
+    source: a.source,
+    license: a.license,
+    attribution: a.attribution,
+    format: a.format,
+    fileSize: a.fileSize,
+    fileUrl: a.fileUrl,
+    thumbnailUrl: a.thumbnailUrl,
+    tags: a.tags,
+    validationStatus: a.validationStatus,
+    validationMessage: a.validationMessage,
+    validationReport: {
+      animationClips: a.validationSummary?.animationClips || [],
+      hasSkeleton: Boolean(a.validationSummary?.hasSkeleton),
+      polygonCount: a.validationSummary?.polygonCount || 0,
+      meshCount: a.validationSummary?.meshCount || 0,
+      boundingBox: a.validationSummary?.boundingBoxSize
+        ? { size: a.validationSummary.boundingBoxSize }
+        : null,
+    },
+    createdAt: a.createdAt,
+    updatedAt: a.updatedAt,
+  });
+
+  const mergeWithPersistentCatalog = (clientCatalog: RetrievableAssetRecord[]): RetrievableAssetRecord[] => {
+    const persistent = loadPersistentAssets().map(toRetrievableRecord);
+    const seen = new Set<string>();
+    const merged: RetrievableAssetRecord[] = [];
+    for (const item of [...persistent, ...clientCatalog]) {
+      const key = item.id || item.fileUrl;
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      merged.push(item);
+    }
+    return merged;
+  };
+
+  app.get('/api/asset-library/files/:importId/*', (req, res) => {
+    const importId = String(req.params.importId || '');
+    const restPath = String((req.params as Record<string, string>)['0'] || '');
+    const resolved = resolveStoredAssetPath(importId, restPath);
+    if (!resolved || !fs.existsSync(resolved)) {
+      res.status(404).json({ error: 'File asset tidak ditemukan.' });
+      return;
+    }
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile()) {
+      res.status(404).json({ error: 'File asset tidak valid.' });
+      return;
+    }
+    const ext = path.extname(resolved).toLowerCase();
+    const mime = BULK_MIME_MAP[ext] || 'application/octet-stream';
+    res.setHeader('Content-Type', mime);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    fs.createReadStream(resolved).pipe(res);
+  });
+
+  app.get('/api/admin/3d-assets/bulk/library', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk sebagai admin terlebih dahulu.' });
+      return;
+    }
+    res.json({ ok: true, ...getPersistentLibrarySnapshot() });
+  });
+
+  app.post('/api/admin/3d-assets/bulk/import-github', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk sebagai admin terlebih dahulu.' });
+      return;
+    }
+    const rl = checkRateLimit(`bulk-gh-import:${decoded.uid}`, 6);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Terlalu banyak permintaan import. Tunggu ${rl.retryAfterSec} detik.` });
+      return;
+    }
+    const repoUrl = typeof req.body?.repoUrl === 'string' ? req.body.repoUrl.trim() : '';
+    const branch = typeof req.body?.branch === 'string' ? req.body.branch.trim() : '';
+    const overrideLicense = typeof req.body?.license === 'string' ? req.body.license.trim() : '';
+    const overrideAttribution = typeof req.body?.attribution === 'string' ? req.body.attribution.trim() : '';
+    if (!repoUrl) {
+      res.status(400).json({ error: 'URL repository GitHub wajib diisi.' });
+      return;
+    }
+    try {
+      const downloaded = await downloadGitHubRepoZip({ repoUrl, branch: branch || undefined });
+      const result = await processBulkZipImport({
+        zipBuffer: downloaded.zipBuffer,
+        sourceType: 'github',
+        sourceUrl: downloaded.normalizedUrl,
+        repositoryName: `${downloaded.owner}/${downloaded.repo}`,
+        branch: downloaded.branch,
+        commitSha: downloaded.commitSha,
+        overrideLicense: overrideLicense || downloaded.repoLicense || undefined,
+        overrideAttribution: overrideAttribution || `${downloaded.owner}/${downloaded.repo} (GitHub)`,
+        actorId: decoded.uid,
+        actorEmail: decoded.email || 'admin',
+      });
+      res.json({ ok: true, ...result, libraryStats: getPersistentLibrarySnapshot().stats });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Gagal mengimpor repository GitHub.',
+      });
+    }
+  });
+
+  app.post(
+    '/api/admin/3d-assets/bulk/import-zip',
+    express.raw({ type: ['application/zip', 'application/x-zip-compressed', 'application/octet-stream'], limit: '150mb' }),
+    async (req, res) => {
+      const decoded = await verifyBearerToken(req.headers.authorization);
+      if (!decoded) {
+        res.status(401).json({ error: 'Silakan masuk sebagai admin terlebih dahulu.' });
+        return;
+      }
+      const rl = checkRateLimit(`bulk-zip-import:${decoded.uid}`, 10);
+      if (!rl.allowed) {
+        res.status(429).json({ error: `Terlalu banyak upload ZIP. Tunggu ${rl.retryAfterSec} detik.` });
+        return;
+      }
+      try {
+        let zipBuffer: Buffer;
+        let fileName = 'upload.zip';
+        let overrideLicense = '';
+        let overrideAttribution = '';
+
+        if (Buffer.isBuffer(req.body)) {
+          zipBuffer = req.body;
+          fileName = decodeURIComponent(String(req.headers['x-file-name'] || 'upload.zip')).slice(0, 120);
+          overrideLicense = decodeURIComponent(String(req.headers['x-asset-license'] || '')).slice(0, 80);
+          overrideAttribution = decodeURIComponent(String(req.headers['x-asset-attribution'] || '')).slice(0, 200);
+        } else if (typeof req.body?.base64 === 'string' && req.body.base64.trim()) {
+          const clean = req.body.base64.replace(/^data:[^;]+;base64,/, '').trim();
+          zipBuffer = Buffer.from(clean, 'base64');
+          fileName = String(req.body.fileName || 'upload.zip').slice(0, 120);
+          overrideLicense = String(req.body.license || '').slice(0, 80);
+          overrideAttribution = String(req.body.attribution || '').slice(0, 200);
+        } else {
+          res.status(400).json({ error: 'Kirim file ZIP biner atau base64 ZIP yang valid.' });
+          return;
+        }
+
+        const result = await processBulkZipImport({
+          zipBuffer,
+          sourceType: 'zip',
+          sourceUrl: `upload://${fileName}`,
+          repositoryName: fileName.replace(/\.zip$/i, ''),
+          branch: 'upload',
+          overrideLicense: overrideLicense || undefined,
+          overrideAttribution: overrideAttribution || fileName,
+          actorId: decoded.uid,
+          actorEmail: decoded.email || 'admin',
+        });
+        res.json({ ok: true, ...result, libraryStats: getPersistentLibrarySnapshot().stats });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Gagal memproses archive ZIP.',
+        });
+      }
+    }
+  );
+
+  app.post('/api/admin/3d-assets/bulk/scan', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk sebagai admin terlebih dahulu.' });
+      return;
+    }
+    const importIdFilter = typeof req.body?.importId === 'string' ? req.body.importId.trim() : undefined;
+    try {
+      const scanReport = await rescanPersistentLibrary(importIdFilter || undefined);
+      res.json({ ok: true, scanReport, ...getPersistentLibrarySnapshot() });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Gagal memindai ulang library.',
+      });
+    }
+  });
+
   // --- NGEEVIBE 3D ASSET LIBRARY: PHASE 4 AI BUILDER RETRIEVAL API ---
   app.post('/api/game/assets/retrieve', async (req, res) => {
     const decoded = await verifyBearerToken(req.headers.authorization);
@@ -1426,12 +1630,25 @@ async function startServer() {
     ).includes(rawRuntime as TargetGameRuntime)
       ? (rawRuntime as TargetGameRuntime)
       : 'threejs-3d';
-    const catalog: RetrievableAssetRecord[] = Array.isArray(req.body?.catalog)
+    const clientCatalog: RetrievableAssetRecord[] = Array.isArray(req.body?.catalog)
       ? (req.body.catalog as RetrievableAssetRecord[]).slice(0, 500)
       : [];
+    const catalog = mergeWithPersistentCatalog(clientCatalog);
 
     const manifest = retrieveAssetsForGamePrompt({ prompt, runtime, catalog });
-    res.json({ ok: true, manifest });
+    const compatibleAnimations = loadPersistentAssets()
+      .filter((a) => (a.animationOnly || (a.validationSummary?.animationClips?.length ?? 0) > 0) && a.validationStatus !== 'failed')
+      .slice(0, 40)
+      .map((a) => ({
+        id: a.id,
+        name: a.name,
+        fileUrl: a.fileUrl,
+        format: a.format,
+        clips: a.validationSummary?.animationClips || [],
+        skeletonStandard: a.skeletonStandard || 'unknown',
+      }));
+
+    res.json({ ok: true, manifest, compatibleAnimations });
   });
 
   app.get('/api/game/assets/gltf-samples/summary', (_req, res) => {
@@ -2242,9 +2459,11 @@ async function startServer() {
         selectedElement: body.selectedElement ?? null,
         forceGameMode: body.gameMode === true,
         preferredGameRuntime,
-        internalAssets: Array.isArray(body.internalAssets)
-          ? (body.internalAssets as RetrievableAssetRecord[]).slice(0, 500)
-          : undefined,
+        internalAssets: mergeWithPersistentCatalog(
+          Array.isArray(body.internalAssets)
+            ? (body.internalAssets as RetrievableAssetRecord[]).slice(0, 500)
+            : []
+        ),
         resumeFromCheckpoint: body.resumeFromCheckpoint === true,
         providerId,
         modelId,

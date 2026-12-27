@@ -23,6 +23,8 @@ import type {
   AiProvider,
   AiUsageLog,
   ApiConfiguration,
+  BulkImportHistoryRecord,
+  BulkTextureRecord,
   BuilderProject,
   CreditBalance,
   CreditPackage,
@@ -1761,7 +1763,7 @@ export async function adminFulfillPaymentOrder(
 // --- Admin 3D Asset Library Store ---
 export async function fetchAdmin3DAssets(): Promise<Admin3DAsset[]> {
   try {
-    const q = query(collection(db, 'admin_3d_assets'), orderBy('createdAt', 'desc'));
+    const q = query(collection(db, 'admin_3d_assets'), orderBy('createdAt', 'desc'), limit(200));
     const snap = await getDocs(q);
     return snap.docs.map((d) => {
       const data = d.data();
@@ -1784,6 +1786,19 @@ export async function fetchAdmin3DAssets(): Promise<Admin3DAsset[]> {
           ? { validationSummary: data.validationSummary }
           : {}),
         extractedFilesCount: Number(data.extractedFilesCount) || 1,
+        ...(typeof data.sha256 === 'string' && data.sha256 ? { sha256: data.sha256 } : {}),
+        ...(typeof data.importId === 'string' && data.importId ? { importId: data.importId } : {}),
+        ...(typeof data.relativePath === 'string' && data.relativePath ? { relativePath: data.relativePath } : {}),
+        ...(typeof data.assetKind === 'string' && data.assetKind
+          ? { assetKind: data.assetKind as Admin3DAsset['assetKind'] }
+          : {}),
+        ...(typeof data.animationOnly === 'boolean' ? { animationOnly: data.animationOnly } : {}),
+        ...(Array.isArray(data.linkedTextureUrls) ? { linkedTextureUrls: data.linkedTextureUrls } : {}),
+        ...(Array.isArray(data.linkedMaterialUrls) ? { linkedMaterialUrls: data.linkedMaterialUrls } : {}),
+        ...(typeof data.skeletonStandard === 'string' && data.skeletonStandard
+          ? { skeletonStandard: data.skeletonStandard }
+          : {}),
+        ...(typeof data.licenseApproved === 'boolean' ? { licenseApproved: data.licenseApproved } : {}),
         createdAt: toMillis(data.createdAt),
         updatedAt: toMillis(data.updatedAt),
       };
@@ -1849,6 +1864,43 @@ export async function adminSave3DAsset(
     if (validationSummary) {
       payload.validationSummary = validationSummary;
     }
+    if (typeof asset.sha256 === 'string' && asset.sha256.trim()) {
+      payload.sha256 = asset.sha256.trim().slice(0, 64);
+    }
+    if (typeof asset.importId === 'string' && asset.importId.trim()) {
+      payload.importId = asset.importId.trim().slice(0, 128);
+    }
+    if (typeof asset.relativePath === 'string' && asset.relativePath.trim()) {
+      payload.relativePath = asset.relativePath.trim().slice(0, 300);
+    }
+    const allowedAssetKinds = new Set([
+      'model', 'character', 'animation', 'vehicle', 'architecture',
+      'environment', 'weapon', 'prop', 'texture', 'material',
+    ]);
+    if (asset.assetKind && allowedAssetKinds.has(asset.assetKind)) {
+      payload.assetKind = asset.assetKind;
+    }
+    if (typeof asset.animationOnly === 'boolean') {
+      payload.animationOnly = asset.animationOnly;
+    }
+    if (Array.isArray(asset.linkedTextureUrls)) {
+      payload.linkedTextureUrls = asset.linkedTextureUrls
+        .map((u) => String(u).trim().slice(0, 500))
+        .filter(Boolean)
+        .slice(0, 30);
+    }
+    if (Array.isArray(asset.linkedMaterialUrls)) {
+      payload.linkedMaterialUrls = asset.linkedMaterialUrls
+        .map((u) => String(u).trim().slice(0, 500))
+        .filter(Boolean)
+        .slice(0, 10);
+    }
+    if (typeof asset.skeletonStandard === 'string' && asset.skeletonStandard.trim()) {
+      payload.skeletonStandard = asset.skeletonStandard.trim().slice(0, 64);
+    }
+    if (typeof asset.licenseApproved === 'boolean') {
+      payload.licenseApproved = asset.licenseApproved;
+    }
 
     const snap = await getDoc(ref);
     if (!snap.exists()) {
@@ -1876,3 +1928,144 @@ export async function adminDelete3DAsset(actor: UserProfile, assetId: string): P
   }
 }
 
+export async function fetchAssetImportHistory(): Promise<BulkImportHistoryRecord[]> {
+  try {
+    const q = query(collection(db, 'asset_imports'), orderBy('createdAt', 'desc'), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      const registeredModels = Math.max(0, Number(data.registeredModels) || 0);
+      const registeredTextures = Math.max(0, Number(data.registeredTextures) || 0);
+      const skippedDuplicates = Math.max(0, Number(data.skippedDuplicates) || 0);
+      const failedFiles = Math.max(0, Number(data.failedFiles) || 0);
+      return {
+        id: data.id || d.id,
+        sourceType: data.sourceType === 'zip' ? 'zip' : 'github',
+        sourceUrl: String(data.sourceUrl || ''),
+        repositoryName: String(data.repositoryName || ''),
+        branch: String(data.branch || ''),
+        commitSha: String(data.commitSha || ''),
+        license: String(data.license || ''),
+        attribution: String(data.attribution || ''),
+        status: data.status === 'partial' || data.status === 'failed' ? data.status : 'completed',
+        actorId: String(data.actorId || ''),
+        actorEmail: '',
+        stats: {
+          totalFilesInArchive: 0,
+          scannedSupportedFiles: registeredModels + registeredTextures + skippedDuplicates + failedFiles,
+          registeredModels,
+          registeredCharacters: 0,
+          registeredAnimations: 0,
+          registeredVehicles: 0,
+          registeredEnvironments: 0,
+          registeredProps: 0,
+          registeredTextures,
+          registeredMaterials: 0,
+          skippedDuplicates,
+          failedFiles,
+          linkedTexturePairs: 0,
+          totalBytesStored: 0,
+        },
+        warnings: [],
+        errors: [],
+        failedFileDetails: [],
+        durationMs: 0,
+        createdAt: toMillis(data.createdAt),
+        updatedAt: toMillis(data.updatedAt),
+      };
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'asset_imports');
+    return [];
+  }
+}
+
+export async function saveAssetImportHistory(
+  actor: UserProfile,
+  record: BulkImportHistoryRecord
+): Promise<void> {
+  try {
+    const id = record.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+    const ref = doc(db, 'asset_imports', id);
+    const now = serverTimestamp();
+    const payload = {
+      id,
+      sourceType: record.sourceType === 'zip' ? 'zip' : 'github',
+      sourceUrl: (record.sourceUrl || 'upload://zip').trim().slice(0, 500),
+      repositoryName: (record.repositoryName || 'unknown').trim().slice(0, 160),
+      branch: (record.branch || '').trim().slice(0, 80),
+      commitSha: (record.commitSha || '').trim().slice(0, 64),
+      license: (record.license || '').trim().slice(0, 80),
+      attribution: (record.attribution || '').trim().slice(0, 200),
+      status: record.status === 'partial' || record.status === 'failed' ? record.status : 'completed',
+      actorId: actor.uid.slice(0, 128),
+      registeredModels: Math.max(0, Number(record.stats?.registeredModels) || 0),
+      registeredTextures: Math.max(0, Number(record.stats?.registeredTextures) || 0),
+      skippedDuplicates: Math.max(0, Number(record.stats?.skippedDuplicates) || 0),
+      failedFiles: Math.max(0, Number(record.stats?.failedFiles) || 0),
+      createdAt: now,
+      updatedAt: now,
+    };
+    await setDoc(ref, payload, { merge: false });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `asset_imports/${record.id}`);
+    throw err;
+  }
+}
+
+export async function fetchAssetTextures(): Promise<BulkTextureRecord[]> {
+  try {
+    const q = query(collection(db, 'asset_textures'), orderBy('createdAt', 'desc'), limit(200));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: data.id || d.id,
+        importId: String(data.importId || ''),
+        name: String(data.name || ''),
+        relativePath: String(data.relativePath || ''),
+        fileUrl: String(data.fileUrl || ''),
+        format: String(data.format || 'png'),
+        fileSize: Math.max(0, Number(data.fileSize) || 0),
+        sha256: String(data.sha256 || ''),
+        textureRole: (data.textureRole || 'unknown') as BulkTextureRecord['textureRole'],
+        source: '',
+        license: String(data.license || ''),
+        attribution: '',
+        linkedModelIds: [],
+        createdAt: toMillis(data.createdAt),
+        updatedAt: toMillis(data.updatedAt),
+      };
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'asset_textures');
+    return [];
+  }
+}
+
+export async function saveAssetTextureRecord(tex: BulkTextureRecord): Promise<void> {
+  try {
+    const id = tex.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+    const importId = (tex.importId || 'bulk').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+    const ref = doc(db, 'asset_textures', id);
+    const now = serverTimestamp();
+    const payload = {
+      id,
+      importId,
+      name: (tex.name || 'texture').trim().slice(0, 120),
+      relativePath: (tex.relativePath || '').trim().slice(0, 300),
+      fileUrl: (tex.fileUrl || '').trim().slice(0, 500),
+      format: (tex.format || 'png').trim().slice(0, 16),
+      fileSize: Math.max(0, Number(tex.fileSize) || 0),
+      sha256: (tex.sha256 || 'unknown').trim().slice(0, 64),
+      textureRole: (tex.textureRole || 'unknown').trim().slice(0, 32),
+      license: (tex.license || '').trim().slice(0, 80),
+      createdAt: now,
+      updatedAt: now,
+    };
+    await setDoc(ref, payload, { merge: false });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `asset_textures/${tex.id}`);
+    throw err;
+  }
+}
