@@ -14,9 +14,11 @@ import {
   Tag,
   Trash2,
   Upload,
+  Users,
   X,
   XCircle,
 } from 'lucide-react';
+import { AdminCharacterManagerPanel } from './AdminCharacterManagerPanel';
 import type {
   Admin3DAsset,
   Admin3DAssetSummaryMetrics,
@@ -88,6 +90,8 @@ export function AdminAssetLibraryView({
   onRefresh,
   notify,
 }: AdminAssetLibraryViewProps) {
+  const [activeSubTab, setActiveSubTab] = useState<'catalog' | 'characters'>('catalog');
+  const [activeSubTab, setActiveSubTab] = useState<'catalog' | 'characters'>('catalog');
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [formatFilter, setFormatFilter] = useState<string>('all');
@@ -512,6 +516,82 @@ export function AdminAssetLibraryView({
         </div>
       </div>
 
+      {/* Sub-tab Toggle */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('catalog')}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
+            activeSubTab === 'catalog'
+              ? 'bg-emerald-600 text-white shadow'
+              : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+          }`}
+        >
+          <Box className="w-3.5 h-3.5" />
+          <span>Katalog 3D</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('characters')}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
+            activeSubTab === 'characters'
+              ? 'bg-emerald-600 text-white shadow'
+              : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+          }`}
+        >
+          <Users className="w-3.5 h-3.5" />
+          <span>Character Pipeline (8 Role + Orbit)</span>
+        </button>
+      </div>
+
+      {activeSubTab === 'characters' ? (
+        <AdminCharacterManagerPanel
+          assets={assets}
+          profile={profile}
+          onRefresh={onRefresh}
+          notify={notify}
+          onOpenViewer={(target) => handleOpenViewer(target)}
+        />
+      ) : (
+        <>
+      {/* Sub-tab Toggle */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('catalog')}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
+            activeSubTab === 'catalog'
+              ? 'bg-emerald-600 text-white shadow'
+              : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+          }`}
+        >
+          <Box className="w-3.5 h-3.5" />
+          <span>Katalog 3D</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('characters')}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
+            activeSubTab === 'characters'
+              ? 'bg-emerald-600 text-white shadow'
+              : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+          }`}
+        >
+          <Users className="w-3.5 h-3.5" />
+          <span>Character Pipeline (8 Role + Orbit)</span>
+        </button>
+      </div>
+
+      {activeSubTab === 'characters' ? (
+        <AdminCharacterManagerPanel
+          assets={assets}
+          profile={profile}
+          onRefresh={onRefresh}
+          notify={notify}
+          onOpenViewer={(target) => handleOpenViewer(target)}
+        />
+      ) : (
+        <>
       {/* Summary Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
         <SummaryCard label="Total Asset" value={summary.total} />
@@ -613,6 +693,8 @@ export function AdminAssetLibraryView({
           </div>
         )}
       </div>
+        </>
+      )}
 
       {/* Asset Table */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden">
@@ -749,6 +831,8 @@ export function AdminAssetLibraryView({
           </div>
         )}
       </div>
+        </>
+      )}
 
       {/* Add / Edit Modal */}
       {isModalOpen && (
@@ -786,7 +870,7 @@ export function AdminAssetLibraryView({
                       <span>Pilih & Validasi File</span>
                       <input type="file" accept=".glb,.gltf,.fbx,.obj,.zip" onChange={handleFileSelectAndValidate} className="hidden" />
                     </label>
-                    {uploadLocalUrl && (formData.format === 'glb' || formData.format === 'gltf') && (
+                    {uploadLocalUrl && (formData.format === 'glb' || formData.format === 'gltf' || formData.format === 'fbx') && (
                       <button
                         type="button"
                         onClick={() =>

@@ -122,6 +122,24 @@ import {
   type TargetGameRuntime,
 } from './server/assetRetrievalEngine.ts';
 import { generateAssetLibraryRuntimeModule } from './server/assetLibraryRuntime.ts';
+import {
+  ALMIGHTY_ORBIT_INTEGRATION,
+  CHARACTER_ROLE_PROFILES,
+  REQUIRED_ANIMATION_STATES,
+  evaluateSkeletonCompatibility,
+  normalizeCustomization,
+  verifyCharacterLicense,
+} from './server/characterPipelineEngine.ts';
+import { generateCharacterPipelineRuntimeModule } from './server/characterRuntimeGenerator.ts';
+import {
+  ALMIGHTY_ORBIT_INTEGRATION,
+  CHARACTER_ROLE_PROFILES,
+  REQUIRED_ANIMATION_STATES,
+  evaluateSkeletonCompatibility,
+  normalizeCustomization,
+  verifyCharacterLicense,
+} from './server/characterPipelineEngine.ts';
+import { generateCharacterPipelineRuntimeModule } from './server/characterRuntimeGenerator.ts';
 import { buildGameDirectorPlan, type GameDirectorPlan } from './server/gameDirector.ts';
 import {
   getAstraKnowledgeStats,
@@ -1250,7 +1268,60 @@ async function startServer() {
       gltfSampleLoader: generateGltfSampleLoaderModule(),
       os3aLoader: generateOs3aLoaderModule(),
       assetLibraryRuntime: generateAssetLibraryRuntimeModule(),
+      characterPipelineRuntime: generateCharacterPipelineRuntimeModule(),
     });
+  });
+
+  // --- REALISTIC 3D CHARACTER PIPELINE (ALMIGHTY ORBIT MIT + 8 INDONESIAN ROLES) ---
+  app.get('/api/game/characters/pipeline', (_req, res) => {
+    res.json({
+      ok: true,
+      orbit: ALMIGHTY_ORBIT_INTEGRATION,
+      roles: CHARACTER_ROLE_PROFILES,
+      requiredAnimations: REQUIRED_ANIMATION_STATES,
+      licensePolicy: {
+        sampleCheck: verifyCharacterLicense(ALMIGHTY_ORBIT_INTEGRATION.license, ALMIGHTY_ORBIT_INTEGRATION.repository),
+        allowed: ['CC0', 'Public Domain', 'Unlicense', 'MIT', 'Apache-2.0', 'BSD', 'CC-BY'],
+        blocked: ['Unknown', 'CC-BY-NC', 'Non-Commercial', 'Restricted', 'All Rights Reserved'],
+      },
+    });
+  });
+
+  app.post('/api/game/characters/retarget-check', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const sourceBones = Array.isArray(req.body?.sourceBones)
+      ? req.body.sourceBones.map((b: unknown) => String(b).trim()).filter(Boolean).slice(0, 200)
+      : [];
+    const targetBones = Array.isArray(req.body?.targetBones)
+      ? req.body.targetBones.map((b: unknown) => String(b).trim()).filter(Boolean).slice(0, 200)
+      : [];
+    if (sourceBones.length === 0 || targetBones.length === 0) {
+      res.status(400).json({ error: 'sourceBones dan targetBones wajib berupa array nama bone yang tidak kosong.' });
+      return;
+    }
+    const sourceHipHeight = Number(req.body?.sourceHipHeight);
+    const targetHipHeight = Number(req.body?.targetHipHeight);
+    const result = evaluateSkeletonCompatibility({
+      sourceBones,
+      targetBones,
+      sourceHipHeight: Number.isFinite(sourceHipHeight) ? sourceHipHeight : undefined,
+      targetHipHeight: Number.isFinite(targetHipHeight) ? targetHipHeight : undefined,
+    });
+    res.json({ ok: true, result });
+  });
+
+  app.post('/api/game/characters/validate-customization', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const config = normalizeCustomization(req.body || {});
+    res.json({ ok: true, config });
   });
 
   // --- NGEEVIBE 3D ASSET LIBRARY: PHASE 3 VALIDATOR API ---

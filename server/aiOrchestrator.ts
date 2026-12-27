@@ -29,6 +29,8 @@ import {
   type AssetManifest,
   type RetrievableAssetRecord,
 } from './assetRetrievalEngine.ts';
+import { formatCharacterPipelineContext } from './characterPipelineEngine.ts';
+import { formatCharacterPipelineContext } from './characterPipelineEngine.ts';
 
 export type TargetStack = 'react-ts' | 'static-web';
 
@@ -663,12 +665,23 @@ export function orchestrateBuildRequest(params: {
         ? '\n\n[PHASE 5 RUNTIME INTEGRATION]: Saat memakai model 3D GLB/GLTF dari Asset Manifest internal, gunakan GLTFLoader + AnimationMixer (Idle/Walk/Run/Jump/Combat bila tersedia), Box3 collision bounds, transform roda untuk kendaraan, InstancedMesh/LOD/frustumCulled untuk performa, cache + progress + fallback procedural PBR bila gagal, dan dispose semua GPU resource saat unmount. Jangan mengubah sistem kontrol atau menambahkan UI baru untuk pengguna biasa.'
         : '';
 
+    const wantsCharacterPipeline =
+      gamePlan.runtimeMode === 'threejs-3d' ||
+      gamePlan.runtimeMode === 'multi-runtime' ||
+      /\b(open[\s-]?world|karakter|character|npc|manusia|polisi|tentara|pedagang|gangster|pekerja|warga|orbit|fbx)\b/i.test(
+        params.prompt
+      );
+    const characterPipelineAddendum = wantsCharacterPipeline
+      ? `\n\n${formatCharacterPipelineContext()}`
+      : '';
+
     const systemInstruction =
       (targetStack === 'static-web'
         ? `${buildStaticWebSystemInstruction(specialists, context)}${buildStaticGameDirectorAddendum(gamePlan)}`
         : buildGameDirectorSystemInstruction(gamePlan, context.stack !== 'empty')) +
       (manifestAddendum ? `\n\n${manifestAddendum}` : '') +
-      runtimeIntegrationNote;
+      runtimeIntegrationNote +
+      characterPipelineAddendum;
 
     if (assetManifest) {
       planSteps.push(

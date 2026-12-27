@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
+import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import {
   Activity,
   AlertTriangle,
@@ -41,6 +43,13 @@ interface LiveModelStats {
   hasSkeleton: boolean;
   boneCount: number;
   boundingBox: [number, number, number] | null;
+  pbrMaps: {
+    baseColor: boolean;
+    normal: boolean;
+    roughness: boolean;
+    metalness: boolean;
+    ao: boolean;
+  };
 }
 
 const MAX_PIXEL_RATIO = 1.5;
@@ -89,12 +98,60 @@ function optimizeLoadedTextures(model: THREE.Object3D, maxAnisotropy: number) {
   let textureCount = 0;
   let maxTextureSize = 0;
   const seen = new Set<THREE.Texture>();
+  const pbrMaps = {
+    baseColor: false,
+    normal: false,
+    roughness: false,
+    metalness: false,
+    ao: false,
+  };
 
   model.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh || !mesh.material) return;
+    const geom = mesh.geometry;
     const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
     for (const mat of mats) {
+      const std = mat as THREE.MeshStandardMaterial;
+      if (std.map) pbrMaps.baseColor = true;
+      if (std.normalMap) pbrMaps.normal = true;
+      if (std.roughnessMap) pbrMaps.roughness = true;
+      if (std.metalnessMap) pbrMaps.metalness = true;
+      if (std.aoMap) {
+        pbrMaps.ao = true;
+        if (geom && geom.attributes.uv && !geom.attributes.uv1) {
+          geom.setAttribute('uv1', geom.attributes.uv);
+        }
+      }
+
+      const colorMaps = [std.map, std.emissiveMap];
+      for (const tex of colorMaps) {
+        if (tex && tex.isTexture && !seen.has(tex)) {
+          seen.add(tex);
+          textureCount++;
+          tex.colorSpace = THREE.SRGBColorSpace;
+          tex.anisotropy = Math.min(maxAnisotropy, MAX_ANISOTROPY);
+          const img = tex.image as { width?: number; height?: number } | undefined;
+          if (img && typeof img.width === 'number' && typeof img.height === 'number') {
+            maxTextureSize = Math.max(maxTextureSize, img.width, img.height);
+          }
+        }
+      }
+
+      const dataMaps = [std.normalMap, std.roughnessMap, std.metalnessMap, std.aoMap];
+      for (const tex of dataMaps) {
+        if (tex && tex.isTexture && !seen.has(tex)) {
+          seen.add(tex);
+          textureCount++;
+          tex.colorSpace = THREE.NoColorSpace;
+          tex.anisotropy = Math.min(maxAnisotropy, MAX_ANISOTROPY);
+          const img = tex.image as { width?: number; height?: number } | undefined;
+          if (img && typeof img.width === 'number' && typeof img.height === 'number') {
+            maxTextureSize = Math.max(maxTextureSize, img.width, img.height);
+          }
+        }
+      }
+
       const rec = mat as unknown as Record<string, unknown>;
       for (const key of Object.keys(rec)) {
         const val = rec[key];
@@ -113,7 +170,7 @@ function optimizeLoadedTextures(model: THREE.Object3D, maxAnisotropy: number) {
     }
   });
 
-  return { textureCount, maxTextureSize };
+  return { textureCount, maxTextureSize, pbrMaps };
 }
 
 export function AssetThreeViewer({
@@ -128,6 +185,7 @@ export function AssetThreeViewer({
   const [contextLost, setContextLost] = useState(false);
 
   const [overrideObjectUrl, setOverrideObjectUrl] = useState<string | null>(null);
+  const [overrideFormat, setOverrideFormat] = useState<'glb' | 'gltf' | 'fbx' | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const [animProgress, setAnimProgress] = useState(0);
@@ -154,6 +212,13 @@ export function AssetThreeViewer({
     hasSkeleton: false,
     boneCount: 0,
     boundingBox: null,
+    pbrMaps: {
+      baseColor: false,
+      normal: false,
+      roughness: false,
+      metalness: false,
+      ao: false,
+    },
   });
 
   const mixerRef = useRef<THREE.AnimationMixer | null>(null);
@@ -190,7 +255,7 @@ export function AssetThreeViewer({
   // Revoke any object URL created inside viewer when replaced/unmounted
   useEffect(() => {
     return () => {
-      if (overrideObjectUrl) {
+      if (overrideObjectUrl && overrideObjectUrl.startsWith('blob:')) {
         URL.revokeObjectURL(overrideObjectUrl);
       }
     };
@@ -398,157 +463,200 @@ export function AssetThreeViewer({
     groundRef.current = ground;
 
     const activeUrl = overrideObjectUrl || localFileUrl || asset.fileUrl;
-    const isGlbOrGltf =
-      Boolean(overrideObjectUrl || localFileUrl) ||
-      asset.format === 'glb' ||
-      asset.format === 'gltf' ||
-      /\.gl(b|tf)(\?|$)/i.test(activeUrl);
+    const detectedFormat =
+      overrideFormat ||
+      (/\.fbx(\?|$)/i.test(activeUrl)
+        ? 'fbx'
+        : /\.gl(b|tf)(\?|$)/i.test(activeUrl)
+          ? /\.gltf(\?|$)/i.test(activeUrl)
+            ? 'gltf'
+            : 'glb'
+          : asset.format === 'fbx' || asset.format === 'glb' || asset.format === 'gltf'
+            ? asset.format
+            : null);
 
-    if (!activeUrl || (!overrideObjectUrl && !localFileUrl && !isGlbOrGltf)) {
+    const isSupported =
+      Boolean(activeUrl) &&
+      (detectedFormat === 'glb' || detectedFormat === 'gltf' || detectedFormat === 'fbx');
+
+    const finalizeLoadedModel = (
+      model: THREE.Object3D,
+      animations: THREE.AnimationClip[],
+      isFbx: boolean
+    ) => {
+      if (!mounted) {
+        disposeObjectTree(model);
+        return;
+      }
+      modelRef.current = model;
+
+      // Normalize FBX centimeter scale to meters before measuring raw bounds
+      const preBox = new THREE.Box3().setFromObject(model);
+      const preSize = preBox.getSize(new THREE.Vector3());
+      if (isFbx && preSize.y > 20) {
+        model.scale.multiplyScalar(0.01);
+        model.updateMatrixWorld(true);
+      }
+
+      // Measure real-world size in meters
+      const rawBox = new THREE.Box3().setFromObject(model);
+      const rawSize = rawBox.getSize(new THREE.Vector3());
+      const rawCenter = rawBox.getCenter(new THREE.Vector3());
+      const maxDim = Math.max(rawSize.x, rawSize.y, rawSize.z, 0.001);
+      const targetSize = 3.0;
+      const scaleFactor = targetSize / maxDim;
+
+      model.scale.multiplyScalar(scaleFactor);
+      model.updateMatrixWorld(true);
+      const scaledBox = new THREE.Box3().setFromObject(model);
+      model.position.x -= rawCenter.x * scaleFactor;
+      model.position.y -= scaledBox.min.y;
+      model.position.z -= rawCenter.z * scaleFactor;
+
+      // Collect stats & cache original materials
+      let meshCount = 0;
+      let vertexCount = 0;
+      let triangles = 0;
+      const boneSet = new Set<THREE.Bone>();
+      let hasSkeleton = false;
+      const uniqueMats = new Set<THREE.Material>();
+
+      model.traverse((node) => {
+        const mesh = node as THREE.Mesh;
+        if (mesh.isMesh) {
+          meshCount++;
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          mesh.frustumCulled = true;
+          if (mesh.material) {
+            originalMaterialsRef.current.set(mesh, mesh.material);
+            const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+            mats.forEach((m) => uniqueMats.add(m));
+          }
+          const geom = mesh.geometry;
+          if (geom) {
+            if (geom.attributes.position) vertexCount += geom.attributes.position.count;
+            if (geom.index) triangles += geom.index.count / 3;
+            else if (geom.attributes.position) triangles += geom.attributes.position.count / 3;
+          }
+        }
+        if ((node as THREE.Bone).isBone) {
+          boneSet.add(node as THREE.Bone);
+          hasSkeleton = true;
+        }
+        if ((node as THREE.SkinnedMesh).isSkinnedMesh) {
+          hasSkeleton = true;
+          const skBones = (node as THREE.SkinnedMesh).skeleton?.bones || [];
+          skBones.forEach((b) => boneSet.add(b));
+        }
+      });
+
+      const { textureCount, maxTextureSize, pbrMaps } = optimizeLoadedTextures(
+        model,
+        renderer.capabilities.getMaxAnisotropy()
+      );
+
+      scene.add(model);
+
+      // Fit camera framing
+      const fittedBox = new THREE.Box3().setFromObject(model);
+      const fittedCenter = fittedBox.getCenter(new THREE.Vector3());
+      controls.target.copy(fittedCenter);
+      camera.position.set(fittedCenter.x + 3.8, fittedCenter.y + 2.2, fittedCenter.z + 4.4);
+      initialCameraPosRef.current.copy(camera.position);
+      controls.update();
+
+      // Bounding box helper
+      const boxHelper = new THREE.Box3Helper(fittedBox, new THREE.Color(0x38bdf8));
+      boxHelper.visible = showBounds;
+      scene.add(boxHelper);
+      boxHelperRef.current = boxHelper;
+
+      // Skeleton helper if skinned
+      if (hasSkeleton) {
+        const skelHelper = new THREE.SkeletonHelper(model);
+        skelHelper.visible = showSkeleton;
+        scene.add(skelHelper);
+        skeletonHelperRef.current = skelHelper;
+      }
+
+      // Animations
+      if (animations && animations.length > 0) {
+        const mixer = new THREE.AnimationMixer(model);
+        mixerRef.current = mixer;
+        const names: string[] = [];
+        animations.forEach((clip, idx) => {
+          const name = clip.name?.trim() || `Clip_${idx + 1}`;
+          names.push(name);
+          actionsRef.current[name] = mixer.clipAction(clip);
+        });
+        setAnimNames(names);
+        setSelectedAnim(names[0]);
+        activeClipDurationRef.current = animations[0].duration || 0;
+        const firstAction = actionsRef.current[names[0]];
+        firstAction.play();
+        setIsPlaying(true);
+      }
+
+      setStats({
+        meshCount,
+        vertexCount,
+        triangles: Math.round(triangles),
+        materialCount: uniqueMats.size,
+        textureCount,
+        maxTextureSize,
+        hasSkeleton,
+        boneCount: boneSet.size,
+        boundingBox: [
+          Math.round(rawSize.x * 100) / 100,
+          Math.round(rawSize.y * 100) / 100,
+          Math.round(rawSize.z * 100) / 100,
+        ],
+        pbrMaps,
+      });
+
+      setLoadProgress(100);
+      setLoading(false);
+    };
+
+    const onLoadProgress = (evt: ProgressEvent<EventTarget>) => {
+      if (!mounted) return;
+      if (evt.total > 0) {
+        setLoadProgress(Math.min(99, Math.round((evt.loaded / evt.total) * 100)));
+      }
+    };
+
+    const onLoadError = (loaderLabel: string, err: unknown) => {
+      if (!mounted) return;
+      const msg = err instanceof Error ? err.message : String(err || `Gagal memuat file ${loaderLabel}.`);
+      setError(
+        `Model gagal dimuat oleh ${loaderLabel} (${msg}). Pastikan URL dapat diakses (CORS diizinkan) dan file valid, atau pilih file lokal .glb/.gltf/.fbx.`
+      );
+      setLoading(false);
+    };
+
+    if (!isSupported) {
       setLoading(false);
       setError(
         !activeUrl
-          ? 'URL file model 3D belum tersedia. Unggah file lokal .glb/.gltf untuk meninjau.'
-          : `Format "${asset.format.toUpperCase()}" memerlukan konversi ke GLB/GLTF untuk pratinjau real-time di WebGL viewer. Anda dapat memilih file lokal .glb/.gltf di bawah.`
+          ? 'URL file model 3D belum tersedia. Unggah file lokal .glb/.gltf/.fbx untuk meninjau.'
+          : `Format "${asset.format.toUpperCase()}" memerlukan konversi ke GLB/GLTF/FBX untuk pratinjau real-time di WebGL viewer. Anda dapat memilih file lokal .glb/.gltf/.fbx di bawah.`
+      );
+    } else if (detectedFormat === 'fbx') {
+      const fbxLoader = new FBXLoader();
+      fbxLoader.load(
+        activeUrl,
+        (fbx) => finalizeLoadedModel(fbx, fbx.animations || [], true),
+        onLoadProgress,
+        (err) => onLoadError('FBXLoader', err)
       );
     } else {
       const loader = new GLTFLoader();
       loader.load(
         activeUrl,
-        (gltf) => {
-          if (!mounted) {
-            disposeObjectTree(gltf.scene);
-            return;
-          }
-
-          const model = gltf.scene;
-          modelRef.current = model;
-
-          // Center & auto-scale model to fit viewport
-          const rawBox = new THREE.Box3().setFromObject(model);
-          const rawSize = rawBox.getSize(new THREE.Vector3());
-          const rawCenter = rawBox.getCenter(new THREE.Vector3());
-          const maxDim = Math.max(rawSize.x, rawSize.y, rawSize.z, 0.001);
-          const targetSize = 3.0;
-          const scale = targetSize / maxDim;
-
-          model.scale.setScalar(scale);
-          model.position.x = -rawCenter.x * scale;
-          model.position.y = -rawBox.min.y * scale;
-          model.position.z = -rawCenter.z * scale;
-
-          // Collect stats & cache original materials
-          let meshCount = 0;
-          let vertexCount = 0;
-          let triangles = 0;
-          let boneCount = 0;
-          let hasSkeleton = false;
-          const uniqueMats = new Set<THREE.Material>();
-
-          model.traverse((node) => {
-            const mesh = node as THREE.Mesh;
-            if (mesh.isMesh) {
-              meshCount++;
-              mesh.castShadow = true;
-              mesh.receiveShadow = true;
-              if (mesh.material) {
-                originalMaterialsRef.current.set(mesh, mesh.material);
-                const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-                mats.forEach((m) => uniqueMats.add(m));
-              }
-              const geom = mesh.geometry;
-              if (geom) {
-                if (geom.attributes.position) vertexCount += geom.attributes.position.count;
-                if (geom.index) triangles += geom.index.count / 3;
-                else if (geom.attributes.position) triangles += geom.attributes.position.count / 3;
-              }
-            }
-            if ((node as THREE.SkinnedMesh).isSkinnedMesh) {
-              hasSkeleton = true;
-              boneCount += (node as THREE.SkinnedMesh).skeleton?.bones?.length || 0;
-            }
-          });
-
-          const { textureCount, maxTextureSize } = optimizeLoadedTextures(
-            model,
-            renderer.capabilities.getMaxAnisotropy()
-          );
-
-          scene.add(model);
-
-          // Fit camera framing
-          const fittedBox = new THREE.Box3().setFromObject(model);
-          const fittedCenter = fittedBox.getCenter(new THREE.Vector3());
-          controls.target.copy(fittedCenter);
-          camera.position.set(fittedCenter.x + 3.8, fittedCenter.y + 2.2, fittedCenter.z + 4.4);
-          initialCameraPosRef.current.copy(camera.position);
-          controls.update();
-
-          // Bounding box helper
-          const boxHelper = new THREE.Box3Helper(fittedBox, new THREE.Color(0x38bdf8));
-          boxHelper.visible = showBounds;
-          scene.add(boxHelper);
-          boxHelperRef.current = boxHelper;
-
-          // Skeleton helper if skinned
-          if (hasSkeleton) {
-            const skelHelper = new THREE.SkeletonHelper(model);
-            skelHelper.visible = showSkeleton;
-            scene.add(skelHelper);
-            skeletonHelperRef.current = skelHelper;
-          }
-
-          // Animations
-          if (gltf.animations && gltf.animations.length > 0) {
-            const mixer = new THREE.AnimationMixer(model);
-            mixerRef.current = mixer;
-            const names: string[] = [];
-            gltf.animations.forEach((clip, idx) => {
-              const name = clip.name?.trim() || `Clip_${idx + 1}`;
-              names.push(name);
-              actionsRef.current[name] = mixer.clipAction(clip);
-            });
-            setAnimNames(names);
-            setSelectedAnim(names[0]);
-            activeClipDurationRef.current = gltf.animations[0].duration || 0;
-            const firstAction = actionsRef.current[names[0]];
-            firstAction.play();
-            setIsPlaying(true);
-          }
-
-          setStats({
-            meshCount,
-            vertexCount,
-            triangles: Math.round(triangles),
-            materialCount: uniqueMats.size,
-            textureCount,
-            maxTextureSize,
-            hasSkeleton,
-            boneCount,
-            boundingBox: [
-              Math.round(rawSize.x * 100) / 100,
-              Math.round(rawSize.y * 100) / 100,
-              Math.round(rawSize.z * 100) / 100,
-            ],
-          });
-
-          setLoadProgress(100);
-          setLoading(false);
-        },
-        (evt) => {
-          if (!mounted) return;
-          if (evt.total > 0) {
-            setLoadProgress(Math.min(99, Math.round((evt.loaded / evt.total) * 100)));
-          }
-        },
-        (err) => {
-          if (!mounted) return;
-          const msg = err instanceof Error ? err.message : String(err || 'Gagal memuat file GLB/GLTF.');
-          setError(
-            `Model gagal dimuat oleh GLTFLoader (${msg}). Pastikan URL dapat diakses (CORS diizinkan) dan file valid, atau pilih file lokal .glb/.gltf untuk inspeksi langsung.`
-          );
-          setLoading(false);
-        }
+        (gltf) => finalizeLoadedModel(gltf.scene, gltf.animations || [], false),
+        onLoadProgress,
+        (err) => onLoadError('GLTFLoader', err)
       );
     }
 
@@ -643,7 +751,7 @@ export function AssetThreeViewer({
         container.removeChild(renderer.domElement);
       }
     };
-  }, [asset.fileUrl, asset.format, localFileUrl, overrideObjectUrl]);
+  }, [asset.fileUrl, asset.format, localFileUrl, overrideObjectUrl, overrideFormat]);
 
   const handleSelectAnim = (name: string) => {
     setSelectedAnim(name);
@@ -684,14 +792,17 @@ export function AssetThreeViewer({
   const handleLoadLocalFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const ext = file.name.split('.').pop()?.toLowerCase();
+    setOverrideFormat(ext === 'fbx' ? 'fbx' : ext === 'gltf' ? 'gltf' : 'glb');
     const url = URL.createObjectURL(file);
     setOverrideObjectUrl((prev) => {
-      if (prev) URL.revokeObjectURL(prev);
+      if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev);
       return url;
     });
   };
 
   const handleLoadSampleHelmet = () => {
+    setOverrideFormat('glb');
     setOverrideObjectUrl('https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/DamagedHelmet/glTF-Binary/DamagedHelmet.glb');
   };
 
@@ -764,8 +875,8 @@ export function AssetThreeViewer({
                 <div className="flex flex-wrap items-center justify-center gap-2 mt-1">
                   <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold cursor-pointer">
                     <Upload className="w-3.5 h-3.5" />
-                    <span>Buka File .GLB/.GLTF Lokal</span>
-                    <input type="file" accept=".glb,.gltf" onChange={handleLoadLocalFile} className="hidden" />
+                    <span>Buka File .GLB/.GLTF/.FBX Lokal</span>
+                    <input type="file" accept=".glb,.gltf,.fbx" onChange={handleLoadLocalFile} className="hidden" />
                   </label>
                   <button
                     type="button"
@@ -941,6 +1052,29 @@ export function AssetThreeViewer({
                   mono
                 />
               </div>
+              <div className="pt-2 border-t border-slate-800/70 space-y-1.5">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">PBR Texture Maps</p>
+                <div className="flex flex-wrap gap-1">
+                  {([
+                    ['BaseColor', stats.pbrMaps.baseColor],
+                    ['Normal', stats.pbrMaps.normal],
+                    ['Roughness', stats.pbrMaps.roughness],
+                    ['Metalness', stats.pbrMaps.metalness],
+                    ['AO', stats.pbrMaps.ao],
+                  ] as const).map(([label, present]) => (
+                    <span
+                      key={label}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono border ${
+                        present
+                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                          : 'bg-slate-800/70 text-slate-500 border-slate-700/50'
+                      }`}
+                    >
+                      {label}: {present ? 'OK' : '-'}
+                    </span>
+                  ))}
+                </div>
+              </div>
               {stats.maxTextureSize > 2048 && (
                 <p className="text-[10px] text-amber-400 pt-1">
                   Peringatan: Tekstur {stats.maxTextureSize}px melebihi rekomendasi web (≤ 2048px).
@@ -955,8 +1089,8 @@ export function AssetThreeViewer({
               <p className="text-slate-400">{asset.attribution || 'Tanpa atribusi tambahan.'}</p>
               <label className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold cursor-pointer">
                 <Upload className="w-3 h-3" />
-                <span>Ganti File Pratinjau Lokal</span>
-                <input type="file" accept=".glb,.gltf" onChange={handleLoadLocalFile} className="hidden" />
+                <span>Ganti File Pratinjau Lokal (.GLB/.GLTF/.FBX)</span>
+                <input type="file" accept=".glb,.gltf,.fbx" onChange={handleLoadLocalFile} className="hidden" />
               </label>
             </div>
           </div>
