@@ -44,6 +44,7 @@ import type {
 import { GAME_STARTER_TEMPLATES, type GameStarterTemplate } from '../gameTemplates';
 import { safeIdToken } from '../services/saasStore';
 import { isReactTsProject } from '../utils/previewBundler';
+import { UniversalAssetBrowser } from './UniversalAssetBrowser';
 
 export type GameStudioCommand =
   | 'pause'
@@ -1902,6 +1903,15 @@ export function GameStudioPanel({
                 </pre>
               </div>
             )}
+
+            <div className="pt-2 border-t border-slate-200 dark:border-slate-800">
+              <UniversalAssetBrowser
+                project={project}
+                firebaseUser={firebaseUser}
+                onInsertAssetFile={onInsertAssetFile}
+                onToast={onToast}
+              />
+            </div>
           </div>
         )}
 
