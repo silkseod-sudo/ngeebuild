@@ -6,6 +6,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  orderBy,
   query,
   runTransaction,
   serverTimestamp,
@@ -17,6 +18,7 @@ import {
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import type {
   ActivityLog,
+  Admin3DAsset,
   AiModel,
   AiProvider,
   AiUsageLog,
@@ -1755,3 +1757,122 @@ export async function adminFulfillPaymentOrder(
     return { alreadyFulfilled: false };
   }
 }
+
+// --- Admin 3D Asset Library Store ---
+export async function fetchAdmin3DAssets(): Promise<Admin3DAsset[]> {
+  try {
+    const q = query(collection(db, 'admin_3d_assets'), orderBy('createdAt', 'desc'));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: data.id || d.id,
+        name: data.name || '',
+        description: data.description || '',
+        category: data.category || 'prop',
+        source: data.source || '',
+        license: data.license || '',
+        attribution: data.attribution || '',
+        format: data.format || 'glb',
+        fileSize: Number(data.fileSize) || 0,
+        fileUrl: data.fileUrl || '',
+        thumbnailUrl: data.thumbnailUrl || '',
+        tags: Array.isArray(data.tags) ? data.tags : [],
+        validationStatus: data.validationStatus || 'pending',
+        validationMessage: data.validationMessage || '',
+        ...(data.validationSummary && typeof data.validationSummary === 'object'
+          ? { validationSummary: data.validationSummary }
+          : {}),
+        extractedFilesCount: Number(data.extractedFilesCount) || 1,
+        createdAt: toMillis(data.createdAt),
+        updatedAt: toMillis(data.updatedAt),
+      };
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'admin_3d_assets');
+    return [];
+  }
+}
+
+export async function adminSave3DAsset(
+  actor: UserProfile,
+  asset: Partial<Pick<Admin3DAsset, 'id'>> & Omit<Admin3DAsset, 'id' | 'createdAt' | 'updatedAt'>
+): Promise<string> {
+  try {
+    const assetId = asset.id || `asset_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const ref = doc(db, 'admin_3d_assets', assetId);
+    const now = serverTimestamp();
+    const summarySrc = asset.validationSummary;
+    const validationSummary = summarySrc
+      ? {
+          meshCount: Math.max(0, Number(summarySrc.meshCount) || 0),
+          vertexCount: Math.max(0, Number(summarySrc.vertexCount) || 0),
+          polygonCount: Math.max(0, Number(summarySrc.polygonCount) || 0),
+          materialCount: Math.max(0, Number(summarySrc.materialCount) || 0),
+          textureCount: Math.max(0, Number(summarySrc.textureCount) || 0),
+          hasSkeleton: Boolean(summarySrc.hasSkeleton),
+          jointCount: Math.max(0, Number(summarySrc.jointCount) || 0),
+          animationClips: Array.isArray(summarySrc.animationClips)
+            ? summarySrc.animationClips.slice(0, 50).map((c) => String(c).slice(0, 80))
+            : [],
+          boundingBoxSize: Array.isArray(summarySrc.boundingBoxSize) && summarySrc.boundingBoxSize.length === 3
+            ? summarySrc.boundingBoxSize.map((n) => Number(n) || 0)
+            : null,
+          warningsCount: Math.max(0, Number(summarySrc.warningsCount) || 0),
+          errorsCount: Math.max(0, Number(summarySrc.errorsCount) || 0),
+          missingDependenciesCount: Math.max(0, Number(summarySrc.missingDependenciesCount) || 0),
+          validatedAt: Math.max(0, Number(summarySrc.validatedAt) || Date.now()),
+        }
+      : undefined;
+
+    const payload: Record<string, unknown> = {
+      id: assetId,
+      name: asset.name.trim().slice(0, 120),
+      description: (asset.description || '').trim().slice(0, 500),
+      category: asset.category,
+      source: (asset.source || '').trim().slice(0, 120),
+      license: (asset.license || 'CC0 / Public Domain').trim().slice(0, 80),
+      attribution: (asset.attribution || '').trim().slice(0, 200),
+      format: asset.format,
+      fileSize: Math.max(0, Number(asset.fileSize) || 0),
+      fileUrl: asset.fileUrl.trim().slice(0, 500),
+      thumbnailUrl: (asset.thumbnailUrl || '').trim().slice(0, 500),
+      tags: Array.isArray(asset.tags)
+        ? asset.tags.map((t) => t.trim()).filter(Boolean).slice(0, 20)
+        : [],
+      // Default to 'pending' (never mark 'valid' blindly on save!)
+      validationStatus: asset.validationStatus || 'pending',
+      validationMessage: (asset.validationMessage || 'Menunggu proses validasi model 3D.').trim().slice(0, 500),
+      extractedFilesCount: Math.max(1, Number(asset.extractedFilesCount) || 1),
+      updatedAt: now,
+    };
+    if (validationSummary) {
+      payload.validationSummary = validationSummary;
+    }
+
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, { ...payload, createdAt: now });
+      await logAdminActivity(actor, '3d_asset.create', 'admin_3d_assets', assetId, `Menambah asset 3D "${asset.name}" (${asset.category})`);
+    } else {
+      await updateDoc(ref, payload);
+      await logAdminActivity(actor, '3d_asset.update', 'admin_3d_assets', assetId, `Memperbarui asset 3D "${asset.name}"`);
+    }
+    return assetId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'admin_3d_assets');
+    throw err;
+  }
+}
+
+export async function adminDelete3DAsset(actor: UserProfile, assetId: string): Promise<void> {
+  try {
+    const ref = doc(db, 'admin_3d_assets', assetId);
+    await deleteDoc(ref);
+    await logAdminActivity(actor, '3d_asset.delete', 'admin_3d_assets', assetId, `Menghapus asset 3D ${assetId}`);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `admin_3d_assets/${assetId}`);
+    throw err;
+  }
+}
+

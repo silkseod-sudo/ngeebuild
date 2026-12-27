@@ -62,6 +62,7 @@ export interface OrchestratedBuildInput {
   selectedElement?: { selector: string } | null;
   forceGameMode?: boolean;
   preferredGameRuntime?: GameRuntimePreference;
+  internalAssets?: import('./assetRetrievalEngine.ts').RetrievableAssetRecord[];
   resumeFromCheckpoint?: boolean;
   providerId?: 'bankai' | 'gemini';
   modelId?: string;
@@ -127,6 +128,7 @@ export function prepareAutonomousBuild(input: OrchestratedBuildInput): Orchestra
     selectedElement: input.selectedElement,
     forceGameMode: input.forceGameMode,
     preferredGameRuntime: input.preferredGameRuntime,
+    internalAssets: input.internalAssets,
   });
 
   const requirements = analyzeRequirements({

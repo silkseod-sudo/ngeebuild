@@ -115,6 +115,13 @@ import {
   loadOs3aCollections,
   searchOs3aAssets,
 } from './server/os3aGalleryEngine.ts';
+import { validate3DAssetBufferAsync } from './server/assetValidatorEngine.ts';
+import {
+  retrieveAssetsForGamePrompt,
+  type RetrievableAssetRecord,
+  type TargetGameRuntime,
+} from './server/assetRetrievalEngine.ts';
+import { generateAssetLibraryRuntimeModule } from './server/assetLibraryRuntime.ts';
 import { buildGameDirectorPlan, type GameDirectorPlan } from './server/gameDirector.ts';
 import {
   getAstraKnowledgeStats,
@@ -221,6 +228,7 @@ interface BuildRequestBody {
   history?: Array<{ role: 'user' | 'assistant'; content: string }>;
   gameMode?: boolean;
   preferredGameRuntime?: string;
+  internalAssets?: RetrievableAssetRecord[];
 }
 
 function extractTag(raw: string, tag: string): string {
@@ -1241,7 +1249,118 @@ async function startServer() {
       carViewer: generateCarViewerRuntimeModule(),
       gltfSampleLoader: generateGltfSampleLoaderModule(),
       os3aLoader: generateOs3aLoaderModule(),
+      assetLibraryRuntime: generateAssetLibraryRuntimeModule(),
     });
+  });
+
+  // --- NGEEVIBE 3D ASSET LIBRARY: PHASE 3 VALIDATOR API ---
+  app.post('/api/admin/3d-assets/validate', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk sebagai admin terlebih dahulu.' });
+      return;
+    }
+    const rl = checkRateLimit(`admin-3d-validate:${decoded.uid}`, 20);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Terlalu banyak permintaan validasi. Tunggu ${rl.retryAfterSec} detik.` });
+      return;
+    }
+
+    const rawFileName = typeof req.body?.fileName === 'string' ? req.body.fileName.trim() : 'model.glb';
+    const rawBase64 = typeof req.body?.base64 === 'string' ? req.body.base64.trim() : '';
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+
+    try {
+      if (rawBase64) {
+        if (rawBase64.length > 70 * 1024 * 1024) {
+          res.status(413).json({ error: 'Ukuran payload melebihi batas maksimum.' });
+          return;
+        }
+        const clean = rawBase64.replace(/^data:[^;]+;base64,/, '');
+        const buf = Buffer.from(clean, 'base64');
+        const report = await validate3DAssetBufferAsync(rawFileName, buf);
+        res.json({ ok: report.status !== 'failed', report });
+        return;
+      }
+
+      if (rawUrl) {
+        let parsedUrl: URL;
+        try {
+          parsedUrl = new URL(rawUrl);
+        } catch {
+          res.status(400).json({ error: 'URL model tidak valid.' });
+          return;
+        }
+        if (parsedUrl.protocol !== 'https:') {
+          res.status(400).json({ error: 'Hanya URL HTTPS yang diizinkan untuk validasi.' });
+          return;
+        }
+        const host = parsedUrl.hostname.toLowerCase();
+        if (
+          host === 'localhost' ||
+          host === '127.0.0.1' ||
+          host === '::1' ||
+          host.endsWith('.local') ||
+          /^10\./.test(host) ||
+          /^192\.168\./.test(host) ||
+          /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+          /^169\.254\./.test(host)
+        ) {
+          res.status(400).json({ error: 'Akses ke alamat IP internal tidak diizinkan.' });
+          return;
+        }
+
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 15000);
+        try {
+          const upstream = await fetch(parsedUrl.toString(), { signal: ctrl.signal });
+          if (!upstream.ok) {
+            res.status(502).json({ error: `Gagal mengunduh model (HTTP ${upstream.status}).` });
+            return;
+          }
+          const arr = await upstream.arrayBuffer();
+          if (arr.byteLength > 50 * 1024 * 1024) {
+            res.status(413).json({ error: 'Ukuran file melebihi batas maksimum 50MB.' });
+            return;
+          }
+          const report = await validate3DAssetBufferAsync(rawFileName, Buffer.from(arr));
+          res.json({ ok: report.status !== 'failed', report });
+          return;
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
+      res.status(400).json({ error: 'Sertakan base64 file atau URL HTTPS model 3D untuk divalidasi.' });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal memvalidasi model 3D.' });
+    }
+  });
+
+  // --- NGEEVIBE 3D ASSET LIBRARY: PHASE 4 AI BUILDER RETRIEVAL API ---
+  app.post('/api/game/assets/retrieve', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim().slice(0, 4000) : '';
+    if (!prompt) {
+      res.status(400).json({ error: 'Prompt kebutuhan asset wajib diisi.' });
+      return;
+    }
+    const rawRuntime = typeof req.body?.runtime === 'string' ? req.body.runtime : 'threejs-3d';
+    const runtime: TargetGameRuntime = (
+      ['threejs-3d', 'phaser-2d', 'pixijs-2d', 'canvas-2d', 'multi-runtime'] as const
+    ).includes(rawRuntime as TargetGameRuntime)
+      ? (rawRuntime as TargetGameRuntime)
+      : 'threejs-3d';
+    const catalog: RetrievableAssetRecord[] = Array.isArray(req.body?.catalog)
+      ? (req.body.catalog as RetrievableAssetRecord[]).slice(0, 500)
+      : [];
+
+    const manifest = retrieveAssetsForGamePrompt({ prompt, runtime, catalog });
+    res.json({ ok: true, manifest });
   });
 
   app.get('/api/game/assets/gltf-samples/summary', (_req, res) => {
@@ -2052,6 +2171,9 @@ async function startServer() {
         selectedElement: body.selectedElement ?? null,
         forceGameMode: body.gameMode === true,
         preferredGameRuntime,
+        internalAssets: Array.isArray(body.internalAssets)
+          ? (body.internalAssets as RetrievableAssetRecord[]).slice(0, 500)
+          : undefined,
         resumeFromCheckpoint: body.resumeFromCheckpoint === true,
         providerId,
         modelId,
@@ -2080,6 +2202,7 @@ async function startServer() {
           entryFile: plan.context.entryFile,
         },
         ...(plan.gamePlan ? { gamePlan: plan.gamePlan } : {}),
+        ...(plan.assetManifest ? { assetManifest: plan.assetManifest } : {}),
         ...(plan.engineeringPlan ? { engineeringPlan: plan.engineeringPlan } : {}),
         threeLayerArchitecture: plan.threeLayerArchitecture,
         optimizer: {

@@ -23,6 +23,12 @@ import {
   buildAstraCrossDomainGuidance,
   type AstraCrossDomainGuidance,
 } from './astraGameKnowledge.ts';
+import {
+  formatAssetManifestForAiBuilder,
+  retrieveAssetsForGamePrompt,
+  type AssetManifest,
+  type RetrievableAssetRecord,
+} from './assetRetrievalEngine.ts';
 
 export type TargetStack = 'react-ts' | 'static-web';
 
@@ -206,6 +212,7 @@ export interface OrchestrationPlan {
   planSteps: string[];
   systemInstruction: string;
   gamePlan?: GameDirectorPlan;
+  assetManifest?: AssetManifest;
   engineeringPlan?: EngineeringAutoPlan;
   astraReference?: AstraCrossDomainGuidance | null;
   threeLayerArchitecture: ThreeLayerArchitectureStatus;
@@ -586,6 +593,7 @@ export function orchestrateBuildRequest(params: {
   selectedElement?: { selector: string } | null;
   forceGameMode?: boolean;
   preferredGameRuntime?: GameRuntimePreference;
+  internalAssets?: RetrievableAssetRecord[];
 }): OrchestrationPlan {
   const context = analyzeProjectContext(params.currentFiles);
   const shouldUseGameDirector =
@@ -640,10 +648,34 @@ export function orchestrateBuildRequest(params: {
       `[unified-gamedev-suite] Track Game Dev aktif (${totalSkillsCount} skill game dev · web builder terpisah)`,
       '[three-layer] Layer 1 Builder -> Layer 2 Runtime -> Layer 3 QA/Judge/Auto-Repair aktif otomatis',
     ];
+    // Phase 4: Internal 3D Asset Library retrieval & manifest injection (never fabricates URLs)
+    const assetManifest =
+      Array.isArray(params.internalAssets)
+        ? retrieveAssetsForGamePrompt({
+            prompt: params.prompt,
+            runtime: gamePlan.runtimeMode,
+            catalog: params.internalAssets,
+          })
+        : undefined;
+    const manifestAddendum = assetManifest ? formatAssetManifestForAiBuilder(assetManifest) : '';
+    const runtimeIntegrationNote =
+      gamePlan.runtimeMode === 'threejs-3d' || gamePlan.runtimeMode === 'multi-runtime'
+        ? '\n\n[PHASE 5 RUNTIME INTEGRATION]: Saat memakai model 3D GLB/GLTF dari Asset Manifest internal, gunakan GLTFLoader + AnimationMixer (Idle/Walk/Run/Jump/Combat bila tersedia), Box3 collision bounds, transform roda untuk kendaraan, InstancedMesh/LOD/frustumCulled untuk performa, cache + progress + fallback procedural PBR bila gagal, dan dispose semua GPU resource saat unmount. Jangan mengubah sistem kontrol atau menambahkan UI baru untuk pengguna biasa.'
+        : '';
+
     const systemInstruction =
-      targetStack === 'static-web'
+      (targetStack === 'static-web'
         ? `${buildStaticWebSystemInstruction(specialists, context)}${buildStaticGameDirectorAddendum(gamePlan)}`
-        : buildGameDirectorSystemInstruction(gamePlan, context.stack !== 'empty');
+        : buildGameDirectorSystemInstruction(gamePlan, context.stack !== 'empty')) +
+      (manifestAddendum ? `\n\n${manifestAddendum}` : '') +
+      runtimeIntegrationNote;
+
+    if (assetManifest) {
+      planSteps.push(
+        `[asset-library] Phase 4 Manifest: ${assetManifest.resolvedAssets.length} cocok, ${assetManifest.missingAssets.length} fallback procedural, ${assetManifest.rejectedAssetIds.length} ditolak (failed/unsafe)`
+      );
+    }
+
     return {
       targetStack,
       stackReason,
@@ -652,6 +684,7 @@ export function orchestrateBuildRequest(params: {
       planSteps,
       systemInstruction,
       gamePlan,
+      ...(assetManifest ? { assetManifest } : {}),
       threeLayerArchitecture: {
         active: true,
         mode: 'auto',

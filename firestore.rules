@@ -612,6 +612,52 @@ service cloud.firestore {
       allow delete: if isValidId(configId) && isSuperAdmin();
     }
 
+    function isValidAdmin3DAssetSummary(s) {
+      return s is map &&
+        s.keys().hasOnly([
+          'meshCount', 'vertexCount', 'polygonCount', 'materialCount', 'textureCount',
+          'hasSkeleton', 'jointCount', 'animationClips', 'boundingBoxSize',
+          'warningsCount', 'errorsCount', 'missingDependenciesCount', 'validatedAt'
+        ]) &&
+        (!('meshCount' in s) || isNonNegativeNumber(s.meshCount)) &&
+        (!('vertexCount' in s) || isNonNegativeNumber(s.vertexCount)) &&
+        (!('polygonCount' in s) || isNonNegativeNumber(s.polygonCount)) &&
+        (!('materialCount' in s) || isNonNegativeNumber(s.materialCount)) &&
+        (!('textureCount' in s) || isNonNegativeNumber(s.textureCount)) &&
+        (!('hasSkeleton' in s) || s.hasSkeleton is bool) &&
+        (!('jointCount' in s) || isNonNegativeNumber(s.jointCount)) &&
+        (!('animationClips' in s) || (s.animationClips is list && s.animationClips.size() <= 50)) &&
+        (!('boundingBoxSize' in s) || s.boundingBoxSize == null || (s.boundingBoxSize is list && s.boundingBoxSize.size() == 3)) &&
+        (!('warningsCount' in s) || isNonNegativeNumber(s.warningsCount)) &&
+        (!('errorsCount' in s) || isNonNegativeNumber(s.errorsCount)) &&
+        (!('missingDependenciesCount' in s) || isNonNegativeNumber(s.missingDependenciesCount)) &&
+        (!('validatedAt' in s) || isNonNegativeNumber(s.validatedAt));
+    }
+
+    function isValidAdmin3DAsset(data) {
+      return data.keys().hasAll(['id', 'name', 'category', 'format', 'fileSize', 'fileUrl', 'validationStatus', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'description', 'category', 'source', 'license', 'attribution', 'format', 'fileSize', 'fileUrl', 'thumbnailUrl', 'tags', 'validationStatus', 'validationMessage', 'validationSummary', 'extractedFilesCount', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isBoundedString(data.name, 1, 120) &&
+        isOptionalBoundedString(data, 'description', 500) &&
+        data.category in ['character', 'vehicle', 'environment', 'prop', 'weapon', 'architecture'] &&
+        isOptionalBoundedString(data, 'source', 120) &&
+        isOptionalBoundedString(data, 'license', 80) &&
+        isOptionalBoundedString(data, 'attribution', 200) &&
+        data.format in ['glb', 'gltf', 'fbx', 'obj', 'zip'] &&
+        isNonNegativeNumber(data.fileSize) &&
+        isBoundedString(data.fileUrl, 1, 500) &&
+        isOptionalBoundedString(data, 'thumbnailUrl', 500) &&
+        data.tags is list &&
+        data.tags.size() <= 20 &&
+        data.validationStatus in ['pending', 'processing', 'valid', 'warning', 'failed', 'validated'] &&
+        isOptionalBoundedString(data, 'validationMessage', 500) &&
+        (!('validationSummary' in data) || isValidAdmin3DAssetSummary(data.validationSummary)) &&
+        (!('extractedFilesCount' in data) || isNonNegativeNumber(data.extractedFilesCount)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // QRIS Payment Orders (users can ONLY create pending/unfulfilled orders; only Admin can mark paid/fulfilled)
     match /payment_orders/{orderId} {
       allow get: if isValidId(orderId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
@@ -625,6 +671,13 @@ service cloud.firestore {
         (existing().userId == request.auth.uid && existing().status == 'pending' && incoming().status == 'expired' && incoming().fulfilled == false && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
       );
       allow delete: if isValidId(orderId) && isSuperAdmin();
+    }
+
+    // Admin 3D Asset Library (Admin only management, signed-in read)
+    match /admin_3d_assets/{assetId} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isValidId(assetId) && isAdmin() && isValidAdmin3DAsset(incoming());
+      allow delete: if isValidId(assetId) && isAdmin();
     }
   }
 }

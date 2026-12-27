@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowLeft,
   BarChart3,
+  Box,
   CheckCircle2,
   Coins,
   Copy,
@@ -41,6 +42,7 @@ import {
 import type { User } from 'firebase/auth';
 import type {
   ActivityLog,
+  Admin3DAsset,
   AdminPaymentConfigStatus,
   AiModel,
   AiUsageLog,
@@ -89,9 +91,11 @@ import {
   fetchPaymentConfiguration,
   fetchProjectsFromDb,
   fetchUsageLogs,
+  fetchAdmin3DAssets,
   safeIdToken,
 } from '../services/saasStore';
 import { formatRelativeTime } from '../utils/storage';
+import { AdminAssetLibraryView } from './AdminAssetLibraryView';
 
 type AdminSection =
   | 'overview'
@@ -105,7 +109,8 @@ type AdminSection =
   | 'analytics'
   | 'projects'
   | 'logs'
-  | 'settings';
+  | 'settings'
+  | 'asset_library';
 
 interface AdminDashboardProps {
   firebaseUser: User;
@@ -154,6 +159,7 @@ export function AdminDashboard({
   >([]);
   const [settings, setSettings] = useState<SystemSettings | null>(null);
   const [gatewayStatus, setGatewayStatus] = useState<GatewayStatusResponse | null>(null);
+  const [admin3DAssets, setAdmin3DAssets] = useState<Admin3DAsset[]>([]);
 
   // Filters & interactive forms
   const [userSearch, setUserSearch] = useState('');
@@ -239,7 +245,7 @@ export function AdminDashboard({
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [uList, catalog, configs, uLogs, txs, acts, projs, pkgs, orders, payCfg] = await Promise.all([
+      const [uList, catalog, configs, uLogs, txs, acts, projs, pkgs, orders, payCfg, assets3D] = await Promise.all([
         fetchAdminUsers(),
         fetchAiCatalog(),
         fetchApiConfigurations(),
@@ -250,6 +256,7 @@ export function AdminDashboard({
         fetchCreditPackages(true),
         fetchAllPaymentOrders(),
         fetchPaymentConfiguration(),
+        fetchAdmin3DAssets(),
       ]);
       setUsers(uList);
       setRoles(catalog.roles);
@@ -264,6 +271,7 @@ export function AdminDashboard({
       setCreditPackages(pkgs);
       setPaymentOrders(orders);
       setPaymentConfig(payCfg);
+      setAdmin3DAssets(assets3D);
 
       if (payCfg) {
         setPaymentForm((prev) => ({
@@ -884,6 +892,7 @@ export function AdminDashboard({
     { id: 'projects', label: 'Monitoring Proyek', icon: FolderKanban },
     { id: 'logs', label: 'Log Aktivitas', icon: ScrollText },
     { id: 'settings', label: 'Pengaturan Sistem', icon: Settings },
+    { id: 'asset_library', label: '3D Asset Library', icon: Box },
   ];
 
   // Hard guard for non-admin accounts
@@ -2706,6 +2715,16 @@ export function AdminDashboard({
                 </p>
               )}
             </form>
+          )}
+
+          {/* 3D ASSET LIBRARY */}
+          {section === 'asset_library' && (
+            <AdminAssetLibraryView
+              assets={admin3DAssets}
+              profile={profile}
+              onRefresh={loadAll}
+              notify={notify}
+            />
           )}
         </main>
       </div>

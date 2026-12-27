@@ -95,6 +95,16 @@ export interface ProjectVersion {
   changedFiles: string[];
 }
 
+export interface BuildCheckpointState {
+  status: 'idle' | 'partial' | 'failed' | 'completed' | 'in_progress';
+  currentStep?: string;
+  completedSteps?: string[];
+  progress?: number;
+}
+
+export type GameRuntimeDiagnostics = GameTelemetrySnapshot;
+export type GameSkillSummary = GameSkillRecord;
+
 export interface BuilderProject {
   id: string;
   ownerId?: string;
@@ -111,7 +121,9 @@ export interface BuilderProject {
   customDomain?: string;
   stack?: TargetStack;
   isGame?: boolean;
+  gameGenre?: string;
   gamePlan?: GameDirectorPlan;
+  buildCheckpoint?: BuildCheckpointState;
   lastQaReport?: GameQaReport;
 }
 
@@ -268,10 +280,14 @@ export interface GameDirectorPlan {
 
 export interface GameQaCheckItem {
   id: string;
-  step: number;
-  name: string;
+  step?: number;
+  name?: string;
+  label?: string;
   status: 'pass' | 'warn' | 'fail';
-  details: string;
+  passed?: boolean;
+  severity?: 'error' | 'warning' | 'info';
+  details?: string;
+  detail?: string;
   fixHint?: string;
 }
 
@@ -284,6 +300,7 @@ export interface GameQaReport {
   playwrightAvailable: boolean;
   bundleVerified: boolean;
   checks: GameQaCheckItem[];
+  defects?: string[];
   scorecard: Array<{
     id: string;
     label: string;
@@ -744,3 +761,112 @@ export function buildWhatsappUrl(raw?: string, message?: string): string | null 
   const text = (message || 'Halo CS NgeeVibe, saya butuh bantuan.').trim();
   return `https://wa.me/${normalized}?text=${encodeURIComponent(text)}`;
 }
+
+export type AssetCategory = 'character' | 'vehicle' | 'environment' | 'prop' | 'weapon' | 'architecture';
+export type AssetFormat = 'glb' | 'gltf' | 'fbx' | 'obj' | 'zip';
+export type ValidationStatus = 'pending' | 'processing' | 'valid' | 'warning' | 'failed' | 'validated';
+
+export interface AssetValidationReport {
+  status: 'pending' | 'processing' | 'valid' | 'warning' | 'failed';
+  format: string;
+  fileName: string;
+  fileIntegrity: boolean;
+  parsingOk: boolean;
+  fileSize: number;
+  meshCount: number;
+  vertexCount: number;
+  polygonCount: number;
+  materialCount: number;
+  textureCount: number;
+  hasSkeleton: boolean;
+  jointCount: number;
+  animationClips: string[];
+  boundingBox: {
+    min: [number, number, number];
+    max: [number, number, number];
+    size: [number, number, number];
+  } | null;
+  textures: Array<{
+    name: string;
+    uri?: string;
+    mimeType?: string;
+    embedded: boolean;
+    external: boolean;
+    status: 'ok' | 'missing' | 'warning';
+    note?: string;
+  }>;
+  materials: Array<{
+    name: string;
+    pbr: boolean;
+    roughness?: number;
+    metalness?: number;
+    alphaMode?: string;
+    doubleSided?: boolean;
+    hasBaseColorTexture?: boolean;
+    hasNormalTexture?: boolean;
+    status: 'ok' | 'warning';
+    note?: string;
+  }>;
+  externalReferences: Array<{
+    kind: 'buffer' | 'image' | 'material_lib' | 'unknown';
+    uri: string;
+    isDataUri: boolean;
+    isRemoteHttp: boolean;
+    isUnsafePath: boolean;
+    resolvedInArchive?: boolean;
+    status: 'ok' | 'warning' | 'missing';
+  }>;
+  missingDependencies: string[];
+  warnings: string[];
+  errors: string[];
+  checks: {
+    fileIntegrity: boolean;
+    parsing: boolean;
+    externalReferences: boolean;
+    textures: boolean;
+    materials: boolean;
+    geometry: boolean;
+    dependencies: boolean;
+  };
+  validatedAt: number;
+}
+
+export interface Admin3DAssetSummaryMetrics {
+  meshCount: number;
+  vertexCount: number;
+  polygonCount: number;
+  materialCount: number;
+  textureCount: number;
+  hasSkeleton: boolean;
+  jointCount: number;
+  animationClips: string[];
+  boundingBoxSize?: [number, number, number] | null;
+  warningsCount: number;
+  errorsCount: number;
+  missingDependenciesCount: number;
+  validatedAt: number;
+}
+
+export interface Admin3DAsset {
+  id: string;
+  name: string;
+  description: string;
+  category: AssetCategory;
+  source: string;
+  license: string;
+  attribution: string;
+  format: AssetFormat;
+  fileSize: number;
+  fileUrl: string;
+  thumbnailUrl?: string;
+  tags: string[];
+  validationStatus: ValidationStatus;
+  validationMessage?: string;
+  validationSummary?: Admin3DAssetSummaryMetrics;
+  validationReport?: AssetValidationReport;
+  extractedFilesCount?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+

@@ -356,6 +356,32 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "userId", "userName", "orderType", "targetId", "targetName", "amountIdr", "creditsToGrant", "paymentMethod", "provider", "status", "fulfilled", "expiresAt", "createdAt", "updatedAt"]
+    },
+    "Admin3DAsset": {
+      "title": "Admin3DAsset",
+      "description": "Admin managed 3D asset record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 500 },
+        "category": { "type": "string", "enum": ["character", "vehicle", "environment", "prop", "weapon", "architecture"] },
+        "source": { "type": "string", "maxLength": 120 },
+        "license": { "type": "string", "maxLength": 80 },
+        "attribution": { "type": "string", "maxLength": 200 },
+        "format": { "type": "string", "enum": ["glb", "gltf", "fbx", "obj", "zip"] },
+        "fileSize": { "type": "number" },
+        "fileUrl": { "type": "string", "maxLength": 500 },
+        "thumbnailUrl": { "type": "string", "maxLength": 500 },
+        "tags": { "type": "array" },
+        "validationStatus": { "type": "string", "enum": ["pending", "processing", "valid", "warning", "failed", "validated"] },
+        "validationMessage": { "type": "string", "maxLength": 500 },
+        "validationSummary": { "type": "object" },
+        "extractedFilesCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "category", "format", "fileSize", "fileUrl", "validationStatus", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -380,6 +406,7 @@
     "/system_settings/{settingId}": { "schema": { "$ref": "#/entities/SystemSettings" }, "description": "Global system settings." },
     "/credit_packages/{packageId}": { "schema": { "$ref": "#/entities/CreditPackage" }, "description": "Credit top-up packages priced in IDR." },
     "/payment_configurations/{configId}": { "schema": { "$ref": "#/entities/PaymentConfiguration" }, "description": "Non-secret QRIS payment gateway settings." },
-    "/payment_orders/{orderId}": { "schema": { "$ref": "#/entities/PaymentOrder" }, "description": "QRIS payment invoices for subscriptions and top-ups." }
+    "/payment_orders/{orderId}": { "schema": { "$ref": "#/entities/PaymentOrder" }, "description": "QRIS payment invoices for subscriptions and top-ups." },
+    "/admin_3d_assets/{assetId}": { "schema": { "$ref": "#/entities/Admin3DAsset" }, "description": "Admin managed 3D assets." }
   }
 }
