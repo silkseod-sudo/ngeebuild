@@ -87,57 +87,57 @@ export default function AssetLibraryView({ onSelectForPrompt }: AssetLibraryView
   };
 
   return (
-    <div className="h-[calc(100vh-64px)] w-full overflow-y-auto bg-slate-950 p-6">
-      <div className="max-w-7xl mx-auto space-y-6">
+    <div className="h-[calc(100dvh-64px)] w-full overflow-y-auto bg-slate-950 p-4 sm:p-6">
+      <div className="max-w-7xl mx-auto space-y-5 sm:space-y-6">
         {/* Header & Controls */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 border-b border-slate-800">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="p-2 bg-sky-500/10 text-sky-400 rounded-xl border border-sky-500/20">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-5 sm:pb-6 border-b border-slate-800">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="p-2 bg-sky-500/10 text-sky-400 rounded-xl border border-sky-500/20 shrink-0">
                 <Box className="w-5 h-5" />
               </span>
-              <h1 className="text-xl font-bold text-slate-100">3D Asset Library</h1>
-              <span className="text-xs bg-slate-800 text-slate-300 px-2.5 py-0.5 rounded-full font-mono">
+              <h1 className="text-lg sm:text-xl font-bold text-slate-100">3D Asset Library</h1>
+              <span className="text-[11px] sm:text-xs bg-slate-800 text-slate-300 px-2.5 py-0.5 rounded-full font-mono whitespace-nowrap">
                 {totalCount} Aset Tersedia
               </span>
             </div>
-            <p className="text-xs text-slate-400 mt-1">
+            <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
               Koleksi model 3D CC0-1.0 terverifikasi siap pakai untuk game Three.js, visualisasi, dan AI Playground builder.
             </p>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 w-full md:w-auto">
             <button
               type="button"
               onClick={() => setShowValidatorModal(true)}
-              className="flex items-center gap-1.5 px-3 py-2 bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 rounded-xl text-xs font-medium transition-colors cursor-pointer"
+              className="flex items-center justify-center gap-1.5 w-full md:w-auto px-3.5 py-2.5 sm:py-2 bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 rounded-xl text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
             >
-              <ShieldCheck className="w-4 h-4 text-emerald-400" />
+              <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
               <span>Validasi Model Eksternal</span>
             </button>
           </div>
         </div>
 
         {/* Filter bar & Search */}
-        <div className="flex flex-col sm:flex-row gap-3">
-          <div className="relative flex-1">
+        <div className="flex flex-col lg:flex-row gap-3">
+          <div className="relative flex-1 min-w-0">
             <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Cari model 3D (misal: car, fighter, human, tree, robot)..."
-              className="w-full pl-9 pr-4 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-100 placeholder:text-slate-500 outline-none focus:border-sky-500 transition-colors"
+              className="w-full pl-9 pr-4 py-2.5 sm:py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs sm:text-sm text-slate-100 placeholder:text-slate-500 outline-none focus:border-sky-500 transition-colors"
             />
           </div>
 
-          <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+          <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar -mx-1 px-1">
             {CATEGORIES.map((c) => (
               <button
                 key={c.id}
                 type="button"
                 onClick={() => setSelectedCategory(c.id)}
-                className={`text-xs px-3 py-2 rounded-xl shrink-0 font-medium transition-all cursor-pointer ${
+                className={`text-xs px-3 py-2 rounded-xl shrink-0 font-medium transition-all cursor-pointer whitespace-nowrap ${
                   selectedCategory === c.id
                     ? 'bg-sky-500 text-slate-950 font-semibold shadow-md shadow-sky-500/20'
                     : 'bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800'
@@ -161,7 +161,7 @@ export default function AssetLibraryView({ onSelectForPrompt }: AssetLibraryView
             <p className="text-sm font-medium">Tidak ada model yang cocok dengan pencarian Anda.</p>
           </div>
         ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4">
             {models.map((m) => (
               <div
                 key={m.slug}

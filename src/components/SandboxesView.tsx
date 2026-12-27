@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Layers, Play, Code, Eye, RefreshCw, FolderGit2, Check } from 'lucide-react';
+import { Layers, Play, Code, Eye, RefreshCw, FolderGit2, Check, ArrowLeft } from 'lucide-react';
 import type { SandboxRecord } from '../types';
 
 interface SandboxesViewProps {
@@ -46,9 +46,13 @@ export default function SandboxesView({ onRunInPlayground }: SandboxesViewProps)
   };
 
   return (
-    <div className="h-[calc(100vh-64px)] w-full overflow-hidden bg-slate-950 flex flex-col md:flex-row">
-      {/* Left List */}
-      <div className="w-full md:w-96 border-r border-slate-800 bg-slate-950/90 flex flex-col h-full shrink-0">
+    <div className="h-[calc(100dvh-64px)] w-full overflow-hidden bg-slate-950 flex flex-col md:flex-row">
+      {/* Left List (hidden on mobile when a sandbox is selected) */}
+      <div
+        className={`w-full md:w-80 lg:w-96 border-b md:border-b-0 md:border-r border-slate-800 bg-slate-950/90 flex-col h-full shrink-0 ${
+          selectedSandbox ? 'hidden md:flex' : 'flex'
+        }`}
+      >
         <div className="p-4 border-b border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Layers className="w-5 h-5 text-sky-400" />
@@ -99,18 +103,30 @@ export default function SandboxesView({ onRunInPlayground }: SandboxesViewProps)
       </div>
 
       {/* Right File & Preview Inspector */}
-      <div className="flex-1 flex flex-col h-full bg-slate-900/50 overflow-hidden">
+      <div
+        className={`flex-1 flex-col h-full min-w-0 bg-slate-900/50 overflow-hidden ${
+          selectedSandbox ? 'flex' : 'hidden md:flex'
+        }`}
+      >
         {selectedSandbox ? (
           <>
             {/* Header */}
-            <div className="h-12 border-b border-slate-800 px-4 flex items-center justify-between bg-slate-950/80">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold text-slate-200">{selectedSandbox.title}</span>
-                <span className="text-slate-600">/</span>
-                <span className="text-xs font-mono text-sky-400">{selectedFile}</span>
+            <div className="min-h-12 border-b border-slate-800 px-3 sm:px-4 py-2 flex items-center justify-between gap-2 bg-slate-950/80">
+              <div className="flex items-center gap-2 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setSelectedSandbox(null)}
+                  aria-label="Kembali ke daftar sandbox"
+                  className="md:hidden p-1.5 -ml-1 rounded-lg bg-slate-900 border border-slate-800 text-slate-300 hover:text-white shrink-0 cursor-pointer"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                </button>
+                <span className="text-xs font-semibold text-slate-200 truncate">{selectedSandbox.title}</span>
+                <span className="text-slate-600 hidden sm:inline">/</span>
+                <span className="text-xs font-mono text-sky-400 truncate hidden sm:inline">{selectedFile}</span>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 shrink-0">
                 {onRunInPlayground && (
                   <button
                     type="button"
@@ -118,10 +134,11 @@ export default function SandboxesView({ onRunInPlayground }: SandboxesViewProps)
                       const code = sandboxFiles['index.html'] || sandboxFiles['src/App.tsx'] || '';
                       onRunInPlayground(code);
                     }}
-                    className="flex items-center gap-1.5 px-3 py-1.5 bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs rounded-lg transition-colors cursor-pointer"
+                    className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                   >
-                    <Play className="w-3.5 h-3.5" />
-                    Buka di Playground
+                    <Play className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden sm:inline">Buka di Playground</span>
+                    <span className="sm:hidden">Buka</span>
                   </button>
                 )}
               </div>

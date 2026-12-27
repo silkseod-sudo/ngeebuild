@@ -681,7 +681,7 @@ Silakan pilih templat cepat atau ketik instruksi spesifik Anda di bawah!`,
         ];
 
   return (
-    <div className="flex flex-col md:flex-row h-[calc(100vh-64px)] w-full overflow-hidden bg-slate-950 text-slate-100">
+    <div className="flex flex-col md:flex-row h-[calc(100dvh-64px)] w-full overflow-hidden bg-slate-950 text-slate-100">
       {/* Hidden photo upload input for direct chat attachment */}
       <input
         ref={chatPhotoInputRef}

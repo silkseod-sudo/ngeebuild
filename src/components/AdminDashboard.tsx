@@ -17,9 +17,21 @@ interface AdminDashboardProps {
   currentUser: UserProfile;
 }
 
+type AdminTab = 'models' | 'rbac' | 'security';
+const ADMIN_TAB_ORDER: AdminTab[] = ['models', 'rbac', 'security'];
+
 export default function AdminDashboard({ currentUser }: AdminDashboardProps) {
   const initialConfig = loadRuntimeConfig();
-  const [activeTab, setActiveTab] = useState<'models' | 'rbac' | 'security'>('models');
+  const [activeTab, setActiveTabState] = useState<AdminTab>('models');
+  const [tabDirection, setTabDirection] = useState<'right' | 'left' | 'up'>('up');
+
+  const setActiveTab = (nextTab: AdminTab) => {
+    if (activeTab === nextTab) return;
+    const prevIdx = ADMIN_TAB_ORDER.indexOf(activeTab);
+    const nextIdx = ADMIN_TAB_ORDER.indexOf(nextTab);
+    setTabDirection(nextIdx > prevIdx ? 'right' : 'left');
+    setActiveTabState(nextTab);
+  };
   const [geminiModel, setGeminiModel] = useState(initialConfig.defaultModel);
   const [streaming, setStreaming] = useState(initialConfig.streamingEnabled);
   const [timeoutSec, setTimeoutSec] = useState(initialConfig.timeoutSec);
@@ -42,18 +54,18 @@ export default function AdminDashboard({ currentUser }: AdminDashboardProps) {
   };
 
   return (
-    <div className="h-[calc(100vh-64px)] w-full overflow-y-auto bg-slate-950 p-6">
-      <div className="max-w-6xl mx-auto space-y-6">
+    <div className="h-[calc(100dvh-64px)] w-full overflow-y-auto bg-slate-950 p-4 sm:p-6">
+      <div className="max-w-6xl mx-auto space-y-5 sm:space-y-6">
         {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-6 border-b border-slate-800 gap-4">
-          <div className="flex items-center gap-3">
-            <span className="p-2.5 bg-rose-500/10 text-rose-400 rounded-xl border border-rose-500/20">
-              <ShieldAlert className="w-6 h-6" />
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-5 sm:pb-6 border-b border-slate-800 gap-4">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <span className="p-2 sm:p-2.5 bg-rose-500/10 text-rose-400 rounded-xl border border-rose-500/20 shrink-0">
+              <ShieldAlert className="w-5 h-5 sm:w-6 sm:h-6" />
             </span>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-xl font-bold text-slate-100">NgeeBuild Admin Suite</h1>
-                <span className="text-[11px] bg-rose-500/20 text-rose-300 border border-rose-500/30 px-2 py-0.5 rounded font-mono uppercase font-semibold">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-lg sm:text-xl font-bold text-slate-100">NgeeBuild Admin Suite</h1>
+                <span className="text-[10px] sm:text-[11px] bg-rose-500/20 text-rose-300 border border-rose-500/30 px-2 py-0.5 rounded font-mono uppercase font-semibold break-all">
                   SUPER ADMIN: {currentUser.email}
                 </span>
               </div>
@@ -63,13 +75,13 @@ export default function AdminDashboard({ currentUser }: AdminDashboardProps) {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 w-full sm:w-auto">
             <button
               type="button"
               onClick={handleSaveSettings}
-              className="flex items-center gap-1.5 px-4 py-2 bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold rounded-xl text-xs transition-colors cursor-pointer"
+              className="flex items-center justify-center gap-1.5 w-full sm:w-auto px-4 py-2.5 sm:py-2 bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold rounded-xl text-xs transition-colors cursor-pointer"
             >
-              <Save className="w-4 h-4" />
+              <Save className="w-4 h-4 shrink-0" />
               <span>Simpan Perubahan</span>
             </button>
           </div>
@@ -77,51 +89,61 @@ export default function AdminDashboard({ currentUser }: AdminDashboardProps) {
 
         {savedStatus && (
           <div className="p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-xl text-xs text-emerald-300 flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4" />
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
             <span>{savedStatus}</span>
           </div>
         )}
 
         {/* Subtabs */}
-        <div className="flex border-b border-slate-800 gap-6">
+        <div className="flex border-b border-slate-800 gap-4 sm:gap-6 overflow-x-auto no-scrollbar">
           <button
             type="button"
             onClick={() => setActiveTab('models')}
-            className={`pb-3 text-xs font-semibold flex items-center gap-2 border-b-2 transition-all cursor-pointer ${
+            className={`pb-3 text-xs font-semibold flex items-center gap-2 border-b-2 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === 'models'
                 ? 'border-sky-500 text-sky-400'
                 : 'border-transparent text-slate-400 hover:text-slate-200'
             }`}
           >
-            <Cpu className="w-4 h-4" />
+            <Cpu className="w-4 h-4 shrink-0" />
             Gateway Model AI
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('rbac')}
-            className={`pb-3 text-xs font-semibold flex items-center gap-2 border-b-2 transition-all cursor-pointer ${
+            className={`pb-3 text-xs font-semibold flex items-center gap-2 border-b-2 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === 'rbac'
                 ? 'border-sky-500 text-sky-400'
                 : 'border-transparent text-slate-400 hover:text-slate-200'
             }`}
           >
-            <Users className="w-4 h-4" />
+            <Users className="w-4 h-4 shrink-0" />
             RBAC & User Roles
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('security')}
-            className={`pb-3 text-xs font-semibold flex items-center gap-2 border-b-2 transition-all cursor-pointer ${
+            className={`pb-3 text-xs font-semibold flex items-center gap-2 border-b-2 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === 'security'
                 ? 'border-sky-500 text-sky-400'
                 : 'border-transparent text-slate-400 hover:text-slate-200'
             }`}
           >
-            <Database className="w-4 h-4" />
+            <Database className="w-4 h-4 shrink-0" />
             Firestore Security Rules
           </button>
         </div>
 
+        <div
+          key={activeTab}
+          className={
+            tabDirection === 'right'
+              ? 'tab-transition-right'
+              : tabDirection === 'left'
+              ? 'tab-transition-left'
+              : 'tab-transition-up'
+          }
+        >
         {/* TAB 1: Models */}
         {activeTab === 'models' && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -281,6 +303,7 @@ export default function AdminDashboard({ currentUser }: AdminDashboardProps) {
             </div>
           </div>
         )}
+        </div>
       </div>
     </div>
   );

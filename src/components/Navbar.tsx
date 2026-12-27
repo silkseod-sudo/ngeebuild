@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useLayoutEffect } from 'react';
 import {
   Sparkles,
   MessageSquareCode,
@@ -30,6 +30,13 @@ export default function Navbar({
   onLogout,
 }: NavbarProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const navRef = useRef<HTMLElement | null>(null);
+  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const [indicator, setIndicator] = useState<{ left: number; width: number; ready: boolean }>({
+    left: 0,
+    width: 0,
+    ready: false,
+  });
   const isSuperAdmin = currentUser.role === 'super_admin' || currentUser.email === 'ezzaheni@gmail.com';
   const isAdmin = isSuperAdmin || currentUser.role === 'admin';
 
@@ -55,6 +62,22 @@ export default function Navbar({
     { id: 'assets' as const, label: 'Pustaka Aset 3D', icon: Box },
     ...(isAdmin ? [{ id: 'admin' as const, label: 'Panel Admin', icon: ShieldAlert }] : []),
   ];
+
+  useLayoutEffect(() => {
+    const updateIndicator = () => {
+      const btn = tabRefs.current[activeTab];
+      const nav = navRef.current;
+      if (!btn || !nav) return;
+      setIndicator({
+        left: btn.offsetLeft,
+        width: btn.offsetWidth,
+        ready: true,
+      });
+    };
+    updateIndicator();
+    window.addEventListener('resize', updateIndicator);
+    return () => window.removeEventListener('resize', updateIndicator);
+  }, [activeTab, isAdmin]);
 
   const handleSelectTab = (tab: 'home' | 'studio' | 'sandboxes' | 'assets' | 'admin') => {
     setActiveTab(tab);
@@ -86,7 +109,21 @@ export default function Navbar({
           </div>
 
           {/* Desktop Navigation Tabs */}
-          <nav className="hidden lg:flex items-center gap-1 ml-2">
+          <nav ref={navRef} className="hidden lg:flex items-center gap-1 ml-2 relative">
+            {indicator.ready && (
+              <span
+                aria-hidden="true"
+                className={`absolute top-0 bottom-0 rounded-xl border pointer-events-none transition-[transform,width,background-color,border-color] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                  activeTab === 'admin'
+                    ? 'bg-rose-500/15 border-rose-500/30 shadow-sm'
+                    : 'bg-sky-500/15 border-sky-500/30 shadow-sm'
+                }`}
+                style={{
+                  transform: `translate3d(${indicator.left}px, 0, 0)`,
+                  width: `${indicator.width}px`,
+                }}
+              />
+            )}
             {navItems.map((item) => {
               const Icon = item.icon;
               const isActive = activeTab === item.id;
@@ -94,16 +131,19 @@ export default function Navbar({
               return (
                 <button
                   key={item.id}
+                  ref={(el) => {
+                    tabRefs.current[item.id] = el;
+                  }}
                   type="button"
                   onClick={() => handleSelectTab(item.id)}
-                  className={`flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+                  className={`relative z-10 flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs sm:text-sm font-semibold border border-transparent transition-colors duration-200 cursor-pointer ${
                     isActive
                       ? isItemAdmin
-                        ? 'bg-rose-500/15 text-rose-400 border border-rose-500/30 shadow-sm'
-                        : 'bg-sky-500/15 text-sky-400 border border-sky-500/30 shadow-sm'
+                        ? 'text-rose-400'
+                        : 'text-sky-400'
                       : isItemAdmin
-                      ? 'text-rose-400/70 hover:text-rose-300 hover:bg-slate-900'
-                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
+                      ? 'text-rose-400/70 hover:text-rose-300 hover:bg-slate-900/70'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/70'
                   }`}
                 >
                   <Icon className="w-4 h-4" />

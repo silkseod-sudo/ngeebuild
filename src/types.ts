@@ -103,3 +103,71 @@ export interface Model3DItem {
   license?: string;
   source?: string;
 }
+
+export type ProjectFileMap = Record<string, string>;
+
+export interface ProjectVersion {
+  id: string;
+  label: string;
+  prompt?: string;
+  files: ProjectFileMap;
+  createdAt: number;
+}
+
+export interface BuilderProject {
+  id: string;
+  name: string;
+  description?: string;
+  files: ProjectFileMap;
+  versions: ProjectVersion[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ChatAttachment {
+  name: string;
+  mimeType: string;
+  dataUrl: string;
+}
+
+export interface CreditBalance {
+  userId?: string;
+  balance: number;
+  totalGranted?: number;
+  totalUsed?: number;
+  updatedAt?: number;
+}
+
+export type LegalSection = 'terms' | 'privacy' | 'refund' | 'security';
+
+export const DEFAULT_SUPPORT_WHATSAPP = '08212465484';
+export const DEFAULT_SUPPORT_HOURS = 'Senin – Minggu, 09.00 – 21.00 WIB';
+
+export function normalizeWhatsappNumber(raw: string): string {
+  const digits = (raw || '').replace(/\D+/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('62')) return digits;
+  if (digits.startsWith('0')) return `62${digits.slice(1)}`;
+  return `62${digits}`;
+}
+
+export function formatWhatsappDisplay(raw: string): string {
+  const normalized = normalizeWhatsappNumber(raw);
+  if (!normalized || normalized.length < 9) return '';
+  const local = normalized.startsWith('62') ? normalized.slice(2) : normalized;
+  const p1 = local.slice(0, 3);
+  const p2 = local.slice(3, 7);
+  const p3 = local.slice(7);
+  return `+62 ${[p1, p2, p3].filter(Boolean).join('-')}`;
+}
+
+export function buildWhatsappUrl(raw: string, message?: string): string | null {
+  const normalized = normalizeWhatsappNumber(raw);
+  if (!normalized || normalized.length < 9) return null;
+  const base = `https://wa.me/${normalized}`;
+  if (message && message.trim()) {
+    return `${base}?text=${encodeURIComponent(message.trim())}`;
+  }
+  return base;
+}
+
