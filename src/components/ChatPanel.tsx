@@ -9,16 +9,20 @@ import {
   ChevronUp,
   ClipboardCheck,
   Crosshair,
+  File,
   FileCode2,
+  FileText,
   Gamepad2,
   Globe,
   History,
-  ImagePlus,
+  Image as ImageIcon,
   Layers,
   Loader2,
+  Paperclip,
   PencilLine,
   Play,
   RefreshCw,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Wrench,
@@ -28,6 +32,7 @@ import type {
   AiModel,
   BuildProcessStep,
   ChatAttachment,
+  ChatAttachmentKind,
   ChatMessage,
   LongPromptSession,
   RuntimeLogEntry,
@@ -38,6 +43,58 @@ import type {
   UserRole,
 } from '../types';
 import { canUserAccessModel } from '../types';
+
+const DOC_EXT_REGEX = /\.(pdf|txt|md|markdown|csv|tsv|json|xml|ya?ml|doc|docx|rtf|log|odt)$/i;
+const TEXT_READABLE_EXT_REGEX =
+  /\.(txt|md|markdown|csv|tsv|json|xml|ya?ml|log|js|jsx|mjs|cjs|ts|tsx|html?|css|scss|sass|less|py|rb|php|go|rs|java|kt|c|cpp|h|hpp|cs|sql|sh|bash|zsh|toml|ini|conf|cfg|env\.example|svg|graphql|gql|prisma|dockerfile|gitignore)$/i;
+const CODE_EXT_REGEX =
+  /\.(js|jsx|mjs|cjs|ts|tsx|html?|css|scss|sass|less|py|rb|php|go|rs|java|kt|c|cpp|h|hpp|cs|sql|sh|bash|zsh|toml|ini|json|xml|ya?ml|svg|graphql|gql|prisma)$/i;
+
+function formatAttachmentSize(bytes?: number): string {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function classifyAttachment(file: File): ChatAttachmentKind {
+  if (file.type.startsWith('image/')) return 'image';
+  if (
+    file.type === 'application/pdf' ||
+    file.type.includes('wordprocessingml') ||
+    file.type === 'application/msword' ||
+    file.type === 'application/rtf' ||
+    DOC_EXT_REGEX.test(file.name)
+  ) {
+    return 'document';
+  }
+  return 'file';
+}
+
+function isTextReadableFile(file: File): boolean {
+  if (file.type.startsWith('text/')) return true;
+  if (
+    file.type === 'application/json' ||
+    file.type === 'application/xml' ||
+    file.type === 'application/javascript' ||
+    file.type === 'image/svg+xml'
+  ) {
+    return true;
+  }
+  return TEXT_READABLE_EXT_REGEX.test(file.name);
+}
+
+function isImageAttachment(att: ChatAttachment): boolean {
+  return (att.kind === 'image' || att.mimeType.startsWith('image/')) && att.dataUrl.startsWith('data:image/');
+}
+
+function renderAttachmentIcon(att: ChatAttachment, className = 'w-4 h-4') {
+  if (CODE_EXT_REGEX.test(att.name)) return <FileCode2 className={`${className} text-blue-600 dark:text-cyan-400 shrink-0`} />;
+  if (att.kind === 'document' || DOC_EXT_REGEX.test(att.name) || att.mimeType === 'application/pdf') {
+    return <FileText className={`${className} text-amber-600 dark:text-amber-400 shrink-0`} />;
+  }
+  return <File className={`${className} text-slate-500 dark:text-slate-400 shrink-0`} />;
+}
 
 interface ChatPanelProps {
   messages: ChatMessage[];
@@ -203,10 +260,16 @@ export function ChatPanel({
   const [revisionDraft, setRevisionDraft] = useState('');
   const [reviewDrafts, setReviewDrafts] = useState<Record<string, Record<string, string>>>({});
   const [suggestionsOpen, setSuggestionsOpen] = useState(true);
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const wasGeneratingRef = useRef(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const docInputRef = useRef<HTMLInputElement>(null);
+  const anyFileInputRef = useRef<HTMLInputElement>(null);
+  const attachMenuRef = useRef<HTMLDivElement>(null);
+  const modeMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -226,25 +289,85 @@ export function ChatPanel({
     }
   }, [selectedElement]);
 
+  // Close composer popovers on outside click or Escape
+  useEffect(() => {
+    if (!attachMenuOpen && !modeMenuOpen) return;
+    const handlePointerDown = (ev: MouseEvent) => {
+      const target = ev.target as Node;
+      if (attachMenuOpen && attachMenuRef.current && !attachMenuRef.current.contains(target)) {
+        setAttachMenuOpen(false);
+      }
+      if (modeMenuOpen && modeMenuRef.current && !modeMenuRef.current.contains(target)) {
+        setModeMenuOpen(false);
+      }
+    };
+    const handleKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setAttachMenuOpen(false);
+        setModeMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [attachMenuOpen, modeMenuOpen]);
+
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      setInputError('Hanya gambar PNG, JPG, atau WebP yang didukung.');
+    setAttachMenuOpen(false);
+    const maxBytes = 5 * 1024 * 1024;
+    if (file.size > maxBytes) {
+      setInputError('Ukuran file maksimal 5 MB.');
+      e.target.value = '';
       return;
     }
-    if (file.size > 5 * 1024 * 1024) {
-      setInputError('Ukuran gambar harus kurang dari 5 MB.');
-      return;
-    }
+
+    const kind = classifyAttachment(file);
+    const mimeType = file.type || (kind === 'document' ? 'application/octet-stream' : 'text/plain');
     setInputError('');
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setAttachment({ name: file.name, mimeType: file.type, dataUrl: reader.result });
-      }
-    };
-    reader.readAsDataURL(file);
+
+    if (kind === 'image') {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          setAttachment({
+            name: file.name,
+            mimeType,
+            dataUrl: reader.result,
+            kind: 'image',
+            size: file.size,
+          });
+        }
+      };
+      reader.readAsDataURL(file);
+    } else if (isTextReadableFile(file)) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const rawText = typeof reader.result === 'string' ? reader.result : '';
+        const textContent = rawText.slice(0, 120_000);
+        setAttachment({
+          name: file.name,
+          mimeType,
+          dataUrl: '',
+          kind,
+          size: file.size,
+          textContent,
+        });
+      };
+      reader.readAsText(file);
+    } else {
+      setAttachment({
+        name: file.name,
+        mimeType,
+        dataUrl: '',
+        kind,
+        size: file.size,
+      });
+    }
     e.target.value = '';
   };
 
@@ -301,7 +424,7 @@ export function ChatPanel({
               Mulai membangun
             </p>
             <p className="mt-1.5 text-xs leading-relaxed">
-              Jelaskan apa yang ingin Anda buat atau ubah. Lampirkan sketsa atau klik Inspeksi di pratinjau untuk memilih elemen tertentu.
+              Jelaskan apa yang ingin Anda buat atau ubah. Sisipkan foto, file, atau dokumen, atau klik Inspeksi di pratinjau untuk memilih elemen tertentu.
             </p>
           </div>
         )}
@@ -320,13 +443,28 @@ export function ChatPanel({
                     Permintaan perbaikan error
                   </div>
                 )}
-                {msg.attachment && (
-                  <img
-                    src={msg.attachment.dataUrl}
-                    alt={msg.attachment.name}
-                    className="w-28 h-20 object-cover rounded-lg border border-slate-200 dark:border-slate-700"
-                  />
-                )}
+                {msg.attachment &&
+                  (isImageAttachment(msg.attachment) ? (
+                    <img
+                      src={msg.attachment.dataUrl}
+                      alt={msg.attachment.name}
+                      className="w-28 h-20 object-cover rounded-lg border border-slate-200 dark:border-slate-700"
+                    />
+                  ) : (
+                    <div className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-xs max-w-[90%]">
+                      {renderAttachmentIcon(msg.attachment, 'w-4 h-4')}
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-medium text-slate-800 dark:text-slate-100 truncate">
+                          {msg.attachment.name}
+                        </p>
+                        {formatAttachmentSize(msg.attachment.size) && (
+                          <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                            {formatAttachmentSize(msg.attachment.size)}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  ))}
                 <div className="bg-slate-900 dark:bg-slate-800 text-white text-sm leading-relaxed px-3.5 py-2.5 rounded-2xl rounded-br-md max-w-[92%] whitespace-pre-wrap break-words">
                   {msg.content}
                 </div>
@@ -425,6 +563,11 @@ export function ChatPanel({
                               key={q.id}
                               className="rounded-lg border border-slate-200/90 dark:border-slate-700/80 bg-white/90 dark:bg-[#0b101b] p-2.5 space-y-2"
                             >
+                              {q.missingAspect && (
+                                <p className="text-[10px] font-semibold uppercase tracking-wide text-blue-600/80 dark:text-cyan-400/80 leading-none">
+                                  Belum ada di prompt · {q.missingAspect}
+                                </p>
+                              )}
                               <p className="text-xs font-medium text-slate-800 dark:text-slate-100 leading-snug">
                                 <span className="text-blue-600 dark:text-cyan-400 font-semibold mr-1.5">
                                   {qIdx + 1}.
@@ -1184,15 +1327,29 @@ export function ChatPanel({
         )}
 
         {attachment && (
-          <div className="mb-2 inline-flex items-center gap-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-1 pr-2">
-            <img src={attachment.dataUrl} alt={attachment.name} className="w-7 h-7 rounded object-cover" />
-            <span className="text-[11px] text-slate-700 dark:text-slate-200 max-w-[160px] truncate">
-              {attachment.name}
-            </span>
+          <div className="mb-2 inline-flex items-center gap-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-1.5 pr-2 max-w-full">
+            {isImageAttachment(attachment) ? (
+              <img src={attachment.dataUrl} alt={attachment.name} className="w-7 h-7 rounded object-cover shrink-0" />
+            ) : (
+              <div className="w-7 h-7 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
+                {renderAttachmentIcon(attachment, 'w-3.5 h-3.5')}
+              </div>
+            )}
+            <div className="min-w-0">
+              <div className="text-[11px] font-medium text-slate-700 dark:text-slate-200 max-w-[180px] truncate">
+                {attachment.name}
+              </div>
+              {formatAttachmentSize(attachment.size) && (
+                <div className="text-[10px] text-slate-400 leading-none">
+                  {formatAttachmentSize(attachment.size)}
+                  {attachment.textContent ? ' · teks dibaca' : ''}
+                </div>
+              )}
+            </div>
             <button
               type="button"
               onClick={() => setAttachment(null)}
-              className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer shrink-0"
               aria-label="Hapus lampiran"
             >
               <X className="w-3 h-3" />
@@ -1222,23 +1379,102 @@ export function ChatPanel({
           />
 
           <div className="px-2.5 pb-2.5 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1 min-w-0">
+              {/* Hidden file inputs for photo, document, and general/code files */}
               <input
-                ref={fileInputRef}
+                ref={imageInputRef}
                 type="file"
-                accept="image/png,image/jpeg,image/webp"
+                accept="image/png,image/jpeg,image/webp,image/gif"
                 onChange={handleFileChange}
                 className="hidden"
               />
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                title="Lampirkan gambar referensi"
-                aria-label="Lampirkan gambar referensi"
-              >
-                <ImagePlus className="w-4 h-4" />
-              </button>
+              <input
+                ref={docInputRef}
+                type="file"
+                accept=".pdf,.txt,.md,.markdown,.csv,.tsv,.json,.xml,.yaml,.yml,.doc,.docx,.rtf,.log,.odt,application/pdf,text/plain,text/markdown,text/csv,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                onChange={handleFileChange}
+                className="hidden"
+              />
+              <input
+                ref={anyFileInputRef}
+                type="file"
+                onChange={handleFileChange}
+                className="hidden"
+              />
+
+              {/* Sisipkan file popover */}
+              <div ref={attachMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAttachMenuOpen((v) => !v);
+                    setModeMenuOpen(false);
+                  }}
+                  className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    attachMenuOpen || attachment
+                      ? 'bg-slate-200/80 dark:bg-slate-800 text-slate-900 dark:text-white'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                  }`}
+                  title="Sisipkan file (foto, dokumen, atau file kode)"
+                  aria-label="Sisipkan file"
+                  aria-expanded={attachMenuOpen}
+                >
+                  <Paperclip className="w-4 h-4 shrink-0" />
+                  <span className="hidden min-[380px]:inline">File</span>
+                </button>
+
+                {attachMenuOpen && (
+                  <div className="absolute bottom-full left-0 mb-2 w-56 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#141923] shadow-lg shadow-slate-900/10 dark:shadow-black/40 p-1.5 z-40">
+                    <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                      Sisipkan file (maks. 5 MB)
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAttachMenuOpen(false);
+                        imageInputRef.current?.click();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                    >
+                      <ImageIcon className="w-4 h-4 text-blue-600 dark:text-cyan-400 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="font-medium leading-tight">Foto / Gambar</div>
+                        <div className="text-[10px] text-slate-400">PNG, JPG, WebP, GIF</div>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAttachMenuOpen(false);
+                        docInputRef.current?.click();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                    >
+                      <FileText className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="font-medium leading-tight">Dokumen</div>
+                        <div className="text-[10px] text-slate-400">PDF, TXT, MD, CSV, DOCX</div>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAttachMenuOpen(false);
+                        anyFileInputRef.current?.click();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                    >
+                      <FileCode2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="font-medium leading-tight">File / Kode</div>
+                        <div className="text-[10px] text-slate-400">TS, JS, JSON, HTML, SQL, dll.</div>
+                      </div>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Inspeksi elemen */}
               <button
                 type="button"
                 onClick={onToggleInspect}
@@ -1252,49 +1488,145 @@ export function ChatPanel({
               >
                 <Crosshair className="w-4 h-4" />
               </button>
-              <button
-                type="button"
-                onClick={onToggleReviewBeforeBuild}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                  reviewBeforeBuild
-                    ? 'bg-blue-50 dark:bg-cyan-500/15 text-blue-700 dark:text-cyan-300 border border-blue-200 dark:border-cyan-500/30'
-                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800 border border-transparent'
-                }`}
-                title="Tampilkan rencana AI untuk direview sebelum membuild"
-              >
-                <ClipboardCheck className="w-3.5 h-3.5" />
-                <span>Review dulu</span>
-              </button>
-              {onToggleGameMode && (
-                <button
-                  type="button"
-                  onClick={onToggleGameMode}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                    gameMode
-                      ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-500/40'
-                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800 border border-transparent'
-                  }`}
-                  title="Aktifkan orkestrasi Three.js Game Director"
-                >
-                  <Gamepad2 className="w-3.5 h-3.5" />
-                  <span>Game 3D</span>
-                </button>
-              )}
-              {onOpenLongPromptStudio && (
-                <button
-                  type="button"
-                  onClick={() => onOpenLongPromptStudio(input.trim() || undefined)}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                    longPromptSession
-                      ? 'bg-indigo-50 dark:bg-cyan-500/15 text-indigo-700 dark:text-cyan-300 border border-indigo-200 dark:border-cyan-500/30'
-                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800 border border-transparent'
-                  }`}
-                  title="Buka Long Prompt Studio (hingga 250.000 karakter, task bertahap & checkpoint)"
-                >
-                  <Layers className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Master</span>
-                </button>
-              )}
+
+              {/* Mode popover: Review dulu, Game 3D, Master (Long Prompt Studio) */}
+              {(() => {
+                const activeModeCount = (reviewBeforeBuild ? 1 : 0) + (gameMode && onToggleGameMode ? 1 : 0);
+                return (
+                  <div ref={modeMenuRef} className="relative">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setModeMenuOpen((v) => !v);
+                        setAttachMenuOpen(false);
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                        modeMenuOpen
+                          ? 'bg-slate-200/80 dark:bg-slate-800 text-slate-900 dark:text-white'
+                          : activeModeCount > 0
+                            ? 'text-blue-700 dark:text-cyan-300 bg-blue-50/70 dark:bg-cyan-500/10 hover:bg-blue-100/70 dark:hover:bg-cyan-500/20'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                      }`}
+                      title="Opsi build: Review dulu, Game 3D, Long Prompt Studio"
+                      aria-label="Opsi build dan mode"
+                      aria-expanded={modeMenuOpen}
+                    >
+                      <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                      <span>Mode</span>
+                      {activeModeCount > 0 && (
+                        <span className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-blue-600 dark:bg-cyan-500 text-white dark:text-[#07090d] text-[10px] font-semibold leading-none tabular-nums">
+                          {activeModeCount}
+                        </span>
+                      )}
+                    </button>
+
+                    {modeMenuOpen && (
+                      <div className="absolute bottom-full left-0 mb-2 w-64 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#141923] shadow-lg shadow-slate-900/10 dark:shadow-black/40 p-1.5 z-40 space-y-0.5">
+                        <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                          Pengaturan Build
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={onToggleReviewBeforeBuild}
+                          className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <ClipboardCheck
+                              className={`w-4 h-4 shrink-0 ${
+                                reviewBeforeBuild ? 'text-blue-600 dark:text-cyan-400' : 'text-slate-400'
+                              }`}
+                            />
+                            <div className="min-w-0">
+                              <div className="text-xs font-medium text-slate-800 dark:text-slate-100 leading-tight">
+                                Review dulu
+                              </div>
+                              <div className="text-[10px] text-slate-400 leading-tight">
+                                Tinjau rencana sebelum build
+                              </div>
+                            </div>
+                          </div>
+                          <span
+                            className={`w-7 h-4 rounded-full p-0.5 transition-colors shrink-0 flex items-center ${
+                              reviewBeforeBuild
+                                ? 'bg-blue-600 dark:bg-cyan-500 justify-end'
+                                : 'bg-slate-300 dark:bg-slate-700 justify-start'
+                            }`}
+                          >
+                            <span className="w-3 h-3 rounded-full bg-white shadow-sm" />
+                          </span>
+                        </button>
+
+                        {onToggleGameMode && (
+                          <button
+                            type="button"
+                            onClick={onToggleGameMode}
+                            className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <Gamepad2
+                                className={`w-4 h-4 shrink-0 ${
+                                  gameMode ? 'text-cyan-600 dark:text-cyan-400' : 'text-slate-400'
+                                }`}
+                              />
+                              <div className="min-w-0">
+                                <div className="text-xs font-medium text-slate-800 dark:text-slate-100 leading-tight">
+                                  Mode Game 3D
+                                </div>
+                                <div className="text-[10px] text-slate-400 leading-tight">
+                                  Orkestrasi Three.js Game Director
+                                </div>
+                              </div>
+                            </div>
+                            <span
+                              className={`w-7 h-4 rounded-full p-0.5 transition-colors shrink-0 flex items-center ${
+                                gameMode
+                                  ? 'bg-cyan-600 dark:bg-cyan-500 justify-end'
+                                  : 'bg-slate-300 dark:bg-slate-700 justify-start'
+                              }`}
+                            >
+                              <span className="w-3 h-3 rounded-full bg-white shadow-sm" />
+                            </span>
+                          </button>
+                        )}
+
+                        {onOpenLongPromptStudio && (
+                          <>
+                            <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setModeMenuOpen(false);
+                                onOpenLongPromptStudio(input.trim() || undefined);
+                              }}
+                              className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <Layers
+                                  className={`w-4 h-4 shrink-0 ${
+                                    longPromptSession
+                                      ? 'text-indigo-600 dark:text-cyan-400'
+                                      : 'text-slate-400'
+                                  }`}
+                                />
+                                <div className="min-w-0">
+                                  <div className="text-xs font-medium text-slate-800 dark:text-slate-100 leading-tight">
+                                    Master Prompt Studio
+                                  </div>
+                                  <div className="text-[10px] text-slate-400 leading-tight">
+                                    Prompt panjang &amp; task bertahap
+                                  </div>
+                                </div>
+                              </div>
+                              <ArrowUpRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             {isGenerating ? (

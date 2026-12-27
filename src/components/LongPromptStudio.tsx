@@ -32,6 +32,7 @@ import {
   type PromptRequirementCategory,
 } from '../types';
 import { safeIdToken } from '../services/saasStore';
+import { fetchWithRetry, type RetryStatusInfo } from '../utils/retryBackoff';
 
 interface LongPromptStudioProps {
   open: boolean;
@@ -44,6 +45,9 @@ interface LongPromptStudioProps {
   initialPromptDraft?: string;
   isExecuting: boolean;
   executingTaskId: string | null;
+  maxRetries?: number;
+  onMaxRetriesChange?: (value: number) => void;
+  executionRetryStatus?: RetryStatusInfo | null;
   onSessionUpdated: (session: LongPromptSession | null) => void;
   onExecuteNextTask: (taskId?: string) => void;
   onExecuteAllSequential: () => void;
@@ -106,6 +110,9 @@ export function LongPromptStudio({
   initialPromptDraft,
   isExecuting,
   executingTaskId,
+  maxRetries = 3,
+  onMaxRetriesChange,
+  executionRetryStatus = null,
   onSessionUpdated,
   onExecuteNextTask,
   onExecuteAllSequential,
@@ -130,7 +137,40 @@ export function LongPromptStudio({
   const [isLoadingMasters, setIsLoadingMasters] = useState(false);
   const [isSavingMaster, setIsSavingMaster] = useState(false);
   const [localError, setLocalError] = useState('');
+  const [localRetryStatus, setLocalRetryStatus] = useState<RetryStatusInfo | null>(null);
+  const retryAbortRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const activeRetryStatus = executionRetryStatus ?? localRetryStatus;
+
+  const makeRetryOpts = (target: string, timeoutMs = 40_000) => {
+    retryAbortRef.current?.abort();
+    const controller = new AbortController();
+    retryAbortRef.current = controller;
+    return {
+      maxRetries,
+      baseDelayMs: 1_000,
+      maxDelayMs: 16_000,
+      jitterRatio: 0.25,
+      timeoutMs,
+      signal: controller.signal,
+      target,
+      onRetry: (info: RetryStatusInfo) => setLocalRetryStatus(info),
+      onCountdown: (info: RetryStatusInfo) => setLocalRetryStatus(info),
+      onResolved: () => {
+        setLocalRetryStatus(null);
+        onToast(`${target} berhasil setelah percobaan ulang otomatis.`);
+      },
+    };
+  };
+
+  useEffect(() => {
+    if (!open) {
+      retryAbortRef.current?.abort();
+      retryAbortRef.current = null;
+      setLocalRetryStatus(null);
+    }
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -151,19 +191,27 @@ export function LongPromptStudio({
   const loadMasters = async () => {
     if (!firebaseUser) return;
     setIsLoadingMasters(true);
+    setLocalRetryStatus(null);
     try {
       const token = await safeIdToken(firebaseUser);
-      const res = await fetch('/api/long-prompt/masters', {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
+      const res = await fetchWithRetry(
+        '/api/long-prompt/masters',
+        { headers: token ? { Authorization: `Bearer ${token}` } : {} },
+        makeRetryOpts('Memuat pustaka Master Prompt', 25_000)
+      );
       if (res.ok) {
         const data = (await res.json()) as { masters?: MasterPromptSummary[] };
         setMasters(Array.isArray(data.masters) ? data.masters : []);
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      if ((err as Error)?.name !== 'AbortError') {
+        setLocalError(
+          err instanceof Error ? err.message : 'Gagal memuat pustaka Master Prompt.'
+        );
+      }
     } finally {
       setIsLoadingMasters(false);
+      setLocalRetryStatus(null);
     }
   };
 
@@ -227,26 +275,31 @@ export function LongPromptStudio({
     }
     setIsAnalyzing(true);
     setLocalError('');
+    setLocalRetryStatus(null);
     try {
       const token = await safeIdToken(firebaseUser);
-      const res = await fetch('/api/long-prompt/analyze', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      const res = await fetchWithRetry(
+        '/api/long-prompt/analyze',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({
+            projectId,
+            title: title.trim() || projectName || 'Master Prompt',
+            prompt: promptDraft,
+            referenceFiles: refFiles,
+            providerId: selectedModel?.providerId === 'bankai' ? 'bankai' : 'gemini',
+            modelId: selectedModel?.modelId ?? 'gemini-helium',
+            maxTokensHint: selectedModel?.maxTokens,
+            preserveCompletedTasks: Boolean(session),
+            saveAsMaster,
+          }),
         },
-        body: JSON.stringify({
-          projectId,
-          title: title.trim() || projectName || 'Master Prompt',
-          prompt: promptDraft,
-          referenceFiles: refFiles,
-          providerId: selectedModel?.providerId === 'bankai' ? 'bankai' : 'gemini',
-          modelId: selectedModel?.modelId ?? 'gemini-helium',
-          maxTokensHint: selectedModel?.maxTokens,
-          preserveCompletedTasks: Boolean(session),
-          saveAsMaster,
-        }),
-      });
+        makeRetryOpts('Analisis prompt panjang', 45_000)
+      );
       const data = (await res.json()) as {
         session?: LongPromptSession;
         savedMasterId?: string;
@@ -264,9 +317,14 @@ export function LongPromptStudio({
         onToast('Master prompt juga tersimpan ke pustaka.');
       }
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Gagal menganalisis prompt.');
+      if ((err as Error)?.name === 'AbortError') {
+        setLocalError('Analisis dibatalkan.');
+      } else {
+        setLocalError(err instanceof Error ? err.message : 'Gagal menganalisis prompt.');
+      }
     } finally {
       setIsAnalyzing(false);
+      setLocalRetryStatus(null);
     }
   };
 
@@ -281,38 +339,49 @@ export function LongPromptStudio({
     }
     setIsSavingMaster(true);
     setLocalError('');
+    setLocalRetryStatus(null);
     try {
       const token = await safeIdToken(firebaseUser);
-      const res = await fetch('/api/long-prompt/masters', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      const res = await fetchWithRetry(
+        '/api/long-prompt/masters',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({
+            title: title.trim() || projectName || 'Master Prompt',
+            originalPrompt: promptDraft,
+            referenceFiles: refFiles,
+          }),
         },
-        body: JSON.stringify({
-          title: title.trim() || projectName || 'Master Prompt',
-          originalPrompt: promptDraft,
-          referenceFiles: refFiles,
-        }),
-      });
+        makeRetryOpts('Menyimpan Master Prompt', 30_000)
+      );
       const data = (await res.json()) as { master?: MasterPromptDetail; error?: string };
       if (!res.ok || !data.master) throw new Error(data.error || 'Gagal menyimpan master prompt.');
       onToast(`Master prompt "${data.master.title}" tersimpan.`);
       void loadMasters();
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Gagal menyimpan master prompt.');
+      if ((err as Error)?.name !== 'AbortError') {
+        setLocalError(err instanceof Error ? err.message : 'Gagal menyimpan master prompt.');
+      }
     } finally {
       setIsSavingMaster(false);
+      setLocalRetryStatus(null);
     }
   };
 
   const handleOpenMaster = async (id: string) => {
     if (!firebaseUser) return;
+    setLocalRetryStatus(null);
     try {
       const token = await safeIdToken(firebaseUser);
-      const res = await fetch(`/api/long-prompt/masters/${encodeURIComponent(id)}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
+      const res = await fetchWithRetry(
+        `/api/long-prompt/masters/${encodeURIComponent(id)}`,
+        { headers: token ? { Authorization: `Bearer ${token}` } : {} },
+        makeRetryOpts('Membuka Master Prompt', 25_000)
+      );
       const data = (await res.json()) as { master?: MasterPromptDetail; error?: string };
       if (!res.ok || !data.master) throw new Error(data.error || 'Gagal membuka master prompt.');
       setTitle(data.master.title);
@@ -321,7 +390,11 @@ export function LongPromptStudio({
       setTab('input');
       onToast(`Master prompt "${data.master.title}" dimuat utuh (${data.master.charCount.toLocaleString('id-ID')} karakter).`);
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Gagal memuat master prompt.');
+      if ((err as Error)?.name !== 'AbortError') {
+        setLocalError(err instanceof Error ? err.message : 'Gagal memuat master prompt.');
+      }
+    } finally {
+      setLocalRetryStatus(null);
     }
   };
 
@@ -329,14 +402,22 @@ export function LongPromptStudio({
     if (!firebaseUser) return;
     try {
       const token = await safeIdToken(firebaseUser);
-      await fetch(`/api/long-prompt/masters/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
+      await fetchWithRetry(
+        `/api/long-prompt/masters/${encodeURIComponent(id)}`,
+        {
+          method: 'DELETE',
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        },
+        makeRetryOpts('Menghapus Master Prompt', 20_000)
+      );
       setMasters((prev) => prev.filter((m) => m.id !== id));
       onToast('Master prompt dihapus.');
-    } catch {
-      setLocalError('Gagal menghapus master prompt.');
+    } catch (err) {
+      if ((err as Error)?.name !== 'AbortError') {
+        setLocalError('Gagal menghapus master prompt.');
+      }
+    } finally {
+      setLocalRetryStatus(null);
     }
   };
 
@@ -344,9 +425,10 @@ export function LongPromptStudio({
     if (!firebaseUser || !session) return;
     setIsResolvingConflicts(true);
     setLocalError('');
+    setLocalRetryStatus(null);
     try {
       const token = await safeIdToken(firebaseUser);
-      const res = await fetch(
+      const res = await fetchWithRetry(
         `/api/long-prompt/sessions/${encodeURIComponent(projectId)}/resolve-conflicts`,
         {
           method: 'POST',
@@ -355,16 +437,20 @@ export function LongPromptStudio({
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
           },
           body: JSON.stringify({ policy, customNotes: customConflictNotes }),
-        }
+        },
+        makeRetryOpts('Menyimpan keputusan konflik', 25_000)
       );
       const data = (await res.json()) as { session?: LongPromptSession; error?: string };
       if (!res.ok || !data.session) throw new Error(data.error || 'Gagal menyelesaikan konflik.');
       onSessionUpdated(data.session);
       onToast('Konflik instruksi diselesaikan dan validasi diperbarui.');
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Gagal menyimpan keputusan konflik.');
+      if ((err as Error)?.name !== 'AbortError') {
+        setLocalError(err instanceof Error ? err.message : 'Gagal menyimpan keputusan konflik.');
+      }
     } finally {
       setIsResolvingConflicts(false);
+      setLocalRetryStatus(null);
     }
   };
 
@@ -480,6 +566,36 @@ export function LongPromptStudio({
             </button>
           ))}
         </div>
+
+        {activeRetryStatus && activeRetryStatus.active && (
+          <div className="mx-4 sm:mx-5 mt-3 px-3 py-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300/80 dark:border-amber-600/50 text-xs text-amber-900 dark:text-amber-200 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 min-w-0">
+              <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0 text-amber-600 dark:text-amber-400" />
+              <div className="min-w-0">
+                <div className="font-semibold truncate">
+                  Auto-retry {activeRetryStatus.attempt}/{activeRetryStatus.maxRetries} · {activeRetryStatus.target} (coba ulang dalam {activeRetryStatus.remainingSeconds}d)
+                </div>
+                <div className="text-[11px] opacity-85 truncate">
+                  Penyebab: {activeRetryStatus.reason} · Exponential backoff aktif
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (executionRetryStatus) {
+                  onStopExecution();
+                } else {
+                  retryAbortRef.current?.abort();
+                  setLocalRetryStatus(null);
+                }
+              }}
+              className="px-2.5 py-1 rounded-md border border-amber-400/70 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-[11px] font-semibold shrink-0 cursor-pointer"
+            >
+              Batalkan
+            </button>
+          </div>
+        )}
 
         {localError && (
           <div className="mx-4 sm:mx-5 mt-3 px-3 py-2 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-2">
@@ -837,6 +953,23 @@ export function LongPromptStudio({
                       )}
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
+                      {onMaxRetriesChange && (
+                        <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+                          <span>Auto-retry:</span>
+                          <select
+                            value={maxRetries}
+                            onChange={(e) => onMaxRetriesChange(Number(e.target.value))}
+                            disabled={isExecuting}
+                            aria-label="Maksimal percobaan auto-retry"
+                            className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d121c] text-[11px] font-semibold text-slate-800 dark:text-slate-100"
+                          >
+                            <option value={0}>Nonaktif (0x)</option>
+                            <option value={2}>2x backoff</option>
+                            <option value={3}>3x backoff</option>
+                            <option value={4}>4x backoff</option>
+                          </select>
+                        </label>
+                      )}
                       {isExecuting ? (
                         <button
                           type="button"

@@ -44,16 +44,23 @@ export interface RuntimeLogEntry {
   timestamp: number;
 }
 
+export type ChatAttachmentKind = 'image' | 'document' | 'file';
+
 export interface ChatAttachment {
   name: string;
   mimeType: string;
   dataUrl: string;
+  kind?: ChatAttachmentKind;
+  size?: number;
+  textContent?: string;
 }
 
 export interface ReviewClarifyingQuestion {
   id: string;
   question: string;
   options: string[];
+  missingAspect?: string;
+  reason?: string;
 }
 
 export interface PendingBuildReview {

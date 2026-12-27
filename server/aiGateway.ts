@@ -512,10 +512,13 @@ export async function streamBankAiChat(params: {
     throw new Error(checkUrl.error || 'Base URL BankAI tidak valid.');
   }
 
-  const userContent = params.attachmentDataUrl
+  const isImageAttachment =
+    typeof params.attachmentDataUrl === 'string' &&
+    params.attachmentDataUrl.startsWith('data:image/');
+  const userContent = isImageAttachment
     ? [
         { type: 'text', text: params.userText },
-        { type: 'image_url', image_url: { url: params.attachmentDataUrl } },
+        { type: 'image_url', image_url: { url: params.attachmentDataUrl! } },
       ]
     : params.userText;
 

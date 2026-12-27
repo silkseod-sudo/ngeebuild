@@ -97,6 +97,17 @@ import {
   type PersistedGameRuntime,
 } from './utils/storage';
 import { exportProjectAsZip } from './utils/exportProject';
+import {
+  computeBackoffDelayMs,
+  fetchWithRetry,
+  formatRetryReason,
+  isRetryableError,
+  isRetryableHttpStatus,
+  parseRetryAfterMs,
+  RetryableHttpError,
+  sleepWithBackoffCountdown,
+  type RetryStatusInfo,
+} from './utils/retryBackoff';
 
 type AppView = 'home' | 'builder' | 'user_dashboard' | 'admin_dashboard' | 'playground' | 'legal';
 
@@ -121,6 +132,12 @@ interface BuildSsePayload {
     completionTokens?: number;
     totalTokens?: number;
   };
+  attempt?: number;
+  maxRetries?: number;
+  delayMs?: number;
+  reason?: string;
+  providerId?: string;
+  modelId?: string;
   error?: string;
 }
 
@@ -146,11 +163,61 @@ interface ParsedClarifyingResult {
   questions: ReviewClarifyingQuestion[];
 }
 
+function buildProjectContextDigest(files: ProjectFileMap): string {
+  const paths = Object.keys(files);
+  if (paths.length === 0) return 'Ini proyek baru (belum ada file).';
+  const lines: string[] = [`Proyek saat ini memiliki ${paths.length} file: ${paths.slice(0, 15).join(', ')}.`];
+  const interesting = paths
+    .filter((p) => /\.(html?|tsx?|jsx?|json)$/i.test(p) && !/node_modules|lock/i.test(p))
+    .slice(0, 6);
+  let budget = 900;
+  for (const p of interesting) {
+    if (budget <= 0) break;
+    const raw = files[p] ?? '';
+    if (!raw) continue;
+    const highlights: string[] = [];
+    const titleMatch = raw.match(/<title[^>]*>([^<]{1,80})<\/title>/i);
+    if (titleMatch?.[1]) highlights.push(`title="${titleMatch[1].trim()}"`);
+    const headingMatches = Array.from(raw.matchAll(/<h[12][^>]*>([^<{]{2,60})<\/h[12]>/gi))
+      .map((m) => m[1].trim())
+      .filter(Boolean)
+      .slice(0, 3);
+    if (headingMatches.length > 0) highlights.push(`headings=[${headingMatches.join(' | ')}]`);
+    const fnMatches = Array.from(raw.matchAll(/export\s+(?:default\s+)?(?:function|const|class)\s+([A-Za-z0-9_]+)/g))
+      .map((m) => m[1])
+      .slice(0, 4);
+    if (fnMatches.length > 0) highlights.push(`exports=[${fnMatches.join(', ')}]`);
+    if (highlights.length > 0) {
+      const entry = `- ${p}: ${highlights.join('; ')}`;
+      lines.push(entry);
+      budget -= entry.length;
+    }
+  }
+  return lines.join('\n');
+}
+
+function buildRecentChatDigest(messages: ChatMessage[], excludeMsgId?: string): string {
+  const relevant = messages
+    .filter((m) => m.id !== excludeMsgId && m.kind !== 'plan_review' && (m.role === 'user' || m.role === 'assistant'))
+    .slice(-6)
+    .map((m) => {
+      const role = m.role === 'user' ? 'Pengguna' : 'Asisten';
+      const text = (m.content || '').replace(/\s+/g, ' ').trim().slice(0, 220);
+      return text ? `${role}: ${text}` : '';
+    })
+    .filter(Boolean);
+  return relevant.length > 0 ? `\n\nKonteks chat terakhir:\n${relevant.join('\n')}` : '';
+}
+
 function parseClarifyingResponse(rawText: string): ParsedClarifyingResult {
   const cleaned = rawText.trim();
   const tagMatch = cleaned.match(/<questions>([\s\S]*?)<\/questions>/i);
   const fenceMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = (tagMatch?.[1] ?? fenceMatch?.[1] ?? '').trim();
+  const firstBrace = cleaned.indexOf('{');
+  const lastBrace = cleaned.lastIndexOf('}');
+  const braceSlice =
+    firstBrace >= 0 && lastBrace > firstBrace ? cleaned.slice(firstBrace, lastBrace + 1).trim() : '';
+  const candidate = (tagMatch?.[1] ?? fenceMatch?.[1] ?? braceSlice).trim();
 
   const tryParseJson = (str: string): ParsedClarifyingResult | null => {
     if (!str) return null;
@@ -158,13 +225,30 @@ function parseClarifyingResponse(rawText: string): ParsedClarifyingResult {
       const parsed = JSON.parse(str) as {
         intro?: string;
         needsFollowUp?: boolean;
-        questions?: Array<{ id?: string; question?: string; options?: unknown }>;
+        questions?: Array<{
+          id?: string;
+          question?: string;
+          options?: unknown;
+          missingAspect?: string;
+          reason?: string;
+        }>;
       };
-      const rawQuestions = Array.isArray(parsed?.questions) ? parsed.questions : [];
+      if (!parsed || typeof parsed !== 'object') return null;
+      const hasQuestionsKey = Array.isArray(parsed.questions);
+      const rawQuestions = hasQuestionsKey ? parsed.questions! : [];
+      const seenQuestions = new Set<string>();
       const questions: ReviewClarifyingQuestion[] = rawQuestions
         .map((q, idx) => ({
           id: typeof q?.id === 'string' && q.id.trim() ? q.id.trim() : `q${idx + 1}`,
           question: typeof q?.question === 'string' ? q.question.trim() : '',
+          missingAspect:
+            typeof q?.missingAspect === 'string' && q.missingAspect.trim()
+              ? q.missingAspect.trim().slice(0, 60)
+              : undefined,
+          reason:
+            typeof q?.reason === 'string' && q.reason.trim()
+              ? q.reason.trim().slice(0, 140)
+              : undefined,
           options: Array.isArray(q?.options)
             ? q.options
                 .map((opt) => (typeof opt === 'string' ? opt.trim() : ''))
@@ -172,14 +256,30 @@ function parseClarifyingResponse(rawText: string): ParsedClarifyingResult {
                 .slice(0, 4)
             : [],
         }))
-        .filter((q) => q.question.length > 0)
+        .filter((q) => {
+          if (!q.question) return false;
+          const norm = q.question.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+          if (seenQuestions.has(norm)) return false;
+          seenQuestions.add(norm);
+          return true;
+        })
         .slice(0, 4);
+
+      // Explicitly honor valid JSON with empty questions (means prompt is already complete!)
+      if (questions.length === 0 && hasQuestionsKey) {
+        return {
+          introText: typeof parsed.intro === 'string' ? parsed.intro.trim() : '',
+          needsFollowUp: false,
+          questions: [],
+        };
+      }
       if (questions.length === 0) return null;
+
       return {
         introText:
           typeof parsed?.intro === 'string' && parsed.intro.trim()
             ? parsed.intro.trim()
-            : 'Biar hasil build-nya sesuai ekspektasi kamu, jawab beberapa pertanyaan singkat ini dulu ya:',
+            : 'Permintaanmu sudah jelas — beberapa detail kecil di bawah ini belum disebut di prompt, boleh konfirmasi dulu ya:',
         needsFollowUp: Boolean(parsed?.needsFollowUp),
         questions,
       };
@@ -201,12 +301,12 @@ function parseClarifyingResponse(rawText: string): ParsedClarifyingResult {
     .filter(Boolean);
   const numbered = lines
     .map((l) => l.match(/^(?:\d+[.)]|[-*])\s*(.+)$/)?.[1]?.trim() ?? '')
-    .filter((l) => l.endsWith('?') || l.length > 12)
+    .filter((l) => l.endsWith('?'))
     .slice(0, 4);
   if (numbered.length > 0) {
     return {
       introText:
-        'Biar hasil build-nya langsung pas, boleh konfirmasi beberapa hal singkat ini dulu?',
+        'Ada beberapa detail yang belum tertulis di prompt — jawab singkat dulu biar hasilnya langsung pas:',
       needsFollowUp: false,
       questions: numbered.map((question, idx) => ({
         id: `q${idx + 1}`,
@@ -280,6 +380,9 @@ async function streamChatText(params: {
             name: params.attachment.name,
             mimeType: params.attachment.mimeType,
             dataUrl: params.attachment.dataUrl,
+            ...(params.attachment.kind ? { kind: params.attachment.kind } : {}),
+            ...(typeof params.attachment.size === 'number' ? { size: params.attachment.size } : {}),
+            ...(params.attachment.textContent ? { textContent: params.attachment.textContent } : {}),
           }
         : null,
       history: params.history ?? [],
@@ -398,6 +501,8 @@ export function App() {
   const [longPromptStudioOpen, setLongPromptStudioOpen] = useState(false);
   const [longPromptDraft, setLongPromptDraft] = useState<string | undefined>(undefined);
   const [executingTaskId, setExecutingTaskId] = useState<string | null>(null);
+  const [longPromptMaxRetries, setLongPromptMaxRetries] = useState<number>(3);
+  const [executionRetryStatus, setExecutionRetryStatus] = useState<RetryStatusInfo | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const sequentialStopRef = useRef(false);
@@ -748,6 +853,9 @@ export function App() {
                   name: attachment.name,
                   mimeType: attachment.mimeType,
                   dataUrl: attachment.dataUrl,
+                  ...(attachment.kind ? { kind: attachment.kind } : {}),
+                  ...(typeof attachment.size === 'number' ? { size: attachment.size } : {}),
+                  ...(attachment.textContent ? { textContent: attachment.textContent } : {}),
                 }
               : null,
             history,
@@ -1132,11 +1240,8 @@ export function App() {
 
       try {
         const token = await safeIdToken(firebaseUser);
-        const existingFilesList = Object.keys(project.files);
-        const fileSummary =
-          existingFilesList.length > 0
-            ? `File proyek saat ini: ${existingFilesList.slice(0, 12).join(', ')}.`
-            : 'Ini proyek baru (belum ada file).';
+        const fileSummary = buildProjectContextDigest(project.files);
+        const chatContext = buildRecentChatDigest(project.messages, targetMsgId);
         const qaBlock =
           qaHistory.length > 0
             ? `\n\nJawaban klarifikasi dari pengguna:\n${qaHistory
@@ -1146,15 +1251,18 @@ export function App() {
         const revBlock = revisionNote?.trim()
           ? `\n\nCatatan revisi pengguna: ${revisionNote.trim()}`
           : '';
-        const userText = `Permintaan awal pengguna:\n${basePrompt}\n\n${fileSummary}${
+        const attNote = attachment
+          ? `\nLampiran referensi: ${attachment.name} (${attachment.kind ?? attachment.mimeType})`
+          : '';
+        const userText = `Permintaan awal pengguna:\n${basePrompt}\n\nKonteks proyek:\n${fileSummary}${attNote}${
           gameMode || project.isGame ? '\nMode: Game 2D/3D aktif.' : ''
-        }${qaBlock}${revBlock}\n\nSusun rencana build singkat dan jelas sebelum dieksekusi.`;
+        }${chatContext}${qaBlock}${revBlock}\n\nSusun rencana build yang spesifik dan siap dieksekusi sesuai permintaan dan jawaban pengguna.`;
 
         const planText = await streamChatText({
           token,
           prompt: userText,
           systemInstruction:
-            'Kamu adalah product architect di NgeeVibe Builder. Susun rencana build yang ringkas, jelas, dan siap dieksekusi dalam Bahasa Indonesia yang santai tapi rapi berdasarkan prompt dan jawaban klarifikasi pengguna. Gunakan tepat format Markdown ringan dengan bagian:\n## Ringkasan\n(1-2 kalimat singkat)\n## Fitur & Tampilan\n- poin singkat\n## Langkah Build\n- poin singkat\nJangan menulis kode panjang. Maksimal 220 kata.',
+            'Kamu adalah product architect di NgeeVibe Builder. Susun rencana build yang spesifik, tajam, dan langsung mengacu ke prompt, lampiran, file proyek yang ada, dan jawaban klarifikasi pengguna (bukan template generik).\nGunakan tepat format Markdown ringan berikut:\n## Yang Sudah Dicakup\n- ringkas poin utama yang diminta pengguna (dan jangan hilangkan detail kecilnya)\n## Penambahan & Aturan\n- detail dari jawaban klarifikasi serta keputusan praktis untuk bagian yang belum ditentukan\n## Langkah Build\n- perubahan file/fitur spesifik yang akan dibangun\nGunakan Bahasa Indonesia yang santai tapi jelas. Jangan menulis kode panjang. Maksimal 240 kata.',
           providerId: selectedModel?.providerId === 'bankai' ? 'bankai' : 'gemini',
           modelId: selectedModel?.modelId ?? 'gemini-helium',
           attachment,
@@ -1314,45 +1422,61 @@ export function App() {
 
       try {
         const token = await safeIdToken(firebaseUser);
-        const existingFilesList = Object.keys(project.files);
-        const fileSummary =
-          existingFilesList.length > 0
-            ? `File proyek saat ini: ${existingFilesList.slice(0, 12).join(', ')}.`
-            : 'Ini proyek baru (belum ada file).';
+        const fileSummary = buildProjectContextDigest(project.files);
+        const chatContext = buildRecentChatDigest(project.messages, reviewMsgId);
         const qaBlock =
           qaHistory.length > 0
-            ? `\n\nJawaban klarifikasi sebelumnya:\n${qaHistory
+            ? `\n\nPertanyaan & jawaban sebelumnya (JANGAN ditanyakan ulang):\n${qaHistory
                 .map((x, i) => `${i + 1}. ${x.question}\n   → ${x.answer}`)
                 .join('\n')}`
             : '';
+        const attNote = attachment
+          ? `\nLampiran referensi pengguna: ${attachment.name} (${attachment.kind ?? attachment.mimeType})`
+          : '';
 
         const systemInstruction =
           round === 1
-            ? `Kamu adalah product engineer di NgeeVibe Builder yang selalu ngobrol sebentar dulu sebelum mulai build.
-Tugasmu: analisis prompt pengguna, lalu tanyakan 3 pertanyaan balik yang PALING relevan & praktis terkait proyek yang akan dibangun (contoh: nuansa/tema visual, fitur utama yang wajib ada, target perangkat/layout, jenis data/interaksi atau mekanik game).
-WAJIB balas HANYA dalam format JSON valid di dalam tag <questions>...</questions>:
+            ? `Kamu adalah product engineer senior di NgeeVibe Builder yang melakukan **gap analysis** terhadap prompt pengguna sebelum build.
+
+TUGAS UTAMA:
+1. Periksa dulu apa saja yang SUDAH disebutkan atau tersirat jelas di prompt pengguna, lampiran, riwayat chat, dan file proyek saat ini.
+2. Temukan **2 sampai 4 celah / detail penting yang BELUM ADA di prompt** yang benar-benar memengaruhi hasil akhir aplikasi/web/game tersebut (misalnya: aturan bisnis/perhitungan yang belum ditentukan, data/konten awal, status/alur setelah pengguna klik tombol penting, perilaku saat kosong/error/menang/kalah, interaksi spesifik yang hilang, atau bagian UI yang belum jelas).
+3. Tanyakan HANYA hal-hal yang **BELUM ADA** di prompt dan **100% spesifik** untuk kasus proyek pengguna ini.
+
+ATURAN KETAT:
+- **DILARANG KERAS** menanyakan ulang hal yang sudah disebutkan di prompt, lampiran, atau file proyek! (Contoh: jika prompt sudah menyebut warna/tema gelap, jangan tanya tema; jika sudah menyebut fitur tertentu seperti keranjang/login/skor, jangan tanya apakah perlu fitur itu; jika proyek sudah ada, fokus ke perubahan yang diminta saja).
+- **DILARANG** mengajukan pertanyaan template generik seperti "Mau tampilan modern atau minimalis?", "Untuk mobile atau desktop?", atau "Perlu fitur tambahan apa?" kecuali benar-benar relevan dan belum ada sama sekali di prompt.
+- Setiap pertanyaan wajib punya:
+  - "missingAspect": label singkat (2-4 kata) tentang detail yang belum ada di prompt.
+  - "question": pertanyaan spesifik & langsung ke inti yang merujuk konteks prompt pengguna.
+  - "options": 3 pilihan jawaban konkret yang langsung bisa dipakai saat build (2-6 kata per opsi).
+- Jika prompt pengguna **SUDAH sangat lengkap dan jelas tanpa celah berarti**, set "needsFollowUp": false dan "questions": [] agar langsung masuk ke ringkasan rencana build!
+- Jangan bertanya soal infrastruktur rumit (API key, server DB eksternal, dll.) kecuali pengguna memintanya.
+- Gunakan Bahasa Indonesia yang santai, natural, dan to the point.
+
+WAJIB balas HANYA JSON valid di dalam tag <questions>...</questions>:
 <questions>
 {
-  "intro": "1 kalimat pembuka santai & akrab dalam Bahasa Indonesia",
+  "intro": "1 kalimat singkat yang menyebut bahwa kamu sudah baca idenya dan hanya menanyakan bagian yang belum tertulis di prompt",
   "needsFollowUp": false,
   "questions": [
     {
       "id": "q1",
-      "question": "Pertanyaan singkat & jelas?",
-      "options": ["Opsi 1", "Opsi 2", "Opsi 3"]
+      "missingAspect": "Detail singkat yang belum ada",
+      "question": "Pertanyaan spesifik terkait proyek pengguna?",
+      "options": ["Opsi konkret 1", "Opsi konkret 2", "Opsi konkret 3"]
     }
   ]
 }
-</questions>
-Aturan:
-- Maksimal 3-4 pertanyaan, masing-masing punya 3 opsi jawaban singkat (2-5 kata).
-- Jangan bertanya soal hal teknis rumit (database server, API key, dll) kecuali pengguna menyebutkannya.
-- Gunakan Bahasa Indonesia yang santai, jelas, dan mudah dipahami.`
-            : `Kamu adalah product engineer di NgeeVibe Builder.
-Pengguna sudah menjawab putaran pertama pertanyaan klarifikasi.
-Jika masih ada 1-2 hal krusial yang benar-benar belum jelas, set "needsFollowUp": true dan tanyakan maksimal 2 pertanyaan lanjutan singkat.
-Jika sudah cukup jelas untuk menyusun rencana build, set "needsFollowUp": false dan "questions": [].
-Balas HANYA dalam tag <questions>...</questions> berisi JSON valid:
+</questions>`
+            : `Kamu adalah product engineer senior di NgeeVibe Builder.
+Pengguna sudah menjawab putaran pertama klarifikasi.
+Periksa apakah masih ada **1-2 celah penting yang benar-benar belum terjawab** dan sangat memengaruhi hasil build.
+- DILARANG mengulang atau memparafrase pertanyaan dari riwayat sebelumnya maupun hal yang sudah ada di prompt.
+- Jika sudah cukup jelas untuk mulai build, set "needsFollowUp": false dan "questions": [].
+- Jika masih ada celah penting, set "needsFollowUp": true dan tulis maksimal 2 pertanyaan spesifik beserta "missingAspect" dan 3 "options" konkret.
+
+Balas HANYA JSON valid di dalam tag <questions>...</questions>:
 <questions>
 {
   "intro": "1 kalimat singkat",
@@ -1361,13 +1485,13 @@ Balas HANYA dalam tag <questions>...</questions> berisi JSON valid:
 }
 </questions>`;
 
-        const userText = `Prompt pengguna:\n${promptText}\n\n${fileSummary}${
+        const userText = `Prompt pengguna:\n${promptText}\n\nKonteks proyek:\n${fileSummary}${attNote}${
           gameMode || project.isGame ? '\nMode: Game 2D/3D aktif.' : ''
         }${
           options?.elementContext
             ? `\nTarget elemen terpilih: <${options.elementContext.tagName}> (${options.elementContext.selector})`
             : ''
-        }${qaBlock}`;
+        }${chatContext}${qaBlock}`;
 
         const rawResponse = await streamChatText({
           token,
@@ -1970,13 +2094,22 @@ Balas HANYA dalam tag <questions>...</questions> berisi JSON valid:
       setLongPromptSession(null);
       return;
     }
+    const loaderAbort = new AbortController();
     let cancelled = false;
     void (async () => {
       try {
         const token = await safeIdToken(firebaseUser);
-        const res = await fetch(
+        const res = await fetchWithRetry(
           `/api/long-prompt/sessions/${encodeURIComponent(activeProjectId)}`,
-          { headers: token ? { Authorization: `Bearer ${token}` } : {} }
+          { headers: token ? { Authorization: `Bearer ${token}` } : {} },
+          {
+            maxRetries: Math.min(2, longPromptMaxRetries),
+            baseDelayMs: 600,
+            maxDelayMs: 4_000,
+            timeoutMs: 12_000,
+            signal: loaderAbort.signal,
+            target: 'Memuat sesi Long Prompt',
+          }
         );
         if (!res.ok || cancelled) return;
         const data = (await res.json()) as { session?: LongPromptSession | null };
@@ -1989,8 +2122,9 @@ Balas HANYA dalam tag <questions>...</questions> berisi JSON valid:
     })();
     return () => {
       cancelled = true;
+      loaderAbort.abort();
     };
-  }, [activeProjectId, firebaseUser]);
+  }, [activeProjectId, firebaseUser, longPromptMaxRetries]);
 
   const executeLongPromptTask = useCallback(
     async (
@@ -2054,160 +2188,309 @@ Balas HANYA dalam tag <questions>...</questions> berisi JSON valid:
       let latestFiles: ProjectFileMap = workingFiles;
       let nextTaskId: string | null = null;
       let ok = false;
+      let serverRetryCountdownTimer: number | null = null;
+      const clearServerRetryCountdown = () => {
+        if (serverRetryCountdownTimer !== null) {
+          window.clearInterval(serverRetryCountdownTimer);
+          serverRetryCountdownTimer = null;
+        }
+      };
+
+      const maxClientRetries = Math.min(4, Math.max(0, longPromptMaxRetries));
 
       try {
         const token = await safeIdToken(firebaseUser);
-        const res = await fetch(
-          `/api/long-prompt/sessions/${encodeURIComponent(currentProj.id)}/execute-task`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...(token ? { Authorization: `Bearer ${token}` } : {}),
-            },
-            body: JSON.stringify({
-              taskId,
-              currentFiles: workingFiles,
-              providerId: selectedModel?.providerId === 'bankai' ? 'bankai' : 'gemini',
-              modelId: selectedModel?.modelId ?? 'gemini-helium',
-              timeoutMs: 95_000,
-            }),
-            signal: controller.signal,
-          }
-        );
+        let completedOrStopped = false;
+        let receivedServerError = false;
+        let lastErr: unknown = null;
 
-        if (!res.ok || !res.body) {
-          const errText = await res.text().catch(() => 'Gagal menjalankan task.');
-          throw new Error(errText || `HTTP ${res.status}`);
+        for (let clientAttempt = 0; clientAttempt <= maxClientRetries; clientAttempt += 1) {
+          if (controller.signal.aborted) {
+            throw new DOMException('Eksekusi task dibatalkan.', 'AbortError');
+          }
+
+          let streamReceivedDone = false;
+          let retryAfterMsFromRes: number | undefined;
+
+          try {
+            const res = await fetch(
+              `/api/long-prompt/sessions/${encodeURIComponent(currentProj.id)}/execute-task`,
+              {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                },
+                body: JSON.stringify({
+                  taskId,
+                  currentFiles: workingFiles,
+                  providerId: selectedModel?.providerId === 'bankai' ? 'bankai' : 'gemini',
+                  modelId: selectedModel?.modelId ?? 'gemini-helium',
+                  timeoutMs: 95_000,
+                  maxRetries: maxClientRetries,
+                  baseDelayMs: 1_000,
+                }),
+                signal: controller.signal,
+              }
+            );
+
+            if (!res.ok || !res.body) {
+              retryAfterMsFromRes = parseRetryAfterMs(res.headers.get('Retry-After'));
+              const errText = await res.text().catch(() => 'Gagal menjalankan task.');
+              const msg = errText || `HTTP ${res.status}`;
+              if (isRetryableHttpStatus(res.status)) {
+                throw new RetryableHttpError(msg, res.status, retryAfterMsFromRes);
+              }
+              const fatalErr = new Error(msg) as Error & { noRetry?: boolean };
+              fatalErr.noRetry = true;
+              throw fatalErr;
+            }
+
+            const reader = res.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = '';
+
+            while (true) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              buffer += decoder.decode(value, { stream: true });
+              const frames = buffer.split('\n\n');
+              buffer = frames.pop() ?? '';
+
+              for (const frame of frames) {
+                const line = frame.split('\n').find((l) => l.startsWith('data:'));
+                if (!line) continue;
+                const rawJson = line.slice(5).trim();
+                if (!rawJson) continue;
+                let event: BuildSsePayload & {
+                  longPromptSession?: LongPromptSession;
+                  executedTaskId?: string;
+                  nextTaskId?: string | null;
+                };
+                try {
+                  event = JSON.parse(rawJson) as typeof event;
+                } catch {
+                  continue;
+                }
+
+                if (event.type === 'retry') {
+                  clearServerRetryCountdown();
+                  const delayMs = Math.max(500, event.delayMs ?? 1_000);
+                  const attemptNum = event.attempt ?? 1;
+                  const maxNum = event.maxRetries ?? maxClientRetries;
+                  const reasonText = event.reason || 'Gangguan jaringan / provider sementara';
+                  const endAt = Date.now() + delayMs;
+                  const updateBanner = () => {
+                    const rem = Math.max(1, Math.ceil((endAt - Date.now()) / 1000));
+                    setExecutionRetryStatus({
+                      active: true,
+                      attempt: attemptNum,
+                      maxRetries: maxNum,
+                      delayMs,
+                      remainingSeconds: rem,
+                      reason: reasonText,
+                      target: taskLabel,
+                    });
+                    setStatusMessage(
+                      `Auto-retry ${attemptNum}/${maxNum} dalam ${rem}d (${reasonText})...`
+                    );
+                  };
+                  updateBanner();
+                  serverRetryCountdownTimer = window.setInterval(() => {
+                    if (Date.now() >= endAt) {
+                      clearServerRetryCountdown();
+                      setStatusMessage(`Mencoba ulang task "${taskLabel}" (${attemptNum}/${maxNum})...`);
+                      return;
+                    }
+                    updateBanner();
+                  }, 250);
+                } else if (event.type === 'orchestration') {
+                  clearServerRetryCountdown();
+                  setExecutionRetryStatus(null);
+                  if (event.targetStack) setActiveStack(event.targetStack);
+                  if (event.stackReason) setActiveStackReason(event.stackReason);
+                  if (Array.isArray(event.specialists)) setActiveSpecialists(event.specialists);
+                  setStep('analyze', 'done');
+                  setStep('orchestrate', 'done', event.stackReason || 'Konteks task dipilih');
+                  setStep('generate', 'active', 'Menulis file task...');
+                } else if (event.type === 'status' && event.message) {
+                  setStatusMessage(event.message);
+                  if (/validasi|checkpoint/i.test(event.message)) {
+                    setStep('generate', 'done');
+                    setStep('verify', 'active', event.message);
+                  }
+                } else if (event.type === 'file_start' && event.path) {
+                  clearServerRetryCountdown();
+                  setExecutionRetryStatus(null);
+                  setActiveStreamFile(event.path);
+                  const idx = filesState.findIndex((f) => f.path === event.path);
+                  filesState =
+                    idx >= 0
+                      ? filesState.map((f, i) => (i === idx ? { ...f, status: 'writing' } : f))
+                      : [...filesState, { path: event.path, status: 'writing' }];
+                  setStreamedFiles(filesState);
+                } else if (event.type === 'file_end' && event.path) {
+                  filesState = filesState.map((f) =>
+                    f.path === event.path ? { ...f, status: 'done' } : f
+                  );
+                  setStreamedFiles(filesState);
+                  setActiveStreamFile('');
+                } else if (event.type === 'delta' && event.text) {
+                  if (serverRetryCountdownTimer !== null) {
+                    clearServerRetryCountdown();
+                    setExecutionRetryStatus(null);
+                  }
+                  setStreamCharCount((c) => c + event.text!.length);
+                } else if (event.type === 'error') {
+                  clearServerRetryCountdown();
+                  setExecutionRetryStatus(null);
+                  receivedServerError = true;
+                  if (event.longPromptSession) {
+                    latestSession = event.longPromptSession;
+                    setLongPromptSession(event.longPromptSession);
+                  }
+                  const srvErr = new Error(event.error || event.message || 'Task gagal dijalankan.') as Error & {
+                    noRetry?: boolean;
+                  };
+                  // Server already ran its own backoff retries with provider fallback
+                  srvErr.noRetry = true;
+                  throw srvErr;
+                } else if (event.type === 'done') {
+                  clearServerRetryCountdown();
+                  setExecutionRetryStatus(null);
+                  streamReceivedDone = true;
+                  ok = true;
+                  latestFiles = event.files ?? workingFiles;
+                  const changedFiles = event.changedFiles ?? [];
+                  if (event.longPromptSession) {
+                    latestSession = event.longPromptSession;
+                    setLongPromptSession(event.longPromptSession);
+                  }
+                  nextTaskId = event.nextTaskId ?? null;
+
+                  const nextVersion = createVersionSnapshot(
+                    (currentProj.versions?.length ?? 0) + 1,
+                    event.summary?.slice(0, 48) || taskLabel,
+                    latestFiles,
+                    changedFiles
+                  );
+                  const finalizedSteps: BuildProcessStep[] = stepsState.map((s) =>
+                    s.id === 'verify'
+                      ? {
+                          ...s,
+                          status: event.validation && !event.validation.ok ? 'error' : 'done',
+                          detail: event.validation?.ok
+                            ? 'Validasi task lolos'
+                            : `${event.validation?.errorCount ?? 0} catatan`,
+                        }
+                      : s.id === 'done'
+                        ? { ...s, status: 'done', detail: `${changedFiles.length} file · checkpoint tersimpan` }
+                        : { ...s, status: 'done' }
+                  );
+                  setBuildSteps(finalizedSteps);
+
+                  let updatedSnap: BuilderProject | null = null;
+                  updateProjectById(currentProj.id, (prev) => {
+                    const updated: BuilderProject = {
+                      ...prev,
+                      files: latestFiles,
+                      versions: [...prev.versions, nextVersion],
+                      activeVersionId: nextVersion.id,
+                      updatedAt: Date.now(),
+                      stack: event.targetStack ?? prev.stack,
+                      messages: prev.messages.map((m) =>
+                        m.id === assistantMsgId
+                          ? {
+                              ...m,
+                              content: event.summary || `Task "${taskLabel}" selesai.`,
+                              status: 'done',
+                              changedFiles,
+                              versionId: nextVersion.id,
+                              validation: event.validation,
+                              buildSteps: finalizedSteps,
+                            }
+                          : m
+                      ),
+                    };
+                    updatedSnap = updated;
+                    return updated;
+                  });
+
+                  if (updatedSnap) {
+                    void persistToCloudIfSignedIn(updatedSnap);
+                  }
+                }
+              }
+            }
+
+            if (streamReceivedDone) {
+              completedOrStopped = true;
+              break;
+            }
+            if (!receivedServerError) {
+              throw new Error('Koneksi stream terputus sebelum task selesai.');
+            }
+          } catch (attemptErr) {
+            clearServerRetryCountdown();
+            lastErr = attemptErr;
+
+            if (controller.signal.aborted || (attemptErr as Error)?.name === 'AbortError') {
+              throw attemptErr;
+            }
+
+            const noRetryFlag = Boolean((attemptErr as { noRetry?: boolean })?.noRetry);
+            const retryable = !noRetryFlag && isRetryableError(attemptErr);
+
+            if (!retryable || clientAttempt >= maxClientRetries) {
+              throw attemptErr;
+            }
+
+            const delayMs = computeBackoffDelayMs(clientAttempt + 1, {
+              baseDelayMs: 1_200,
+              maxDelayMs: 16_000,
+              jitterRatio: 0.25,
+              retryAfterMs:
+                attemptErr instanceof RetryableHttpError ? attemptErr.retryAfterMs : retryAfterMsFromRes,
+            });
+            const reason = formatRetryReason(attemptErr);
+
+            await sleepWithBackoffCountdown({
+              delayMs,
+              attempt: clientAttempt + 1,
+              maxRetries: maxClientRetries,
+              reason,
+              target: taskLabel,
+              signal: controller.signal,
+              onCountdown: (info) => {
+                setExecutionRetryStatus(info);
+                setStatusMessage(
+                  `Koneksi terputus (${reason}). Auto-retry ${info.attempt}/${info.maxRetries} dalam ${info.remainingSeconds}d...`
+                );
+              },
+            });
+
+            setExecutionRetryStatus(null);
+            setStatusMessage(`Mencoba ulang task "${taskLabel}" (percobaan ${clientAttempt + 2}/${maxClientRetries + 1})...`);
+            updateProjectById(currentProj.id, (prev) => ({
+              ...prev,
+              messages: prev.messages.map((m) =>
+                m.id === assistantMsgId
+                  ? {
+                      ...m,
+                      content: `Koneksi terganggu (${reason}). Mencoba ulang task "${taskLabel}" (${clientAttempt + 2}/${maxClientRetries + 1})...`,
+                      status: 'streaming',
+                    }
+                  : m
+              ),
+            }));
+          }
         }
 
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const frames = buffer.split('\n\n');
-          buffer = frames.pop() ?? '';
-
-          for (const frame of frames) {
-            const line = frame.split('\n').find((l) => l.startsWith('data:'));
-            if (!line) continue;
-            const rawJson = line.slice(5).trim();
-            if (!rawJson) continue;
-            let event: BuildSsePayload & {
-              longPromptSession?: LongPromptSession;
-              executedTaskId?: string;
-              nextTaskId?: string | null;
-            };
-            try {
-              event = JSON.parse(rawJson) as typeof event;
-            } catch {
-              continue;
-            }
-
-            if (event.type === 'orchestration') {
-              if (event.targetStack) setActiveStack(event.targetStack);
-              if (event.stackReason) setActiveStackReason(event.stackReason);
-              if (Array.isArray(event.specialists)) setActiveSpecialists(event.specialists);
-              setStep('analyze', 'done');
-              setStep('orchestrate', 'done', event.stackReason || 'Konteks task dipilih');
-              setStep('generate', 'active', 'Menulis file task...');
-            } else if (event.type === 'status' && event.message) {
-              setStatusMessage(event.message);
-              if (/validasi|checkpoint/i.test(event.message)) {
-                setStep('generate', 'done');
-                setStep('verify', 'active', event.message);
-              }
-            } else if (event.type === 'file_start' && event.path) {
-              setActiveStreamFile(event.path);
-              const idx = filesState.findIndex((f) => f.path === event.path);
-              filesState =
-                idx >= 0
-                  ? filesState.map((f, i) => (i === idx ? { ...f, status: 'writing' } : f))
-                  : [...filesState, { path: event.path, status: 'writing' }];
-              setStreamedFiles(filesState);
-            } else if (event.type === 'file_end' && event.path) {
-              filesState = filesState.map((f) =>
-                f.path === event.path ? { ...f, status: 'done' } : f
-              );
-              setStreamedFiles(filesState);
-              setActiveStreamFile('');
-            } else if (event.type === 'delta' && event.text) {
-              setStreamCharCount((c) => c + event.text!.length);
-            } else if (event.type === 'error') {
-              if (event.longPromptSession) {
-                latestSession = event.longPromptSession;
-                setLongPromptSession(event.longPromptSession);
-              }
-              throw new Error(event.error || event.message || 'Task gagal dijalankan.');
-            } else if (event.type === 'done') {
-              ok = true;
-              latestFiles = event.files ?? workingFiles;
-              const changedFiles = event.changedFiles ?? [];
-              if (event.longPromptSession) {
-                latestSession = event.longPromptSession;
-                setLongPromptSession(event.longPromptSession);
-              }
-              nextTaskId = event.nextTaskId ?? null;
-
-              const nextVersion = createVersionSnapshot(
-                (currentProj.versions?.length ?? 0) + 1,
-                event.summary?.slice(0, 48) || taskLabel,
-                latestFiles,
-                changedFiles
-              );
-              const finalizedSteps: BuildProcessStep[] = stepsState.map((s) =>
-                s.id === 'verify'
-                  ? {
-                      ...s,
-                      status: event.validation && !event.validation.ok ? 'error' : 'done',
-                      detail: event.validation?.ok
-                        ? 'Validasi task lolos'
-                        : `${event.validation?.errorCount ?? 0} catatan`,
-                    }
-                  : s.id === 'done'
-                    ? { ...s, status: 'done', detail: `${changedFiles.length} file · checkpoint tersimpan` }
-                    : { ...s, status: 'done' }
-              );
-              setBuildSteps(finalizedSteps);
-
-              let updatedSnap: BuilderProject | null = null;
-              updateProjectById(currentProj.id, (prev) => {
-                const updated: BuilderProject = {
-                  ...prev,
-                  files: latestFiles,
-                  versions: [...prev.versions, nextVersion],
-                  activeVersionId: nextVersion.id,
-                  updatedAt: Date.now(),
-                  stack: event.targetStack ?? prev.stack,
-                  messages: prev.messages.map((m) =>
-                    m.id === assistantMsgId
-                      ? {
-                          ...m,
-                          content: event.summary || `Task "${taskLabel}" selesai.`,
-                          status: 'done',
-                          changedFiles,
-                          versionId: nextVersion.id,
-                          validation: event.validation,
-                          buildSteps: finalizedSteps,
-                        }
-                      : m
-                  ),
-                };
-                updatedSnap = updated;
-                return updated;
-              });
-
-              if (updatedSnap) {
-                void persistToCloudIfSignedIn(updatedSnap);
-              }
-            }
-          }
+        if (!completedOrStopped && lastErr) {
+          throw lastErr;
         }
       } catch (err) {
+        clearServerRetryCountdown();
         const isAbort = (err as Error)?.name === 'AbortError';
         const message = isAbort
           ? 'Eksekusi task dihentikan. Checkpoint aman tersimpan.'
@@ -2229,6 +2512,8 @@ Balas HANYA dalam tag <questions>...</questions> berisi JSON valid:
         }));
         showToast(message);
       } finally {
+        clearServerRetryCountdown();
+        setExecutionRetryStatus(null);
         setIsGenerating(false);
         setExecutingTaskId(null);
         setStatusMessage('');
@@ -2240,7 +2525,16 @@ Balas HANYA dalam tag <questions>...</questions> berisi JSON valid:
 
       return { ok, session: latestSession, files: latestFiles, nextTaskId };
     },
-    [activeProject, firebaseUser, longPromptSession, persistToCloudIfSignedIn, selectedModel, showToast, updateProjectById]
+    [
+      activeProject,
+      firebaseUser,
+      longPromptMaxRetries,
+      longPromptSession,
+      persistToCloudIfSignedIn,
+      selectedModel,
+      showToast,
+      updateProjectById,
+    ]
   );
 
   const executeAllLongPromptTasks = useCallback(async () => {
@@ -2287,13 +2581,29 @@ Balas HANYA dalam tag <questions>...</questions> berisi JSON valid:
     if (!activeProject || !firebaseUser) return;
     try {
       const token = await safeIdToken(firebaseUser);
-      const res = await fetch(
+      const res = await fetchWithRetry(
         `/api/long-prompt/sessions/${encodeURIComponent(activeProject.id)}/resume`,
         {
           method: 'POST',
           headers: token ? { Authorization: `Bearer ${token}` } : {},
+        },
+        {
+          maxRetries: longPromptMaxRetries,
+          baseDelayMs: 800,
+          maxDelayMs: 8_000,
+          timeoutMs: 20_000,
+          target: 'Melanjutkan checkpoint',
+          onRetry: (info) => {
+            setExecutionRetryStatus(info);
+            showToast(
+              `Gangguan jaringan (${info.reason}). Auto-retry ${info.attempt}/${info.maxRetries} dalam ${info.remainingSeconds}d...`
+            );
+          },
+          onCountdown: (info) => setExecutionRetryStatus(info),
+          onResolved: () => setExecutionRetryStatus(null),
         }
       );
+      setExecutionRetryStatus(null);
       if (!res.ok) throw new Error('Gagal melanjutkan dari checkpoint.');
       const data = (await res.json()) as {
         session?: LongPromptSession;
@@ -2307,9 +2617,10 @@ Balas HANYA dalam tag <questions>...</questions> berisi JSON valid:
         showToast('Semua task sudah selesai.');
       }
     } catch (err) {
+      setExecutionRetryStatus(null);
       showToast(err instanceof Error ? err.message : 'Gagal melanjutkan checkpoint.');
     }
-  }, [activeProject, executeLongPromptTask, firebaseUser, showToast]);
+  }, [activeProject, executeLongPromptTask, firebaseUser, longPromptMaxRetries, showToast]);
 
   const isAdmin = Boolean(
     userProfile && (userProfile.role === 'admin' || userProfile.role === 'super_admin')
@@ -2691,6 +3002,9 @@ Balas HANYA dalam tag <questions>...</questions> berisi JSON valid:
           initialPromptDraft={longPromptDraft}
           isExecuting={isGenerating && Boolean(executingTaskId)}
           executingTaskId={executingTaskId}
+          maxRetries={longPromptMaxRetries}
+          onMaxRetriesChange={setLongPromptMaxRetries}
+          executionRetryStatus={executionRetryStatus}
           onSessionUpdated={setLongPromptSession}
           onExecuteNextTask={(taskId) => {
             setLongPromptStudioOpen(false);

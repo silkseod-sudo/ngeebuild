@@ -265,7 +265,29 @@ interface IncomingElementContext {
 interface IncomingAttachment {
   name: string;
   mimeType: string;
-  dataUrl: string;
+  dataUrl?: string;
+  kind?: 'image' | 'document' | 'file';
+  size?: number;
+  textContent?: string;
+}
+
+function isImageDataUrl(url?: string | null): boolean {
+  return typeof url === 'string' && url.startsWith('data:image/');
+}
+
+function formatAttachmentPromptContext(att?: IncomingAttachment | null): string {
+  if (!att) return '';
+  if (isImageDataUrl(att.dataUrl)) return '';
+  const safeName = String(att.name || 'lampiran').slice(0, 120);
+  const safeMime = String(att.mimeType || 'application/octet-stream').slice(0, 80);
+  const sizeKb = typeof att.size === 'number' && att.size > 0 ? `${Math.max(1, Math.round(att.size / 1024))} KB` : '';
+  const meta = [safeMime, sizeKb].filter(Boolean).join(', ');
+  if (typeof att.textContent === 'string' && att.textContent.trim()) {
+    const snippet = att.textContent.slice(0, 40_000);
+    const truncated = att.textContent.length > 40_000 ? '\n...(sebagian isi file dipotong untuk efisiensi konteks)' : '';
+    return `\n\n[LAMPIRAN FILE: ${safeName} (${meta})]\n\`\`\`\n${snippet}${truncated}\n\`\`\``;
+  }
+  return `\n\n[LAMPIRAN FILE: ${safeName} (${meta}) — file biner/dokumen dilampirkan oleh pengguna sebagai referensi.]`;
 }
 
 interface BuildRequestBody {
@@ -2916,13 +2938,20 @@ async function startServer() {
           }
         };
 
+        const attachmentContext = includeAttachment ? formatAttachmentPromptContext(body.attachment) : '';
+        const finalUserPrompt = attachmentContext ? `${userPromptText}${attachmentContext}` : userPromptText;
+        const safeImageDataUrl =
+          includeAttachment && isImageDataUrl(body.attachment?.dataUrl)
+            ? body.attachment!.dataUrl!
+            : null;
+
         if (targetProvider === 'bankai') {
           return streamBankAiChat({
             baseUrl: body.baseUrl,
             modelId: targetModel,
             systemInstruction,
-            userText: userPromptText,
-            attachmentDataUrl: includeAttachment ? (body.attachment?.dataUrl ?? null) : null,
+            userText: finalUserPrompt,
+            attachmentDataUrl: safeImageDataUrl,
             retryAttempts: body.retryAttempts,
             timeoutMs: body.timeoutMs,
             signal: upstreamAbort.signal,
@@ -2945,21 +2974,17 @@ async function startServer() {
           | { type: 'image'; mime_type: string; data: string }
         > = [];
 
-        if (
-          includeAttachment &&
-          body.attachment?.dataUrl &&
-          body.attachment.dataUrl.startsWith('data:image/')
-        ) {
-          const commaIdx = body.attachment.dataUrl.indexOf(',');
+        if (safeImageDataUrl) {
+          const commaIdx = safeImageDataUrl.indexOf(',');
           if (commaIdx > -1) {
             inputContent.push({
               type: 'image',
-              mime_type: body.attachment.mimeType || 'image/png',
-              data: body.attachment.dataUrl.slice(commaIdx + 1),
+              mime_type: body.attachment?.mimeType || 'image/png',
+              data: safeImageDataUrl.slice(commaIdx + 1),
             });
           }
         }
-        inputContent.push({ type: 'text', text: userPromptText });
+        inputContent.push({ type: 'text', text: finalUserPrompt });
 
         const resolvedGeminiModel =
           targetModel && targetModel !== 'auto' ? targetModel : 'gemini-helium';
@@ -4029,15 +4054,23 @@ async function startServer() {
       let totalTokens = 0;
       let estimatedUsage = true;
 
+      const chatAttachmentContext = formatAttachmentPromptContext(body.attachment);
+      const chatImageDataUrl = isImageDataUrl(body.attachment?.dataUrl)
+        ? body.attachment!.dataUrl!
+        : null;
+      const defaultAttPrompt = chatImageDataUrl
+        ? 'Jelaskan gambar yang saya lampirkan.'
+        : 'Analisis file atau dokumen yang saya lampirkan.';
+
       if (providerId === 'bankai') {
         const usageResult = await streamBankAiChat({
           baseUrl: body.baseUrl,
           modelId,
           systemInstruction,
-          userText: prompt || 'Jelaskan gambar yang saya lampirkan.',
+          userText: `${prompt || defaultAttPrompt}${chatAttachmentContext}`,
           messages: history,
           temperature,
-          attachmentDataUrl: body.attachment?.dataUrl ?? null,
+          attachmentDataUrl: chatImageDataUrl,
           retryAttempts: 1,
           timeoutMs: 60_000,
           signal: upstreamAbort.signal,
@@ -4060,21 +4093,21 @@ async function startServer() {
           history.length > 0
             ? `Riwayat percakapan sebelumnya:\n${history
                 .map((m) => `${m.role === 'user' ? 'Pengguna' : 'Asisten'}: ${m.content}`)
-                .join('\n\n')}\n\nPesan terbaru pengguna:\n${prompt || 'Jelaskan gambar ini.'}`
-            : prompt || 'Jelaskan gambar ini.';
+                .join('\n\n')}\n\nPesan terbaru pengguna:\n${prompt || defaultAttPrompt}${chatAttachmentContext}`
+            : `${prompt || defaultAttPrompt}${chatAttachmentContext}`;
 
         const inputContent: Array<
           | { type: 'text'; text: string }
           | { type: 'image'; mime_type: string; data: string }
         > = [];
 
-        if (body.attachment?.dataUrl && body.attachment.dataUrl.startsWith('data:image/')) {
-          const commaIdx = body.attachment.dataUrl.indexOf(',');
+        if (chatImageDataUrl) {
+          const commaIdx = chatImageDataUrl.indexOf(',');
           if (commaIdx > -1) {
             inputContent.push({
               type: 'image',
-              mime_type: body.attachment.mimeType || 'image/png',
-              data: body.attachment.dataUrl.slice(commaIdx + 1),
+              mime_type: body.attachment?.mimeType || 'image/png',
+              data: chatImageDataUrl.slice(commaIdx + 1),
             });
           }
         }
@@ -4494,6 +4527,8 @@ async function startServer() {
       providerId?: 'bankai' | 'gemini';
       modelId?: string;
       timeoutMs?: number;
+      maxRetries?: number;
+      baseDelayMs?: number;
       baseUrl?: string;
     };
 
@@ -4514,7 +4549,10 @@ async function startServer() {
       body.currentFiles && typeof body.currentFiles === 'object' ? body.currentFiles : {};
     const providerId: 'bankai' | 'gemini' = body.providerId === 'bankai' ? 'bankai' : session.budget.providerId;
     const modelId = (body.modelId || session.budget.modelId || (providerId === 'bankai' ? 'auto' : 'gemini-helium')).trim();
-    const taskTimeoutMs = Math.min(115_000, Math.max(25_000, Number(body.timeoutMs) || 95_000));
+    const taskTimeoutMs = Math.min(115_000, Math.max(25_000, Number(body.timeoutMs) || 85_000));
+    const maxRetries = Math.min(4, Math.max(0, Number.isFinite(Number(body.maxRetries)) ? Number(body.maxRetries) : 3));
+    const baseDelayMs = Math.min(4_000, Math.max(400, Number(body.baseDelayMs) || 1_000));
+    const maxDelayMs = 16_000;
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -4523,10 +4561,8 @@ async function startServer() {
     res.flushHeaders?.();
 
     let clientClosed = false;
-    const controller = new AbortController();
-    const timeoutTimer = setTimeout(() => {
-      controller.abort(new Error(`Task timeout setelah ${Math.round(taskTimeoutMs / 1000)} detik.`));
-    }, taskTimeoutMs);
+    const clientAbort = new AbortController();
+    let activeAttemptAbort: AbortController | null = null;
     const keepaliveTimer = setInterval(() => {
       if (!clientClosed && !res.writableEnded) {
         res.write(': keepalive\n\n');
@@ -4535,9 +4571,9 @@ async function startServer() {
     res.on('close', () => {
       if (!res.writableEnded) {
         clientClosed = true;
-        controller.abort(new Error('Koneksi klien terputus.'));
+        clientAbort.abort(new Error('Koneksi klien terputus.'));
+        activeAttemptAbort?.abort(new Error('Koneksi klien terputus.'));
       }
-      clearTimeout(timeoutTimer);
       clearInterval(keepaliveTimer);
     });
 
@@ -4619,7 +4655,34 @@ Aturan wajib:
         activeModel = 'auto';
       }
 
-      const callOnce = async (prov: 'bankai' | 'gemini', mod: string) => {
+      const isRetryableServerFailure = (err: unknown): boolean => {
+        const msg = sanitizeErrorMessage(err);
+        if (/belum\s+dikonfigurasi|api\s+key.*tidak\s+valid|invalid\s+api\s+key|permission\s+denied|401|403/i.test(msg)) {
+          return false;
+        }
+        return /timeout|timed\s*out|econnreset|etimedout|econnrefused|rate\s*limit|429|500|502|503|504|overloaded|unavailable|gateway|stream\s+error|network|fetch|provider|upstream|kapasitas/i.test(
+          msg
+        );
+      };
+
+      const sleepCancellable = (ms: number) =>
+        new Promise<void>((resolve, reject) => {
+          if (clientClosed || clientAbort.signal.aborted) {
+            reject(new Error('Koneksi klien terputus.'));
+            return;
+          }
+          const t = setTimeout(() => {
+            clientAbort.signal.removeEventListener('abort', onAbort);
+            resolve();
+          }, ms);
+          const onAbort = () => {
+            clearTimeout(t);
+            reject(new Error('Koneksi klien terputus.'));
+          };
+          clientAbort.signal.addEventListener('abort', onAbort, { once: true });
+        });
+
+      const callOnce = async (prov: 'bankai' | 'gemini', mod: string, attemptSignal: AbortSignal) => {
         let localLastOpen = 0;
         let localLastClose = 0;
         let localPath = '';
@@ -4645,9 +4708,9 @@ Aturan wajib:
             userText: fullPrompt,
             timeoutMs: taskTimeoutMs,
             retryAttempts: 1,
-            signal: controller.signal,
+            signal: attemptSignal,
             onDelta: (chunk, acc) => {
-              if (clientClosed) return;
+              if (clientClosed || attemptSignal.aborted) return;
               track(acc);
               writeSse(res, { type: 'delta', text: chunk });
             },
@@ -4664,7 +4727,12 @@ Aturan wajib:
         });
         let fullText = '';
         for await (const ev of stream) {
-          if (clientClosed || controller.signal.aborted) break;
+          if (clientClosed || attemptSignal.aborted) {
+            if (attemptSignal.aborted && !clientClosed) {
+              throw new Error(`Task timeout setelah ${Math.round(taskTimeoutMs / 1000)} detik.`);
+            }
+            break;
+          }
           if (ev.event_type === 'error') {
             const msg = (ev as { error?: { message?: string } }).error?.message || 'Stream error.';
             throw new Error(msg);
@@ -4686,33 +4754,67 @@ Aturan wajib:
         };
       };
 
-      // Retry with exponential backoff on transient failures (never repeats completed tasks)
+      // Exponential backoff retry loop with jitter + per-attempt timeout isolation + provider fallback
       let result: Awaited<ReturnType<typeof callOnce>> | null = null;
       let lastErr: unknown = null;
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        if (clientClosed || controller.signal.aborted) break;
+      const totalAttempts = maxRetries + 1;
+      for (let attempt = 0; attempt < totalAttempts; attempt += 1) {
+        if (clientClosed || clientAbort.signal.aborted) break;
+
+        if (attempt > 0) {
+          const expDelay = Math.min(maxDelayMs, baseDelayMs * Math.pow(2, attempt - 1));
+          const jitter = Math.floor(Math.random() * expDelay * 0.25);
+          const backoffMs = Math.min(maxDelayMs, expDelay + jitter);
+          const reason = sanitizeErrorMessage(lastErr).slice(0, 140) || 'Gangguan jaringan/provider';
+
+          const fallbackProv: 'bankai' | 'gemini' =
+            activeProvider === 'bankai' && hasGemini
+              ? 'gemini'
+              : activeProvider === 'gemini' && hasBankAi
+                ? 'bankai'
+                : activeProvider;
+          activeProvider = fallbackProv;
+          activeModel = fallbackProv === 'gemini' ? 'gemini-helium' : 'auto';
+
+          writeSse(res, {
+            type: 'retry',
+            attempt,
+            maxRetries,
+            delayMs: backoffMs,
+            reason,
+            providerId: activeProvider,
+            modelId: activeModel,
+          });
+          writeSse(res, {
+            type: 'status',
+            message: `Auto-retry ${attempt}/${maxRetries} dalam ${(backoffMs / 1000).toFixed(1)}d (${reason}) · provider ${activeProvider}...`,
+          });
+          await sleepCancellable(backoffMs);
+        }
+
+        const attemptAbort = new AbortController();
+        activeAttemptAbort = attemptAbort;
+        let timedOut = false;
+        const attemptTimer = setTimeout(() => {
+          timedOut = true;
+          attemptAbort.abort(new Error(`Task timeout setelah ${Math.round(taskTimeoutMs / 1000)} detik.`));
+        }, taskTimeoutMs);
+
         try {
-          if (attempt > 0) {
-            const backoffMs = 800 * Math.pow(2, attempt);
-            writeSse(res, {
-              type: 'status',
-              message: `Koneksi sempat terganggu, mencoba ulang (${attempt}/1) dalam ${backoffMs}ms...`,
-            });
-            await new Promise((r) => setTimeout(r, backoffMs));
-            const fallbackProv: 'bankai' | 'gemini' =
-              activeProvider === 'bankai' && hasGemini
-                ? 'gemini'
-                : activeProvider === 'gemini' && hasBankAi
-                  ? 'bankai'
-                  : activeProvider;
-            activeProvider = fallbackProv;
-            activeModel = fallbackProv === 'gemini' ? 'gemini-helium' : 'auto';
-          }
-          result = await callOnce(activeProvider, activeModel);
+          result = await callOnce(activeProvider, activeModel, attemptAbort.signal);
+          clearTimeout(attemptTimer);
+          activeAttemptAbort = null;
           break;
         } catch (err) {
-          lastErr = err;
-          if (controller.signal.aborted || clientClosed) break;
+          clearTimeout(attemptTimer);
+          activeAttemptAbort = null;
+          lastErr = timedOut
+            ? new Error(`Task timeout setelah ${Math.round(taskTimeoutMs / 1000)} detik.`)
+            : err;
+          if (clientClosed || clientAbort.signal.aborted) break;
+          if (!isRetryableServerFailure(lastErr) || attempt >= maxRetries) {
+            break;
+          }
         }
       }
 
@@ -4828,7 +4930,7 @@ Aturan wajib:
         });
       }
     } finally {
-      clearTimeout(timeoutTimer);
+      activeAttemptAbort?.abort();
       clearInterval(keepaliveTimer);
       if (!res.writableEnded) {
         res.end();
