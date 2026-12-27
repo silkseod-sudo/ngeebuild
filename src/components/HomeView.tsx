@@ -82,10 +82,10 @@ const PLATFORM_UPDATES: ReadonlyArray<{
 ];
 
 const PLAYGROUND_STARTERS: readonly string[] = [
-  'Spill 5 ide game arcade seru yang bisa dimainin di HP',
-  'Bikinin konsep aplikasi tracking jajan biar nggak boncos',
-  'Jelasin cara kerja multi-engine runtime pakai analogi simpel',
-  'Review ide website atau SaaS cuan buat side project 2026',
+  'Beri 5 ide game arcade seru yang nyaman dimainkan di HP',
+  'Buat konsep aplikasi pencatatan pengeluaran harian yang rapi',
+  'Jelaskan cara kerja multi-engine runtime dengan analogi sederhana',
+  'Tinjau ide website atau SaaS untuk proyek sampingan 2026',
 ];
 
 type ProjectFilter = 'all' | 'game-3d' | 'game-2d' | 'web';
