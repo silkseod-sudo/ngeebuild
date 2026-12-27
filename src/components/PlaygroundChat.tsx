@@ -30,6 +30,8 @@ import {
   parsePhotoCommand,
 } from '../utils/photoCommandParser';
 import PhotoEditorPanel from './PhotoEditorPanel';
+import QuickPromptPresets from './QuickPromptPresets';
+import type { QuickPromptPreset } from '../utils/quickPromptPresets';
 
 interface PlaygroundChatProps {
   userCredits: number;
@@ -436,12 +438,17 @@ Silakan pilih templat cepat atau ketik instruksi spesifik Anda di bawah!`,
     }
   };
 
-  const handleSendPrompt = async (overridePrompt?: string) => {
+  const handleSendPrompt = async (overridePrompt?: string, overrideMode?: BuildMode) => {
     const textToSend = overridePrompt || inputPrompt;
+    const effectiveMode = overrideMode || targetMode;
     if (!textToSend.trim() || isLoading || isBankaiBusy) return;
 
+    if (overrideMode && overrideMode !== targetMode) {
+      setTargetMode(overrideMode);
+    }
+
     // Route photo editing instructions in photo-edit mode
-    if (targetMode === 'photo-edit' || (activeRightTab === 'photo' && photoSrc && isLikelyPhotoEditCommand(textToSend))) {
+    if (effectiveMode === 'photo-edit' || (activeRightTab === 'photo' && photoSrc && isLikelyPhotoEditCommand(textToSend))) {
       const activeImage = photoSrc || createSamplePhotoDataUrl('sunset');
       if (!photoSrc) {
         setPhotoSrc(activeImage);
@@ -534,7 +541,7 @@ Silakan pilih templat cepat atau ketik instruksi spesifik Anda di bawah!`,
       let lastPaint = 0;
       const result = await streamChatRequest({
         messages: historyToSend,
-        targetMode,
+        targetMode: effectiveMode,
         model: selectedModel,
         signal: controller.signal,
         onStatus: (status) => {
@@ -870,20 +877,20 @@ Silakan pilih templat cepat atau ketik instruksi spesifik Anda di bawah!`,
           <div ref={messagesEndRef} />
         </div>
 
-        {/* Kerip Ide Saran Cepat */}
-        <div className="px-3 pt-2 pb-1 border-t border-slate-800/60 bg-slate-950/90 flex gap-2 overflow-x-auto no-scrollbar">
-          {promptSuggestions.map((item, idx) => (
-            <button
-              key={idx}
-              type="button"
-              onClick={() => handleSendPrompt(item.prompt)}
-              className="text-[11px] shrink-0 bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-800 hover:border-slate-700 px-2.5 py-1 rounded-full transition-all flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            >
-              <span>{item.title}</span>
-              <ChevronRight className="w-3 h-3 text-slate-500" />
-            </button>
-          ))}
-        </div>
+        {/* Section Preset Prompt Cepat di Atas Chat Bar */}
+        <QuickPromptPresets
+          variant="compact"
+          activeMode={targetMode}
+          disabled={isLoading || isBankaiBusy}
+          onSelectPreset={(preset: QuickPromptPreset) => {
+            setTargetMode(preset.mode);
+            if (preset.mode === 'photo-edit') {
+              setActiveRightTab('photo');
+              setMobileTab('photo');
+            }
+            handleSendPrompt(preset.prompt, preset.mode);
+          }}
+        />
 
         {/* Kotak Masukan Pesan */}
         <div className="p-2.5 sm:p-3 border-t border-slate-800 bg-slate-900/40">

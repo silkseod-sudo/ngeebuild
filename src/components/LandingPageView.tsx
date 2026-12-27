@@ -1,17 +1,18 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Sparkles,
   Send,
   Play,
   Box,
   Layers,
-  ChevronRight,
   Maximize2,
   Zap,
   ArrowRight,
 } from 'lucide-react';
 import type { BuildMode } from '../types';
 import { loadRuntimeConfig, streamChatRequest } from '../utils/streamClient';
+import QuickPromptPresets from './QuickPromptPresets';
+import type { QuickPromptPreset } from '../utils/quickPromptPresets';
 
 interface LandingPageViewProps {
   userCredits: number;
@@ -36,6 +37,17 @@ export default function LandingPageView({
   const [streamError, setStreamError] = useState<string | null>(null);
   const [generatedCode, setGeneratedCode] = useState<string | null>(null);
   const [inlinePreviewOpen, setInlinePreviewOpen] = useState(false);
+  const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const handleSelectPreset = (preset: QuickPromptPreset) => {
+    setPromptText(preset.prompt);
+    setSelectedMode(preset.mode);
+    if (preset.mode === 'photo-edit') {
+      onOpenStudioWithPrompt(preset.prompt, 'photo-edit');
+      return;
+    }
+    promptInputRef.current?.focus();
+  };
 
   const promptSuggestions = [
     {
@@ -131,6 +143,14 @@ export default function LandingPageView({
 
         {/* KONSOL OBROLAN PLAYGROUND DI TENGAH */}
         <div className="relative z-20 w-full max-w-3xl mx-auto px-1 sm:px-0">
+          {/* SECTION PRESET PROMPT POPULER DI ATAS CHAT BAR */}
+          <QuickPromptPresets
+            variant="hero"
+            activeMode={selectedMode}
+            disabled={isGenerating}
+            onSelectPreset={handleSelectPreset}
+          />
+
           <div className="relative bg-slate-900/95 backdrop-blur-xl border border-slate-700/80 hover:border-sky-500/50 rounded-2xl sm:rounded-3xl p-3 sm:p-5 shadow-2xl shadow-black/60 transition-all duration-300">
             {/* Bilah Atas Konsol Obrolan */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-3 mb-3 border-b border-slate-800 text-xs">
@@ -180,6 +200,7 @@ export default function LandingPageView({
             <form onSubmit={handleInlineSubmit} className="space-y-3">
               <div className="relative">
                 <textarea
+                  ref={promptInputRef}
                   value={promptText}
                   onChange={(e) => setPromptText(e.target.value)}
                   onKeyDown={(e) => {
@@ -233,34 +254,6 @@ export default function LandingPageView({
                 </div>
               </div>
             </form>
-
-            {/* Kartu Templat Cepat */}
-            <div className="mt-4 pt-3 border-t border-slate-800/80">
-              <span className="text-[10px] sm:text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-2 block">
-                Templat Ide Cepat:
-              </span>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {promptSuggestions.map((item, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={() => {
-                      setPromptText(item.prompt);
-                      setSelectedMode(item.mode);
-                    }}
-                    className="text-left p-2.5 rounded-xl bg-slate-950/70 hover:bg-slate-800/80 border border-slate-800/80 hover:border-sky-500/50 transition-all flex flex-col justify-between group cursor-pointer"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-slate-200 group-hover:text-sky-400 transition-colors">
-                        {item.title}
-                      </span>
-                      <ChevronRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-sky-400 group-hover:translate-x-0.5 transition-all shrink-0" />
-                    </div>
-                    <span className="text-[10px] text-slate-400 mt-1 line-clamp-1">{item.desc}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
           </div>
 
           {/* PRATINJAU LANGSUNG INLINE */}
