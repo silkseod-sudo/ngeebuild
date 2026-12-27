@@ -420,7 +420,7 @@ NGEEVIBE GAME DEV BUILDER CONTRACT (SKILL TRACK: gamedev):
       params.requirements.worldTasteEnabled
         ? ` | World-Taste Engine: ACTIVE (${params.requirements.worldTasteDirection}, ${params.requirements.worldTasteTechMode})`
         : ''
-    }${params.requirements.gameEngineeringEnabled ? ' | Game Engineering Engine: ACTIVE (Astra 60fps Invariants)' : ''} | Astra Games Knowledge: ACTIVE (475 refs, 29 creator prompts)
+    }${params.requirements.gameEngineeringEnabled ? ' | Game Engineering Engine: ACTIVE (Astra 60fps Invariants)' : ''} | Astra Skills Suite: 14 Auto-Selector Skills ACTIVE (475 refs, 29 creator prompts)
 - Available Game Engines: threejs-3d (default), phaser-2d, pixijs-2d, canvas-2d
 - Native Engine Toolchains: ${nativeToolchainLine}
 - Architecture Layers: ${params.requirements.architecturePlan.layers.join(' -> ')}
@@ -455,7 +455,7 @@ STRICT GAME DEV DELIVERY REQUIREMENTS:
 
 ---
 NGEEVIBE LAYER-1 BUILDER ENGINE CONTRACT (SKILL TRACK: 100x-engineer):
-- Skill Isolation: Strictly 100x-ENGINEER WEB & APPS TRACK + additive GPT 6.3 Astra Reference Craft (zero game-loop overhead unless requested).
+- Skill Isolation: Strictly 100x-ENGINEER WEB & APPS TRACK — Game Dev skills are EXCLUDED (zero game-loop overhead unless requested) + additive GPT 6.3 Astra Reference Craft.
 - Category: ${params.requirements.projectCategory} | Target Runtime: ${params.requirements.runtimeTarget} | 100x Mode: ${activeEngMode}${
     params.requirements.worldTasteEnabled
       ? ` | World-Taste 3D: ACTIVE (${params.requirements.worldTasteDirection})`

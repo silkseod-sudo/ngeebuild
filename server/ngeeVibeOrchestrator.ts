@@ -53,6 +53,8 @@ import {
   type SmartOptimizerState,
 } from './promptContextOptimizer.ts';
 
+import type { AnimeShaderPresetId, GameRenderingStyle } from '../src/types.ts';
+
 export interface OrchestratedBuildInput {
   ownerId: string;
   projectId: string;
@@ -62,6 +64,8 @@ export interface OrchestratedBuildInput {
   selectedElement?: { selector: string } | null;
   forceGameMode?: boolean;
   preferredGameRuntime?: GameRuntimePreference;
+  preferredRenderingStyle?: 'auto' | GameRenderingStyle;
+  preferredAnimePreset?: AnimeShaderPresetId;
   internalAssets?: import('./assetRetrievalEngine.ts').RetrievableAssetRecord[];
   resumeFromCheckpoint?: boolean;
   providerId?: 'bankai' | 'gemini';
@@ -128,6 +132,8 @@ export function prepareAutonomousBuild(input: OrchestratedBuildInput): Orchestra
     selectedElement: input.selectedElement,
     forceGameMode: input.forceGameMode,
     preferredGameRuntime: input.preferredGameRuntime,
+    preferredRenderingStyle: input.preferredRenderingStyle,
+    preferredAnimePreset: input.preferredAnimePreset,
     internalAssets: input.internalAssets,
   });
 

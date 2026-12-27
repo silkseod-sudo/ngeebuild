@@ -16,7 +16,6 @@ import {
   Globe,
   History,
   Image as ImageIcon,
-  Layers,
   Loader2,
   Paperclip,
   PencilLine,
@@ -34,7 +33,6 @@ import type {
   ChatAttachment,
   ChatAttachmentKind,
   ChatMessage,
-  LongPromptSession,
   RuntimeLogEntry,
   SelectedElement,
   SpecialistBadge,
@@ -141,9 +139,6 @@ interface ChatPanelProps {
   streamedFiles?: StreamedFileItem[];
   gameMode?: boolean;
   onToggleGameMode?: () => void;
-  longPromptSession?: LongPromptSession | null;
-  onOpenLongPromptStudio?: (draft?: string) => void;
-  onResumeLongPrompt?: () => void;
 }
 
 function renderInlineMarkdown(text: string): React.ReactNode[] {
@@ -249,9 +244,6 @@ export function ChatPanel({
   streamedFiles = [],
   gameMode = false,
   onToggleGameMode,
-  longPromptSession = null,
-  onOpenLongPromptStudio,
-  onResumeLongPrompt,
 }: ChatPanelProps) {
   const [input, setInput] = useState('');
   const [attachment, setAttachment] = useState<ChatAttachment | null>(null);
@@ -376,13 +368,6 @@ export function ChatPanel({
     if (isGenerating) return;
     const trimmed = input.trim();
     if (!trimmed && !attachment) return;
-    // Never silently truncate long prompts — route them through Long Prompt Studio
-    if (trimmed.length >= 3500 && onOpenLongPromptStudio) {
-      setInput('');
-      setInputError('');
-      onOpenLongPromptStudio(trimmed);
-      return;
-    }
     setInput('');
     setAttachment(null);
     setInputError('');
@@ -1220,62 +1205,6 @@ export function ChatPanel({
           </div>
         )}
 
-      {/* Long Prompt Live Indicator Bar */}
-      {(longPromptSession || input.length >= 1500) && onOpenLongPromptStudio && (
-        <div className="mx-3 mb-2 px-3 py-2 rounded-xl border border-indigo-200/80 dark:border-cyan-500/25 bg-indigo-50/60 dark:bg-[#0e1525] text-[11px] shrink-0">
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0 flex items-center gap-1.5 text-indigo-800 dark:text-cyan-200 font-semibold">
-              <Layers className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">
-                {longPromptSession
-                  ? `Master Prompt: ${longPromptSession.charCount.toLocaleString('id-ID')} kar · ~${longPromptSession.estimatedTokens.toLocaleString('id-ID')} tok`
-                  : `Prompt panjang: ${input.length.toLocaleString('id-ID')} kar · ~${Math.ceil(input.length / 3.5).toLocaleString('id-ID')} tok`}
-              </span>
-            </div>
-            <div className="flex items-center gap-1 shrink-0">
-              {longPromptSession &&
-                longPromptSession.contextStore.pendingTaskIds.length > 0 &&
-                !isGenerating &&
-                onResumeLongPrompt && (
-                  <button
-                    type="button"
-                    onClick={onResumeLongPrompt}
-                    className="px-2 py-0.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-semibold cursor-pointer"
-                  >
-                    Lanjutkan
-                  </button>
-                )}
-              <button
-                type="button"
-                onClick={() => onOpenLongPromptStudio(input.trim() || undefined)}
-                className="px-2 py-0.5 rounded-md border border-indigo-300 dark:border-cyan-500/40 text-indigo-800 dark:text-cyan-200 hover:bg-indigo-100/70 dark:hover:bg-cyan-500/15 text-[10px] font-semibold cursor-pointer"
-              >
-                Buka Studio
-              </button>
-            </div>
-          </div>
-          {longPromptSession ? (
-            <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] font-mono text-slate-600 dark:text-slate-400">
-              <span>{Math.round(longPromptSession.budget.contextWindowTokens / 1000)}k ctx</span>
-              <span>{longPromptSession.totalRequirements} req</span>
-              <span>
-                {longPromptSession.contextStore.completedTaskIds.length}/{longPromptSession.tasks.length} task
-              </span>
-              <span>{longPromptSession.contextStore.pendingTaskIds.length} pending</span>
-              {longPromptSession.lastCheckpointAt > 0 && (
-                <span>
-                  chk {new Date(longPromptSession.lastCheckpointAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}
-                </span>
-              )}
-            </div>
-          ) : (
-            <p className="mt-0.5 text-[10px] text-slate-600 dark:text-slate-400">
-              Prompt di atas 3.500 karakter otomatis diarahkan ke Long Prompt Studio agar dipecah bertahap tanpa kehilangan detail.
-            </p>
-          )}
-        </div>
-      )}
-
       {/* Composer */}
       <form onSubmit={handleSubmit} className="p-3 border-t border-slate-200 dark:border-slate-800">
         {models.length > 0 && (
@@ -1489,7 +1418,7 @@ export function ChatPanel({
                 <Crosshair className="w-4 h-4" />
               </button>
 
-              {/* Mode popover: Review dulu, Game 3D, Master (Long Prompt Studio) */}
+              {/* Mode popover: Review dulu, Game 3D */}
               {(() => {
                 const activeModeCount = (reviewBeforeBuild ? 1 : 0) + (gameMode && onToggleGameMode ? 1 : 0);
                 return (
@@ -1507,7 +1436,7 @@ export function ChatPanel({
                             ? 'text-blue-700 dark:text-cyan-300 bg-blue-50/70 dark:bg-cyan-500/10 hover:bg-blue-100/70 dark:hover:bg-cyan-500/20'
                             : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800'
                       }`}
-                      title="Opsi build: Review dulu, Game 3D, Long Prompt Studio"
+                      title="Opsi build: Review dulu, Game 3D"
                       aria-label="Opsi build dan mode"
                       aria-expanded={modeMenuOpen}
                     >
@@ -1588,39 +1517,6 @@ export function ChatPanel({
                               <span className="w-3 h-3 rounded-full bg-white shadow-sm" />
                             </span>
                           </button>
-                        )}
-
-                        {onOpenLongPromptStudio && (
-                          <>
-                            <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setModeMenuOpen(false);
-                                onOpenLongPromptStudio(input.trim() || undefined);
-                              }}
-                              className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                            >
-                              <div className="flex items-center gap-2 min-w-0">
-                                <Layers
-                                  className={`w-4 h-4 shrink-0 ${
-                                    longPromptSession
-                                      ? 'text-indigo-600 dark:text-cyan-400'
-                                      : 'text-slate-400'
-                                  }`}
-                                />
-                                <div className="min-w-0">
-                                  <div className="text-xs font-medium text-slate-800 dark:text-slate-100 leading-tight">
-                                    Master Prompt Studio
-                                  </div>
-                                  <div className="text-[10px] text-slate-400 leading-tight">
-                                    Prompt panjang &amp; task bertahap
-                                  </div>
-                                </div>
-                              </div>
-                              <ArrowUpRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                            </button>
-                          </>
                         )}
                       </div>
                     )}

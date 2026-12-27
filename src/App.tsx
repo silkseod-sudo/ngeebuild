@@ -38,11 +38,12 @@ import { VersionDrawer } from './components/VersionDrawer';
 import { CustomerSupportWidget } from './components/CustomerSupportWidget';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { BrandLogo } from './components/BrandLogo';
-import { LongPromptStudio } from './components/LongPromptStudio';
 import type { StarterTemplate } from './templates';
 import type { GameStarterTemplate } from './gameTemplates';
 import type {
+  Admin3DAsset,
   AiModel,
+  AnimeShaderPresetId,
   BuildProcessStep,
   BuildValidationSummary,
   BuilderProject,
@@ -53,7 +54,6 @@ import type {
   GameQaReport,
   GameTelemetrySnapshot,
   LegalSection,
-  LongPromptSession,
   ProjectFileMap,
   PublishedSite,
   ReviewClarifyingQuestion,
@@ -75,6 +75,7 @@ import {
 import {
   bootstrapPlatformDefaultsIfNeeded,
   ensureUserAccount,
+  fetchAdmin3DAssets,
   fetchAiCatalog,
   fetchProjectFiles,
   fetchPublicSupportSettings,
@@ -95,18 +96,17 @@ import {
   saveProjects,
   saveTheme,
   type PersistedGameRuntime,
+  type PersistedRenderingStyle,
 } from './utils/storage';
 import { exportProjectAsZip } from './utils/exportProject';
 import {
   computeBackoffDelayMs,
-  fetchWithRetry,
   formatRetryReason,
   isRetryableError,
   isRetryableHttpStatus,
   parseRetryAfterMs,
   RetryableHttpError,
   sleepWithBackoffCountdown,
-  type RetryStatusInfo,
 } from './utils/retryBackoff';
 
 type AppView = 'home' | 'builder' | 'user_dashboard' | 'admin_dashboard' | 'playground' | 'legal';
@@ -138,6 +138,13 @@ interface BuildSsePayload {
   reason?: string;
   providerId?: string;
   modelId?: string;
+  optimizer?: {
+    stagesTotal?: number;
+    stagesCompleted?: number;
+    canContinueFromCheckpoint?: boolean;
+    resumedFromCheckpoint?: boolean;
+    nextStep?: string;
+  };
   error?: string;
 }
 
@@ -469,6 +476,12 @@ export function App() {
   const [preferredGameRuntime, setPreferredGameRuntime] = useState<PersistedGameRuntime>(
     initialState.preferredGameRuntime
   );
+  const [preferredRenderingStyle, setPreferredRenderingStyle] = useState<PersistedRenderingStyle>(
+    initialState.preferredRenderingStyle
+  );
+  const [preferredAnimePreset, setPreferredAnimePreset] = useState<AnimeShaderPresetId>(
+    initialState.preferredAnimePreset
+  );
   const [projectSuggestionsMap, setProjectSuggestionsMap] = useState<Record<string, string[]>>(
     initialState.projectSuggestionsMap
   );
@@ -497,15 +510,8 @@ export function App() {
   const [publishModalOpen, setPublishModalOpen] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
-  const [longPromptSession, setLongPromptSession] = useState<LongPromptSession | null>(null);
-  const [longPromptStudioOpen, setLongPromptStudioOpen] = useState(false);
-  const [longPromptDraft, setLongPromptDraft] = useState<string | undefined>(undefined);
-  const [executingTaskId, setExecutingTaskId] = useState<string | null>(null);
-  const [longPromptMaxRetries, setLongPromptMaxRetries] = useState<number>(3);
-  const [executionRetryStatus, setExecutionRetryStatus] = useState<RetryStatusInfo | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
-  const sequentialStopRef = useRef(false);
   const commandSeqRef = useRef(0);
   const elapsedTimerRef = useRef<number | null>(null);
 
@@ -543,6 +549,45 @@ export function App() {
     saveProjects(projects);
   }, [projects]);
 
+  const adminAssetsCacheRef = useRef<{ items: Admin3DAsset[]; fetchedAt: number }>({
+    items: [],
+    fetchedAt: 0,
+  });
+
+  const loadInternalAssetsForBuild = useCallback(async () => {
+    const now = Date.now();
+    if (now - adminAssetsCacheRef.current.fetchedAt < 60_000 && adminAssetsCacheRef.current.items.length > 0) {
+      return adminAssetsCacheRef.current.items;
+    }
+    try {
+      const timeoutPromise = new Promise<Admin3DAsset[]>((resolve) =>
+        window.setTimeout(() => resolve(adminAssetsCacheRef.current.items), 2500)
+      );
+      const items = await Promise.race([fetchAdmin3DAssets(), timeoutPromise]);
+      const usable = items
+        .filter((a) => a.validationStatus !== 'failed' && Boolean(a.fileUrl))
+        .slice(0, 80)
+        .map((a) => ({
+          ...a,
+          validationReport: a.validationReport
+            ? {
+                ...a.validationReport,
+                materials: Array.isArray(a.validationReport.materials)
+                  ? a.validationReport.materials.slice(0, 12)
+                  : undefined,
+                animationClips: Array.isArray(a.validationReport.animationClips)
+                  ? a.validationReport.animationClips.slice(0, 20)
+                  : undefined,
+              }
+            : undefined,
+        }));
+      adminAssetsCacheRef.current = { items: usable, fetchedAt: Date.now() };
+      return usable;
+    } catch {
+      return adminAssetsCacheRef.current.items;
+    }
+  }, []);
+
   // Persist workspace preferences
   useEffect(() => {
     const persistedView = appView === 'admin_dashboard' ? 'home' : appView;
@@ -555,6 +600,8 @@ export function App() {
       reviewBeforeBuild,
       gameMode,
       preferredGameRuntime,
+      preferredRenderingStyle,
+      preferredAnimePreset,
       projectSuggestionsMap,
     });
   }, [
@@ -566,6 +613,8 @@ export function App() {
     reviewBeforeBuild,
     gameMode,
     preferredGameRuntime,
+    preferredRenderingStyle,
+    preferredAnimePreset,
     projectSuggestionsMap,
   ]);
 
@@ -675,6 +724,11 @@ export function App() {
     () => models.find((m) => m.id === selectedModelDocId) ?? models[0] ?? null,
     [models, selectedModelDocId]
   );
+
+  const activeProjectRef = useRef<BuilderProject | null>(activeProject);
+  activeProjectRef.current = activeProject;
+  const selectedModelRef = useRef<AiModel | null>(selectedModel);
+  selectedModelRef.current = selectedModel;
 
   const persistToCloudIfSignedIn = useCallback(
     async (project: BuilderProject) => {
@@ -833,298 +887,443 @@ export function App() {
           .filter((m) => m.status !== 'error' && m.content.trim())
           .slice(-8)
           .map((m) => ({ role: m.role, content: m.content.slice(0, 1200) }));
+        const looksLikeGame =
+          gameMode ||
+          Boolean(project.isGame) ||
+          /\b(game|3d|rpg|fps|racing|balap|horror|anime|petualangan|shooter|platformer|survival|threejs|phaser|pixi|karakter|npc|monster|senjata|arena)\b/i.test(
+            promptText
+          );
+        const internalAssets = looksLikeGame ? await loadInternalAssetsForBuild() : [];
 
-        const res = await fetch('/api/build', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          body: JSON.stringify({
-            projectId: project.id,
-            prompt: promptText,
-            providerId: selectedModel?.providerId ?? 'gemini',
-            modelId: selectedModel?.modelId ?? 'gemini-helium',
-            currentFiles: project.files,
-            selectedElement: options?.elementContext ?? null,
-            errorContext: options?.errorContext ?? null,
-            attachment: attachment
-              ? {
-                  name: attachment.name,
-                  mimeType: attachment.mimeType,
-                  dataUrl: attachment.dataUrl,
-                  ...(attachment.kind ? { kind: attachment.kind } : {}),
-                  ...(typeof attachment.size === 'number' ? { size: attachment.size } : {}),
-                  ...(attachment.textContent ? { textContent: attachment.textContent } : {}),
-                }
-              : null,
-            history,
-            gameMode: gameMode || Boolean(project.isGame),
-            preferredGameRuntime,
-          }),
-          signal: controller.signal,
-        });
+        let workingFiles: ProjectFileMap = project.files;
+        let workingPrompt = promptText;
+        let workingErrorContext = options?.errorContext ?? null;
+        let continuationRound = 0;
+        const maxAutoContinueRounds = 3;
+        const maxTransientRetries = 2;
 
-        if (!res.ok || !res.body) {
-          const errText = await res.text().catch(() => 'Permintaan build gagal.');
-          throw new Error(errText || `HTTP ${res.status}`);
-        }
+        while (!controller.signal.aborted) {
+          let roundCompletedWithDone = false;
+          let shouldAutoContinue = false;
+          let lastTransientErr: unknown = null;
 
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const frames = buffer.split('\n\n');
-          buffer = frames.pop() ?? '';
-
-          for (const frame of frames) {
-            const line = frame
-              .split('\n')
-              .find((l) => l.startsWith('data:'));
-            if (!line) continue;
-            const rawJson = line.slice(5).trim();
-            if (!rawJson) continue;
-            let event: BuildSsePayload;
-            try {
-              event = JSON.parse(rawJson) as BuildSsePayload;
-            } catch {
-              continue;
+          for (let retryAttempt = 0; retryAttempt <= maxTransientRetries; retryAttempt += 1) {
+            if (controller.signal.aborted) {
+              throw new DOMException('Pembuatan dihentikan oleh pengguna.', 'AbortError');
             }
 
-            if (event.type === 'orchestration') {
-              if (event.targetStack) setActiveStack(event.targetStack);
-              if (event.stackReason) setActiveStackReason(event.stackReason);
-              if (Array.isArray(event.specialists)) setActiveSpecialists(event.specialists);
-              if (event.gamePlan) {
-                updateProjectById(project.id, (prev) => ({
-                  ...prev,
-                  isGame: true,
-                  gamePlan: event.gamePlan,
-                }));
-              }
-              const stackLabel =
-                event.targetStack === 'react-ts'
-                  ? 'React + TypeScript'
-                  : event.targetStack === 'static-web'
-                    ? 'Web Statis'
-                    : '';
-              const specialistNames = Array.isArray(event.specialists)
-                ? event.specialists
-                    .slice(0, 3)
-                    .map((s) => s.name)
-                    .join(', ')
-                : '';
-              const orchDetail =
-                [stackLabel, specialistNames].filter(Boolean).join(' · ') ||
-                event.stackReason ||
-                'Orkestrasi siap';
-              setStep('analyze', 'done');
-              setStep('orchestrate', 'done', orchDetail);
-              setStep('generate', 'active', 'Menyiapkan struktur file...');
-            } else if (event.type === 'status' && event.message) {
-              setStatusMessage(event.message);
-              if (/validasi|gate|audit|qa|perbaik|repair|bundle/i.test(event.message)) {
-                markPriorDone(['analyze', 'orchestrate', 'generate']);
-                setStep('verify', 'active', event.message);
-              } else if (/simpan|versi|pratinjau|selesai/i.test(event.message)) {
-                markPriorDone(['analyze', 'orchestrate', 'generate', 'verify']);
-                setStep('done', 'active', event.message);
-              } else if (
-                stepsState.find((s) => s.id === 'orchestrate')?.status !== 'done'
-              ) {
-                setStep('analyze', 'active', event.message);
-              } else if (
-                stepsState.find((s) => s.id === 'generate')?.status === 'active'
-              ) {
-                setStep('generate', 'active', event.message);
-              }
-            } else if (event.type === 'file_start' && event.path) {
-              setActiveStreamFile(event.path);
-              markPriorDone(['analyze', 'orchestrate']);
-              setStep('generate', 'active', `Menulis ${event.path}`);
-              const existingIdx = filesState.findIndex((f) => f.path === event.path);
-              if (existingIdx >= 0) {
-                filesState = filesState.map((f, idx) =>
-                  idx === existingIdx ? { ...f, status: 'writing' } : f
-                );
-              } else {
-                filesState = [...filesState, { path: event.path, status: 'writing' }];
-              }
-              setStreamedFiles(filesState);
-            } else if (event.type === 'file_end') {
-              if (event.path) {
-                const existingIdx = filesState.findIndex((f) => f.path === event.path);
-                if (existingIdx >= 0) {
-                  filesState = filesState.map((f, idx) =>
-                    idx === existingIdx ? { ...f, status: 'done' } : f
+            if (retryAttempt > 0) {
+              const delayMs = computeBackoffDelayMs(retryAttempt, {
+                baseDelayMs: 1_400,
+                maxDelayMs: 12_000,
+                jitterRatio: 0.25,
+                retryAfterMs:
+                  lastTransientErr instanceof RetryableHttpError
+                    ? lastTransientErr.retryAfterMs
+                    : undefined,
+              });
+              const reason = formatRetryReason(lastTransientErr);
+              await sleepWithBackoffCountdown({
+                delayMs,
+                attempt: retryAttempt,
+                maxRetries: maxTransientRetries,
+                reason,
+                target: continuationRound > 0 ? 'Melanjutkan checkpoint build' : 'Build AI',
+                signal: controller.signal,
+                onCountdown: (info) => {
+                  setStatusMessage(
+                    `Koneksi terputus (${reason}). Auto-retry ${info.attempt}/${info.maxRetries} dalam ${info.remainingSeconds}d...`
                   );
-                } else {
-                  filesState = [...filesState, { path: event.path, status: 'done' }];
-                }
-                setStreamedFiles(filesState);
-                const doneCount = filesState.filter((f) => f.status === 'done').length;
-                setStep('generate', 'active', `${doneCount} file selesai ditulis`);
-              }
-              setActiveStreamFile('');
-            } else if (event.type === 'delta' && event.text) {
-              streamedText += event.text;
-              setStreamCharCount((c) => c + event.text!.length);
-            } else if (event.type === 'error') {
-              throw new Error(event.error || event.message || 'Gagal membangun proyek.');
-            } else if (event.type === 'done') {
-              const nextFiles = event.files ?? project.files;
-              const changedFiles = event.changedFiles ?? [];
-              const nextVersion = createVersionSnapshot(
-                (project.versions?.length ?? 0) + 1,
-                event.title || promptText.slice(0, 40) || 'Pembaruan proyek',
-                nextFiles,
-                changedFiles
-              );
-              const initialSuggestions =
-                Array.isArray(event.suggestions) && event.suggestions.length > 0
-                  ? event.suggestions.slice(0, 4)
-                  : buildFallbackSuggestions(nextFiles);
-
-              filesState = filesState.map((f) => ({ ...f, status: 'done' as const }));
-              setStreamedFiles(filesState);
-
-              const verifyDetail = event.validation
-                ? event.validation.ok
-                  ? `Build Gate lolos${event.validation.warningCount > 0 ? ` (${event.validation.warningCount} catatan)` : ''}`
-                  : `${event.validation.errorCount} error perlu dicek`
-                : 'Pemeriksaan selesai';
-
-              const finalizedSteps: BuildProcessStep[] = stepsState.map((step) => {
-                if (step.id === 'generate') {
-                  return {
-                    ...step,
-                    status: 'done',
-                    detail:
-                      changedFiles.length > 0
-                        ? `${changedFiles.length} file diperbarui`
-                        : step.detail,
-                  };
-                }
-                if (step.id === 'verify') {
-                  return {
-                    ...step,
-                    status: event.validation && !event.validation.ok ? 'error' : 'done',
-                    detail: verifyDetail,
-                  };
-                }
-                if (step.id === 'done') {
-                  return {
-                    ...step,
-                    status: 'done',
-                    detail: `${changedFiles.length} file tersimpan · v${nextVersion.number}`,
-                  };
-                }
-                return { ...step, status: 'done' };
+                },
               });
-              stepsState = finalizedSteps;
-              setBuildSteps(finalizedSteps);
+              setStatusMessage('Menghubungkan kembali ke server AI dari checkpoint terakhir...');
+            }
 
-              setProjectSuggestionsMap((prev) => ({
-                ...prev,
-                [project.id]: initialSuggestions,
-              }));
+            let streamReceivedDone = false;
+            let receivedServerError = false;
+            let retryAfterMsFromRes: number | undefined;
+            const currentModel = selectedModelRef.current ?? selectedModel;
 
-              let updatedProjectSnapshot: BuilderProject | null = null;
-              updateProjectById(project.id, (prev) => {
-                const updated: BuilderProject = {
-                  ...prev,
-                  name:
-                    event.title && prev.name === 'Proyek Baru'
-                      ? event.title
-                      : prev.name,
-                  description: event.summary || prev.description,
-                  files: nextFiles,
-                  versions: [...prev.versions, nextVersion],
-                  activeVersionId: nextVersion.id,
-                  updatedAt: Date.now(),
-                  lastModelId: selectedModel?.modelId,
-                  stack: event.targetStack ?? prev.stack,
-                  ...(event.gamePlan ? { gamePlan: event.gamePlan, isGame: true } : {}),
-                  ...(event.qaReport ? { lastQaReport: event.qaReport } : {}),
-                  messages: prev.messages.map((m) =>
-                    m.id === assistantMsgId
-                      ? {
-                          ...m,
-                          content: event.summary || streamedText || 'Proyek berhasil diperbarui.',
-                          status: 'done',
-                          changedFiles,
-                          suggestions: initialSuggestions,
-                          versionId: nextVersion.id,
-                          providerId: selectedModel?.providerId,
-                          modelId: selectedModel?.modelId,
-                          targetStack: event.targetStack,
-                          stackReason: event.stackReason,
-                          specialists: event.specialists,
-                          validation: event.validation,
-                          gamePlan: event.gamePlan,
-                          qaReport: event.qaReport,
-                          buildSteps: finalizedSteps,
-                        }
-                      : m
-                  ),
-                };
-                updatedProjectSnapshot = updated;
-                return updated;
-              });
-
-              if (updatedProjectSnapshot) {
-                void persistToCloudIfSignedIn(updatedProjectSnapshot);
-              }
-
-              // Automatically fetch fresh, code-grounded development suggestions after build completes
-              void refreshSuggestionsForProject({
-                project: updatedProjectSnapshot ?? { ...project, files: nextFiles },
-                currentFiles: nextFiles,
-                summary: event.summary,
-                lastPrompt: promptText,
-                lastChangedFiles: changedFiles,
-                isGame: Boolean(event.gamePlan || project.isGame || gameMode),
-                gameGenre: event.gamePlan?.genreLabel ?? project.gameGenre,
-                validationWarnings: event.validation?.warnings,
-                previousSuggestions: projectSuggestionsMap[project.id] ?? [],
-              }).then((freshSuggestions) => {
-                if (!freshSuggestions || freshSuggestions.length === 0) return;
-                updateProjectById(project.id, (prev) => ({
-                  ...prev,
-                  messages: prev.messages.map((m) =>
-                    m.id === assistantMsgId ? { ...m, suggestions: freshSuggestions } : m
-                  ),
-                }));
-              });
-
-              if (selectedModel && event.usage?.totalTokens) {
-                const totalTokens = event.usage.totalTokens;
-                const cost = calculateCreditCost(selectedModel, totalTokens);
-                void recordAiUsageAndDeductCredits({
-                  userId: firebaseUser.uid,
+            try {
+              const res = await fetch('/api/build', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                },
+                body: JSON.stringify({
                   projectId: project.id,
-                  providerId: selectedModel.providerId,
-                  modelId: selectedModel.modelId,
-                  promptTokens: event.usage.promptTokens ?? 0,
-                  completionTokens: event.usage.completionTokens ?? 0,
-                  totalTokens,
-                  creditsCharged: cost,
-                  latencyMs: elapsedSeconds * 1000,
-                  status: 'success',
-                  requestId: createId('req'),
-                })
-                  .then((updatedBalance) => {
-                    if (updatedBalance) {
-                      setCreditBalance(updatedBalance);
+                  prompt: workingPrompt,
+                  providerId: currentModel?.providerId ?? 'gemini',
+                  modelId: currentModel?.modelId ?? 'gemini-helium',
+                  currentFiles: workingFiles,
+                  selectedElement: continuationRound === 0 ? (options?.elementContext ?? null) : null,
+                  errorContext: workingErrorContext,
+                  attachment:
+                    continuationRound === 0 && attachment
+                      ? {
+                          name: attachment.name,
+                          mimeType: attachment.mimeType,
+                          dataUrl: attachment.dataUrl,
+                          ...(attachment.kind ? { kind: attachment.kind } : {}),
+                          ...(typeof attachment.size === 'number' ? { size: attachment.size } : {}),
+                          ...(attachment.textContent ? { textContent: attachment.textContent } : {}),
+                        }
+                      : null,
+                  history,
+                  gameMode: gameMode || Boolean(project.isGame),
+                  preferredGameRuntime,
+                  preferredRenderingStyle,
+                  preferredAnimePreset,
+                  internalAssets,
+                }),
+                signal: controller.signal,
+              });
+
+              if (!res.ok || !res.body) {
+                retryAfterMsFromRes = parseRetryAfterMs(res.headers.get('Retry-After'));
+                const errText = await res.text().catch(() => 'Permintaan build gagal.');
+                const msg = errText || `HTTP ${res.status}`;
+                if (isRetryableHttpStatus(res.status)) {
+                  throw new RetryableHttpError(msg, res.status, retryAfterMsFromRes);
+                }
+                const fatalErr = new Error(msg) as Error & { noRetry?: boolean };
+                fatalErr.noRetry = true;
+                throw fatalErr;
+              }
+
+              const reader = res.body.getReader();
+              const decoder = new TextDecoder();
+              let buffer = '';
+
+              while (true) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                buffer += decoder.decode(value, { stream: true });
+                const frames = buffer.split('\n\n');
+                buffer = frames.pop() ?? '';
+
+                for (const frame of frames) {
+                  const line = frame
+                    .split('\n')
+                    .find((l) => l.startsWith('data:'));
+                  if (!line) continue;
+                  const rawJson = line.slice(5).trim();
+                  if (!rawJson) continue;
+                  let event: BuildSsePayload;
+                  try {
+                    event = JSON.parse(rawJson) as BuildSsePayload;
+                  } catch {
+                    continue;
+                  }
+
+                  if (event.type === 'orchestration') {
+                    if (event.targetStack) setActiveStack(event.targetStack);
+                    if (event.stackReason) setActiveStackReason(event.stackReason);
+                    if (Array.isArray(event.specialists)) setActiveSpecialists(event.specialists);
+                    if (event.gamePlan) {
+                      updateProjectById(project.id, (prev) => ({
+                        ...prev,
+                        isGame: true,
+                        gamePlan: event.gamePlan,
+                      }));
                     }
-                  })
-                  .catch(() => {});
+                    const stackLabel =
+                      event.targetStack === 'react-ts'
+                        ? 'React + TypeScript'
+                        : event.targetStack === 'static-web'
+                          ? 'Web Statis'
+                          : '';
+                    const specialistNames = Array.isArray(event.specialists)
+                      ? event.specialists
+                          .slice(0, 3)
+                          .map((s) => s.name)
+                          .join(', ')
+                      : '';
+                    const orchDetail =
+                      [stackLabel, specialistNames].filter(Boolean).join(' · ') ||
+                      event.stackReason ||
+                      'Orkestrasi siap';
+                    setStep('analyze', 'done');
+                    setStep('orchestrate', 'done', orchDetail);
+                    setStep('generate', 'active', 'Menyiapkan struktur file...');
+                  } else if (event.type === 'status' && event.message) {
+                    setStatusMessage(event.message);
+                    if (/validasi|gate|audit|qa|perbaik|repair|bundle/i.test(event.message)) {
+                      markPriorDone(['analyze', 'orchestrate', 'generate']);
+                      setStep('verify', 'active', event.message);
+                    } else if (/simpan|versi|pratinjau|selesai/i.test(event.message)) {
+                      markPriorDone(['analyze', 'orchestrate', 'generate', 'verify']);
+                      setStep('done', 'active', event.message);
+                    } else if (
+                      stepsState.find((s) => s.id === 'orchestrate')?.status !== 'done'
+                    ) {
+                      setStep('analyze', 'active', event.message);
+                    } else if (
+                      stepsState.find((s) => s.id === 'generate')?.status === 'active'
+                    ) {
+                      setStep('generate', 'active', event.message);
+                    }
+                  } else if (event.type === 'file_start' && event.path) {
+                    setActiveStreamFile(event.path);
+                    markPriorDone(['analyze', 'orchestrate']);
+                    setStep('generate', 'active', `Menulis ${event.path}`);
+                    const existingIdx = filesState.findIndex((f) => f.path === event.path);
+                    if (existingIdx >= 0) {
+                      filesState = filesState.map((f, idx) =>
+                        idx === existingIdx ? { ...f, status: 'writing' } : f
+                      );
+                    } else {
+                      filesState = [...filesState, { path: event.path, status: 'writing' }];
+                    }
+                    setStreamedFiles(filesState);
+                  } else if (event.type === 'file_end') {
+                    if (event.path) {
+                      const existingIdx = filesState.findIndex((f) => f.path === event.path);
+                      if (existingIdx >= 0) {
+                        filesState = filesState.map((f, idx) =>
+                          idx === existingIdx ? { ...f, status: 'done' } : f
+                        );
+                      } else {
+                        filesState = [...filesState, { path: event.path, status: 'done' }];
+                      }
+                      setStreamedFiles(filesState);
+                      const doneCount = filesState.filter((f) => f.status === 'done').length;
+                      setStep('generate', 'active', `${doneCount} file selesai ditulis`);
+                    }
+                    setActiveStreamFile('');
+                  } else if (event.type === 'delta' && event.text) {
+                    streamedText += event.text;
+                    setStreamCharCount((c) => c + event.text!.length);
+                  } else if (event.type === 'error') {
+                    receivedServerError = true;
+                    const errMsg = event.error || event.message || 'Gagal membangun proyek.';
+                    const srvErr = new Error(errMsg) as Error & { noRetry?: boolean };
+                    srvErr.noRetry = !/timeout|rate\s*limit|429|502|503|504|overloaded|idle|network/i.test(
+                      errMsg
+                    );
+                    throw srvErr;
+                  } else if (event.type === 'done') {
+                    streamReceivedDone = true;
+                    roundCompletedWithDone = true;
+                    const nextFiles = event.files ?? workingFiles;
+                    const changedFiles = event.changedFiles ?? [];
+                    workingFiles = nextFiles;
+
+                    const hasMoreStages =
+                      Boolean(event.optimizer?.canContinueFromCheckpoint) &&
+                      ((event.optimizer?.stagesCompleted ?? 0) < (event.optimizer?.stagesTotal ?? 0) ||
+                        Boolean(event.validation && !event.validation.ok));
+
+                    if (
+                      hasMoreStages &&
+                      continuationRound < maxAutoContinueRounds &&
+                      !controller.signal.aborted
+                    ) {
+                      continuationRound += 1;
+                      shouldAutoContinue = true;
+                      workingErrorContext =
+                        event.validation && !event.validation.ok && Array.isArray(event.validation.errors)
+                          ? event.validation.errors.slice(0, 4).join('\n')
+                          : null;
+                      workingPrompt = workingErrorContext
+                        ? `Lanjutkan build dari checkpoint terakhir (${event.optimizer?.stagesCompleted ?? 0}/${event.optimizer?.stagesTotal ?? 0} tahap) dan perbaiki error tersisa:\n${workingErrorContext}\nTarget awal: ${promptText.slice(0, 600)}`
+                        : `Lanjutkan build dari checkpoint terakhir (${event.optimizer?.stagesCompleted ?? 0}/${event.optimizer?.stagesTotal ?? 0} tahap) sampai seluruh fitur pada prompt selesai tanpa mengulang file yang sudah jadi.\nTarget awal: ${promptText.slice(0, 600)}`;
+
+                      updateProjectById(project.id, (prev) => ({
+                        ...prev,
+                        files: nextFiles,
+                        updatedAt: Date.now(),
+                        stack: event.targetStack ?? prev.stack,
+                        ...(event.gamePlan ? { gamePlan: event.gamePlan, isGame: true } : {}),
+                        messages: prev.messages.map((m) =>
+                          m.id === assistantMsgId
+                            ? {
+                                ...m,
+                                content: `Progres checkpoint tersimpan (${event.optimizer?.stagesCompleted ?? 0}/${event.optimizer?.stagesTotal ?? 0} tahap) — melanjutkan otomatis ke tahap berikutnya...`,
+                                status: 'streaming',
+                                changedFiles,
+                              }
+                            : m
+                        ),
+                      }));
+                      setStatusMessage(
+                        `Melanjutkan otomatis dari checkpoint (${continuationRound}/${maxAutoContinueRounds})...`
+                      );
+                      continue;
+                    }
+
+                    const nextVersion = createVersionSnapshot(
+                      (project.versions?.length ?? 0) + 1,
+                      event.title || promptText.slice(0, 40) || 'Pembaruan proyek',
+                      nextFiles,
+                      changedFiles
+                    );
+                    const initialSuggestions =
+                      Array.isArray(event.suggestions) && event.suggestions.length > 0
+                        ? event.suggestions.slice(0, 4)
+                        : buildFallbackSuggestions(nextFiles);
+
+                    filesState = filesState.map((f) => ({ ...f, status: 'done' as const }));
+                    setStreamedFiles(filesState);
+
+                    const verifyDetail = event.validation
+                      ? event.validation.ok
+                        ? `Build Gate lolos${event.validation.warningCount > 0 ? ` (${event.validation.warningCount} catatan)` : ''}`
+                        : `${event.validation.errorCount} error perlu dicek`
+                      : 'Pemeriksaan selesai';
+
+                    const finalizedSteps: BuildProcessStep[] = stepsState.map((step) => {
+                      if (step.id === 'generate') {
+                        return {
+                          ...step,
+                          status: 'done',
+                          detail:
+                            changedFiles.length > 0
+                              ? `${changedFiles.length} file diperbarui`
+                              : step.detail,
+                        };
+                      }
+                      if (step.id === 'verify') {
+                        return {
+                          ...step,
+                          status: event.validation && !event.validation.ok ? 'error' : 'done',
+                          detail: verifyDetail,
+                        };
+                      }
+                      if (step.id === 'done') {
+                        return {
+                          ...step,
+                          status: 'done',
+                          detail: `${changedFiles.length} file tersimpan · v${nextVersion.number}`,
+                        };
+                      }
+                      return { ...step, status: 'done' };
+                    });
+                    stepsState = finalizedSteps;
+                    setBuildSteps(finalizedSteps);
+
+                    setProjectSuggestionsMap((prev) => ({
+                      ...prev,
+                      [project.id]: initialSuggestions,
+                    }));
+
+                    let updatedProjectSnapshot: BuilderProject | null = null;
+                    updateProjectById(project.id, (prev) => {
+                      const updated: BuilderProject = {
+                        ...prev,
+                        name:
+                          event.title && prev.name === 'Proyek Baru'
+                            ? event.title
+                            : prev.name,
+                        description: event.summary || prev.description,
+                        files: nextFiles,
+                        versions: [...prev.versions, nextVersion],
+                        activeVersionId: nextVersion.id,
+                        updatedAt: Date.now(),
+                        lastModelId: currentModel?.modelId,
+                        stack: event.targetStack ?? prev.stack,
+                        ...(event.gamePlan ? { gamePlan: event.gamePlan, isGame: true } : {}),
+                        ...(event.qaReport ? { lastQaReport: event.qaReport } : {}),
+                        messages: prev.messages.map((m) =>
+                          m.id === assistantMsgId
+                            ? {
+                                ...m,
+                                content: event.summary || streamedText || 'Proyek berhasil diperbarui.',
+                                status: 'done',
+                                changedFiles,
+                                suggestions: initialSuggestions,
+                                versionId: nextVersion.id,
+                                providerId: currentModel?.providerId,
+                                modelId: currentModel?.modelId,
+                                targetStack: event.targetStack,
+                                stackReason: event.stackReason,
+                                specialists: event.specialists,
+                                validation: event.validation,
+                                gamePlan: event.gamePlan,
+                                qaReport: event.qaReport,
+                                buildSteps: finalizedSteps,
+                              }
+                            : m
+                        ),
+                      };
+                      updatedProjectSnapshot = updated;
+                      return updated;
+                    });
+
+                    if (updatedProjectSnapshot) {
+                      void persistToCloudIfSignedIn(updatedProjectSnapshot);
+                    }
+
+                    // Automatically fetch fresh, code-grounded development suggestions after build completes
+                    void refreshSuggestionsForProject({
+                      project: updatedProjectSnapshot ?? { ...project, files: nextFiles },
+                      currentFiles: nextFiles,
+                      summary: event.summary,
+                      lastPrompt: promptText,
+                      lastChangedFiles: changedFiles,
+                      isGame: Boolean(event.gamePlan || project.isGame || gameMode),
+                      gameGenre: event.gamePlan?.genreLabel ?? project.gameGenre,
+                      validationWarnings: event.validation?.warnings,
+                      previousSuggestions: projectSuggestionsMap[project.id] ?? [],
+                    }).then((freshSuggestions) => {
+                      if (!freshSuggestions || freshSuggestions.length === 0) return;
+                      updateProjectById(project.id, (prev) => ({
+                        ...prev,
+                        messages: prev.messages.map((m) =>
+                          m.id === assistantMsgId ? { ...m, suggestions: freshSuggestions } : m
+                        ),
+                      }));
+                    });
+
+                    if (currentModel && event.usage?.totalTokens) {
+                      const totalTokens = event.usage.totalTokens;
+                      const cost = calculateCreditCost(currentModel, totalTokens);
+                      void recordAiUsageAndDeductCredits({
+                        userId: firebaseUser.uid,
+                        projectId: project.id,
+                        providerId: currentModel.providerId,
+                        modelId: currentModel.modelId,
+                        promptTokens: event.usage.promptTokens ?? 0,
+                        completionTokens: event.usage.completionTokens ?? 0,
+                        totalTokens,
+                        creditsCharged: cost,
+                        latencyMs: elapsedSeconds * 1000,
+                        status: 'success',
+                        requestId: createId('req'),
+                      })
+                        .then((updatedBalance) => {
+                          if (updatedBalance) {
+                            setCreditBalance(updatedBalance);
+                          }
+                        })
+                        .catch(() => {});
+                    }
+                  }
+                }
+              }
+
+              if (streamReceivedDone) {
+                break;
+              }
+              if (!receivedServerError) {
+                throw new Error('Koneksi stream build terputus sebelum selesai.');
+              }
+            } catch (attemptErr) {
+              lastTransientErr = attemptErr;
+              if (controller.signal.aborted || (attemptErr as Error)?.name === 'AbortError') {
+                throw attemptErr;
+              }
+              const noRetryFlag = Boolean((attemptErr as { noRetry?: boolean })?.noRetry);
+              const retryable = !noRetryFlag && isRetryableError(attemptErr);
+              if (!retryable || retryAttempt >= maxTransientRetries) {
+                throw attemptErr;
               }
             }
+          }
+
+          if (!roundCompletedWithDone || !shouldAutoContinue) {
+            break;
           }
         }
       } catch (err) {
@@ -1181,8 +1380,11 @@ export function App() {
       elapsedSeconds,
       firebaseUser,
       gameMode,
+      loadInternalAssetsForBuild,
       persistToCloudIfSignedIn,
+      preferredAnimePreset,
       preferredGameRuntime,
+      preferredRenderingStyle,
       projectSuggestionsMap,
       refreshSuggestionsForProject,
       selectedModel,
@@ -2088,540 +2290,6 @@ Balas HANYA JSON valid di dalam tag <questions>...</questions>:
     });
   }, [activeProject, firebaseUser, gameMode, projectSuggestionsMap, refreshSuggestionsForProject]);
 
-  // Load persisted Long Prompt session when switching active project
-  useEffect(() => {
-    if (!activeProjectId || !firebaseUser) {
-      setLongPromptSession(null);
-      return;
-    }
-    const loaderAbort = new AbortController();
-    let cancelled = false;
-    void (async () => {
-      try {
-        const token = await safeIdToken(firebaseUser);
-        const res = await fetchWithRetry(
-          `/api/long-prompt/sessions/${encodeURIComponent(activeProjectId)}`,
-          { headers: token ? { Authorization: `Bearer ${token}` } : {} },
-          {
-            maxRetries: Math.min(2, longPromptMaxRetries),
-            baseDelayMs: 600,
-            maxDelayMs: 4_000,
-            timeoutMs: 12_000,
-            signal: loaderAbort.signal,
-            target: 'Memuat sesi Long Prompt',
-          }
-        );
-        if (!res.ok || cancelled) return;
-        const data = (await res.json()) as { session?: LongPromptSession | null };
-        if (!cancelled) {
-          setLongPromptSession(data.session ?? null);
-        }
-      } catch {
-        // non-fatal
-      }
-    })();
-    return () => {
-      cancelled = true;
-      loaderAbort.abort();
-    };
-  }, [activeProjectId, firebaseUser, longPromptMaxRetries]);
-
-  const executeLongPromptTask = useCallback(
-    async (
-      taskId?: string,
-      filesOverride?: ProjectFileMap
-    ): Promise<{
-      ok: boolean;
-      session: LongPromptSession | null;
-      files: ProjectFileMap;
-      nextTaskId: string | null;
-    }> => {
-      const currentProj = activeProject;
-      if (!currentProj || !firebaseUser) {
-        showToast('Silakan masuk terlebih dahulu untuk menjalankan task Long Prompt.');
-        return { ok: false, session: longPromptSession, files: currentProj?.files ?? {}, nextTaskId: null };
-      }
-
-      abortRef.current?.abort();
-      const controller = new AbortController();
-      abortRef.current = controller;
-
-      const workingFiles = filesOverride ?? currentProj.files;
-      const assistantMsgId = createId('msg');
-      const taskLabel =
-        longPromptSession?.tasks.find((t) => t.id === (taskId || longPromptSession.currentTaskId))
-          ?.title ?? 'Task berikutnya';
-
-      updateProjectById(currentProj.id, (prev) => ({
-        ...prev,
-        messages: [
-          ...prev.messages,
-          {
-            id: assistantMsgId,
-            role: 'assistant',
-            content: `Menjalankan task bertahap: ${taskLabel}...`,
-            timestamp: Date.now(),
-            status: 'streaming',
-          },
-        ],
-        updatedAt: Date.now(),
-      }));
-
-      let stepsState: BuildProcessStep[] = createInitialBuildSteps();
-      let filesState: StreamedFileItem[] = [];
-      const setStep = (id: string, status: BuildProcessStep['status'], detail?: string) => {
-        stepsState = stepsState.map((s) =>
-          s.id === id ? { ...s, status, ...(detail !== undefined ? { detail } : {}) } : s
-        );
-        setBuildSteps(stepsState);
-      };
-
-      setIsGenerating(true);
-      setExecutingTaskId(taskId ?? longPromptSession?.currentTaskId ?? null);
-      setStatusMessage(`Menyiapkan konteks terfokus untuk ${taskLabel}...`);
-      setActiveStreamFile('');
-      setStreamCharCount(0);
-      setBuildSteps(stepsState);
-      setStreamedFiles([]);
-
-      let latestSession: LongPromptSession | null = longPromptSession;
-      let latestFiles: ProjectFileMap = workingFiles;
-      let nextTaskId: string | null = null;
-      let ok = false;
-      let serverRetryCountdownTimer: number | null = null;
-      const clearServerRetryCountdown = () => {
-        if (serverRetryCountdownTimer !== null) {
-          window.clearInterval(serverRetryCountdownTimer);
-          serverRetryCountdownTimer = null;
-        }
-      };
-
-      const maxClientRetries = Math.min(4, Math.max(0, longPromptMaxRetries));
-
-      try {
-        const token = await safeIdToken(firebaseUser);
-        let completedOrStopped = false;
-        let receivedServerError = false;
-        let lastErr: unknown = null;
-
-        for (let clientAttempt = 0; clientAttempt <= maxClientRetries; clientAttempt += 1) {
-          if (controller.signal.aborted) {
-            throw new DOMException('Eksekusi task dibatalkan.', 'AbortError');
-          }
-
-          let streamReceivedDone = false;
-          let retryAfterMsFromRes: number | undefined;
-
-          try {
-            const res = await fetch(
-              `/api/long-prompt/sessions/${encodeURIComponent(currentProj.id)}/execute-task`,
-              {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  ...(token ? { Authorization: `Bearer ${token}` } : {}),
-                },
-                body: JSON.stringify({
-                  taskId,
-                  currentFiles: workingFiles,
-                  providerId: selectedModel?.providerId === 'bankai' ? 'bankai' : 'gemini',
-                  modelId: selectedModel?.modelId ?? 'gemini-helium',
-                  timeoutMs: 95_000,
-                  maxRetries: maxClientRetries,
-                  baseDelayMs: 1_000,
-                }),
-                signal: controller.signal,
-              }
-            );
-
-            if (!res.ok || !res.body) {
-              retryAfterMsFromRes = parseRetryAfterMs(res.headers.get('Retry-After'));
-              const errText = await res.text().catch(() => 'Gagal menjalankan task.');
-              const msg = errText || `HTTP ${res.status}`;
-              if (isRetryableHttpStatus(res.status)) {
-                throw new RetryableHttpError(msg, res.status, retryAfterMsFromRes);
-              }
-              const fatalErr = new Error(msg) as Error & { noRetry?: boolean };
-              fatalErr.noRetry = true;
-              throw fatalErr;
-            }
-
-            const reader = res.body.getReader();
-            const decoder = new TextDecoder();
-            let buffer = '';
-
-            while (true) {
-              const { value, done } = await reader.read();
-              if (done) break;
-              buffer += decoder.decode(value, { stream: true });
-              const frames = buffer.split('\n\n');
-              buffer = frames.pop() ?? '';
-
-              for (const frame of frames) {
-                const line = frame.split('\n').find((l) => l.startsWith('data:'));
-                if (!line) continue;
-                const rawJson = line.slice(5).trim();
-                if (!rawJson) continue;
-                let event: BuildSsePayload & {
-                  longPromptSession?: LongPromptSession;
-                  executedTaskId?: string;
-                  nextTaskId?: string | null;
-                };
-                try {
-                  event = JSON.parse(rawJson) as typeof event;
-                } catch {
-                  continue;
-                }
-
-                if (event.type === 'retry') {
-                  clearServerRetryCountdown();
-                  const delayMs = Math.max(500, event.delayMs ?? 1_000);
-                  const attemptNum = event.attempt ?? 1;
-                  const maxNum = event.maxRetries ?? maxClientRetries;
-                  const reasonText = event.reason || 'Gangguan jaringan / provider sementara';
-                  const endAt = Date.now() + delayMs;
-                  const updateBanner = () => {
-                    const rem = Math.max(1, Math.ceil((endAt - Date.now()) / 1000));
-                    setExecutionRetryStatus({
-                      active: true,
-                      attempt: attemptNum,
-                      maxRetries: maxNum,
-                      delayMs,
-                      remainingSeconds: rem,
-                      reason: reasonText,
-                      target: taskLabel,
-                    });
-                    setStatusMessage(
-                      `Auto-retry ${attemptNum}/${maxNum} dalam ${rem}d (${reasonText})...`
-                    );
-                  };
-                  updateBanner();
-                  serverRetryCountdownTimer = window.setInterval(() => {
-                    if (Date.now() >= endAt) {
-                      clearServerRetryCountdown();
-                      setStatusMessage(`Mencoba ulang task "${taskLabel}" (${attemptNum}/${maxNum})...`);
-                      return;
-                    }
-                    updateBanner();
-                  }, 250);
-                } else if (event.type === 'orchestration') {
-                  clearServerRetryCountdown();
-                  setExecutionRetryStatus(null);
-                  if (event.targetStack) setActiveStack(event.targetStack);
-                  if (event.stackReason) setActiveStackReason(event.stackReason);
-                  if (Array.isArray(event.specialists)) setActiveSpecialists(event.specialists);
-                  setStep('analyze', 'done');
-                  setStep('orchestrate', 'done', event.stackReason || 'Konteks task dipilih');
-                  setStep('generate', 'active', 'Menulis file task...');
-                } else if (event.type === 'status' && event.message) {
-                  setStatusMessage(event.message);
-                  if (/validasi|checkpoint/i.test(event.message)) {
-                    setStep('generate', 'done');
-                    setStep('verify', 'active', event.message);
-                  }
-                } else if (event.type === 'file_start' && event.path) {
-                  clearServerRetryCountdown();
-                  setExecutionRetryStatus(null);
-                  setActiveStreamFile(event.path);
-                  const idx = filesState.findIndex((f) => f.path === event.path);
-                  filesState =
-                    idx >= 0
-                      ? filesState.map((f, i) => (i === idx ? { ...f, status: 'writing' } : f))
-                      : [...filesState, { path: event.path, status: 'writing' }];
-                  setStreamedFiles(filesState);
-                } else if (event.type === 'file_end' && event.path) {
-                  filesState = filesState.map((f) =>
-                    f.path === event.path ? { ...f, status: 'done' } : f
-                  );
-                  setStreamedFiles(filesState);
-                  setActiveStreamFile('');
-                } else if (event.type === 'delta' && event.text) {
-                  if (serverRetryCountdownTimer !== null) {
-                    clearServerRetryCountdown();
-                    setExecutionRetryStatus(null);
-                  }
-                  setStreamCharCount((c) => c + event.text!.length);
-                } else if (event.type === 'error') {
-                  clearServerRetryCountdown();
-                  setExecutionRetryStatus(null);
-                  receivedServerError = true;
-                  if (event.longPromptSession) {
-                    latestSession = event.longPromptSession;
-                    setLongPromptSession(event.longPromptSession);
-                  }
-                  const srvErr = new Error(event.error || event.message || 'Task gagal dijalankan.') as Error & {
-                    noRetry?: boolean;
-                  };
-                  // Server already ran its own backoff retries with provider fallback
-                  srvErr.noRetry = true;
-                  throw srvErr;
-                } else if (event.type === 'done') {
-                  clearServerRetryCountdown();
-                  setExecutionRetryStatus(null);
-                  streamReceivedDone = true;
-                  ok = true;
-                  latestFiles = event.files ?? workingFiles;
-                  const changedFiles = event.changedFiles ?? [];
-                  if (event.longPromptSession) {
-                    latestSession = event.longPromptSession;
-                    setLongPromptSession(event.longPromptSession);
-                  }
-                  nextTaskId = event.nextTaskId ?? null;
-
-                  const nextVersion = createVersionSnapshot(
-                    (currentProj.versions?.length ?? 0) + 1,
-                    event.summary?.slice(0, 48) || taskLabel,
-                    latestFiles,
-                    changedFiles
-                  );
-                  const finalizedSteps: BuildProcessStep[] = stepsState.map((s) =>
-                    s.id === 'verify'
-                      ? {
-                          ...s,
-                          status: event.validation && !event.validation.ok ? 'error' : 'done',
-                          detail: event.validation?.ok
-                            ? 'Validasi task lolos'
-                            : `${event.validation?.errorCount ?? 0} catatan`,
-                        }
-                      : s.id === 'done'
-                        ? { ...s, status: 'done', detail: `${changedFiles.length} file · checkpoint tersimpan` }
-                        : { ...s, status: 'done' }
-                  );
-                  setBuildSteps(finalizedSteps);
-
-                  let updatedSnap: BuilderProject | null = null;
-                  updateProjectById(currentProj.id, (prev) => {
-                    const updated: BuilderProject = {
-                      ...prev,
-                      files: latestFiles,
-                      versions: [...prev.versions, nextVersion],
-                      activeVersionId: nextVersion.id,
-                      updatedAt: Date.now(),
-                      stack: event.targetStack ?? prev.stack,
-                      messages: prev.messages.map((m) =>
-                        m.id === assistantMsgId
-                          ? {
-                              ...m,
-                              content: event.summary || `Task "${taskLabel}" selesai.`,
-                              status: 'done',
-                              changedFiles,
-                              versionId: nextVersion.id,
-                              validation: event.validation,
-                              buildSteps: finalizedSteps,
-                            }
-                          : m
-                      ),
-                    };
-                    updatedSnap = updated;
-                    return updated;
-                  });
-
-                  if (updatedSnap) {
-                    void persistToCloudIfSignedIn(updatedSnap);
-                  }
-                }
-              }
-            }
-
-            if (streamReceivedDone) {
-              completedOrStopped = true;
-              break;
-            }
-            if (!receivedServerError) {
-              throw new Error('Koneksi stream terputus sebelum task selesai.');
-            }
-          } catch (attemptErr) {
-            clearServerRetryCountdown();
-            lastErr = attemptErr;
-
-            if (controller.signal.aborted || (attemptErr as Error)?.name === 'AbortError') {
-              throw attemptErr;
-            }
-
-            const noRetryFlag = Boolean((attemptErr as { noRetry?: boolean })?.noRetry);
-            const retryable = !noRetryFlag && isRetryableError(attemptErr);
-
-            if (!retryable || clientAttempt >= maxClientRetries) {
-              throw attemptErr;
-            }
-
-            const delayMs = computeBackoffDelayMs(clientAttempt + 1, {
-              baseDelayMs: 1_200,
-              maxDelayMs: 16_000,
-              jitterRatio: 0.25,
-              retryAfterMs:
-                attemptErr instanceof RetryableHttpError ? attemptErr.retryAfterMs : retryAfterMsFromRes,
-            });
-            const reason = formatRetryReason(attemptErr);
-
-            await sleepWithBackoffCountdown({
-              delayMs,
-              attempt: clientAttempt + 1,
-              maxRetries: maxClientRetries,
-              reason,
-              target: taskLabel,
-              signal: controller.signal,
-              onCountdown: (info) => {
-                setExecutionRetryStatus(info);
-                setStatusMessage(
-                  `Koneksi terputus (${reason}). Auto-retry ${info.attempt}/${info.maxRetries} dalam ${info.remainingSeconds}d...`
-                );
-              },
-            });
-
-            setExecutionRetryStatus(null);
-            setStatusMessage(`Mencoba ulang task "${taskLabel}" (percobaan ${clientAttempt + 2}/${maxClientRetries + 1})...`);
-            updateProjectById(currentProj.id, (prev) => ({
-              ...prev,
-              messages: prev.messages.map((m) =>
-                m.id === assistantMsgId
-                  ? {
-                      ...m,
-                      content: `Koneksi terganggu (${reason}). Mencoba ulang task "${taskLabel}" (${clientAttempt + 2}/${maxClientRetries + 1})...`,
-                      status: 'streaming',
-                    }
-                  : m
-              ),
-            }));
-          }
-        }
-
-        if (!completedOrStopped && lastErr) {
-          throw lastErr;
-        }
-      } catch (err) {
-        clearServerRetryCountdown();
-        const isAbort = (err as Error)?.name === 'AbortError';
-        const message = isAbort
-          ? 'Eksekusi task dihentikan. Checkpoint aman tersimpan.'
-          : err instanceof Error
-            ? err.message
-            : 'Gagal menjalankan task.';
-        const failedSteps: BuildProcessStep[] = stepsState.map((s) =>
-          s.status === 'active'
-            ? { ...s, status: isAbort ? 'pending' : 'error', detail: message.slice(0, 120) }
-            : s
-        );
-        updateProjectById(currentProj.id, (prev) => ({
-          ...prev,
-          messages: prev.messages.map((m) =>
-            m.id === assistantMsgId
-              ? { ...m, content: message, status: isAbort ? 'done' : 'error', buildSteps: failedSteps }
-              : m
-          ),
-        }));
-        showToast(message);
-      } finally {
-        clearServerRetryCountdown();
-        setExecutionRetryStatus(null);
-        setIsGenerating(false);
-        setExecutingTaskId(null);
-        setStatusMessage('');
-        setActiveStreamFile('');
-        setBuildSteps([]);
-        setStreamedFiles([]);
-        abortRef.current = null;
-      }
-
-      return { ok, session: latestSession, files: latestFiles, nextTaskId };
-    },
-    [
-      activeProject,
-      firebaseUser,
-      longPromptMaxRetries,
-      longPromptSession,
-      persistToCloudIfSignedIn,
-      selectedModel,
-      showToast,
-      updateProjectById,
-    ]
-  );
-
-  const executeAllLongPromptTasks = useCallback(async () => {
-    if (!activeProject || !longPromptSession) return;
-    sequentialStopRef.current = false;
-    setLongPromptStudioOpen(false);
-    let workingFiles = activeProject.files;
-    let currentSession: LongPromptSession | null = longPromptSession;
-
-    while (!sequentialStopRef.current && currentSession) {
-      const next = currentSession.tasks.find((t) => t.status === 'pending' || t.status === 'failed');
-      if (!next) break;
-      const result = await executeLongPromptTask(next.id, workingFiles);
-      workingFiles = result.files;
-      currentSession = result.session;
-      if (!result.ok || !result.nextTaskId) {
-        break;
-      }
-    }
-
-    if (
-      currentSession &&
-      currentSession.contextStore.pendingTaskIds.length === 0 &&
-      !sequentialStopRef.current
-    ) {
-      showToast('Seluruh task Long Prompt selesai! Menyusun saran pengembangan...');
-      void refreshSuggestionsForProject({
-        project: { ...activeProject, files: workingFiles },
-        currentFiles: workingFiles,
-        lastPrompt: currentSession.title,
-        previousSuggestions: projectSuggestionsMap[activeProject.id] ?? [],
-      });
-    }
-  }, [
-    activeProject,
-    executeLongPromptTask,
-    longPromptSession,
-    projectSuggestionsMap,
-    refreshSuggestionsForProject,
-    showToast,
-  ]);
-
-  const handleResumeLongPrompt = useCallback(async () => {
-    if (!activeProject || !firebaseUser) return;
-    try {
-      const token = await safeIdToken(firebaseUser);
-      const res = await fetchWithRetry(
-        `/api/long-prompt/sessions/${encodeURIComponent(activeProject.id)}/resume`,
-        {
-          method: 'POST',
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-        },
-        {
-          maxRetries: longPromptMaxRetries,
-          baseDelayMs: 800,
-          maxDelayMs: 8_000,
-          timeoutMs: 20_000,
-          target: 'Melanjutkan checkpoint',
-          onRetry: (info) => {
-            setExecutionRetryStatus(info);
-            showToast(
-              `Gangguan jaringan (${info.reason}). Auto-retry ${info.attempt}/${info.maxRetries} dalam ${info.remainingSeconds}d...`
-            );
-          },
-          onCountdown: (info) => setExecutionRetryStatus(info),
-          onResolved: () => setExecutionRetryStatus(null),
-        }
-      );
-      setExecutionRetryStatus(null);
-      if (!res.ok) throw new Error('Gagal melanjutkan dari checkpoint.');
-      const data = (await res.json()) as {
-        session?: LongPromptSession;
-        nextTask?: { id: string; title: string } | null;
-      };
-      if (data.session) setLongPromptSession(data.session);
-      if (data.nextTask) {
-        showToast(`Melanjutkan task: ${data.nextTask.title}`);
-        void executeLongPromptTask(data.nextTask.id);
-      } else {
-        showToast('Semua task sudah selesai.');
-      }
-    } catch (err) {
-      setExecutionRetryStatus(null);
-      showToast(err instanceof Error ? err.message : 'Gagal melanjutkan checkpoint.');
-    }
-  }, [activeProject, executeLongPromptTask, firebaseUser, longPromptMaxRetries, showToast]);
-
   const isAdmin = Boolean(
     userProfile && (userProfile.role === 'admin' || userProfile.role === 'super_admin')
   );
@@ -2908,12 +2576,6 @@ Balas HANYA JSON valid di dalam tag <questions>...</questions>:
                 streamedFiles={streamedFiles}
                 gameMode={gameMode}
                 onToggleGameMode={() => setGameMode((v) => !v)}
-                longPromptSession={longPromptSession}
-                onOpenLongPromptStudio={(draft) => {
-                  setLongPromptDraft(draft);
-                  setLongPromptStudioOpen(true);
-                }}
-                onResumeLongPrompt={() => void handleResumeLongPrompt()}
               />
             </ErrorBoundary>
           </div>
@@ -2967,6 +2629,10 @@ Balas HANYA JSON valid di dalam tag <questions>...</questions>:
                   runtimeLogs={runtimeLogs}
                   preferredGameRuntime={preferredGameRuntime}
                   onPreferredGameRuntimeChange={setPreferredGameRuntime}
+                  preferredRenderingStyle={preferredRenderingStyle}
+                  onPreferredRenderingStyleChange={setPreferredRenderingStyle}
+                  preferredAnimePreset={preferredAnimePreset}
+                  onPreferredAnimePresetChange={setPreferredAnimePreset}
                   onSendGameCommand={handleSendGameCommand}
                   onInsertAssetFile={(filePath, code) => handleInsertAssetFiles({ [filePath]: code })}
                   onInsertAssetFiles={handleInsertAssetFiles}
@@ -2990,37 +2656,6 @@ Balas HANYA JSON valid di dalam tag <questions>...</questions>:
             )}
           </div>
         </div>
-
-        <LongPromptStudio
-          open={longPromptStudioOpen}
-          onClose={() => setLongPromptStudioOpen(false)}
-          firebaseUser={firebaseUser}
-          projectId={activeProject.id}
-          projectName={activeProject.name}
-          selectedModel={selectedModel}
-          session={longPromptSession}
-          initialPromptDraft={longPromptDraft}
-          isExecuting={isGenerating && Boolean(executingTaskId)}
-          executingTaskId={executingTaskId}
-          maxRetries={longPromptMaxRetries}
-          onMaxRetriesChange={setLongPromptMaxRetries}
-          executionRetryStatus={executionRetryStatus}
-          onSessionUpdated={setLongPromptSession}
-          onExecuteNextTask={(taskId) => {
-            setLongPromptStudioOpen(false);
-            void executeLongPromptTask(taskId);
-          }}
-          onExecuteAllSequential={() => void executeAllLongPromptTasks()}
-          onStopExecution={() => {
-            sequentialStopRef.current = true;
-            abortRef.current?.abort();
-          }}
-          onResumeFromCheckpoint={() => {
-            setLongPromptStudioOpen(false);
-            void handleResumeLongPrompt();
-          }}
-          onToast={showToast}
-        />
 
         <VersionDrawer
           open={versionDrawerOpen}

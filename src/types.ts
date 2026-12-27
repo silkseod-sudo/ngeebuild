@@ -276,12 +276,169 @@ export type GameRuntimePreference =
   | 'canvas-2d'
   | 'multi-runtime';
 
+export type GameRenderingStyle = 'pbr' | 'anime' | 'toon' | 'stylized';
+
+export type AnimeShaderPresetId = 'genshin' | 'wuthering' | 'original' | 'custom';
+
+export type AnimeCharacterPartType = 'skin' | 'face' | 'eyes' | 'hair' | 'outfit' | 'other';
+
+export interface AnimeShaderSettings {
+  presetId: AnimeShaderPresetId;
+  lightTint: string;
+  shadowTint: string;
+  midTint: string;
+  rimTint: string;
+  ambientTint: string;
+  outlineColor: string;
+  exposure: number;
+  saturation: number;
+  shadowThreshold: number;
+  shadowSoftness: number;
+  outlineEnabled: boolean;
+  outlineWidth: number;
+  rimStrength: number;
+  rimPower: number;
+  specularIntensity: number;
+  hairHighlightIntensity: number;
+  normalStrength: number;
+  emissionIntensity: number;
+  metallicStrength: number;
+  lightAzimuthDeg: number;
+  lightElevationDeg: number;
+  mobileOptimized: boolean;
+}
+
+export interface AnimeShaderCompatReport {
+  style: GameRenderingStyle;
+  presetId: AnimeShaderPresetId;
+  webglVersion: string;
+  isSoftwareGl: boolean;
+  isMobileGpu: boolean;
+  shaderCompiledOk: boolean;
+  totalMeshes: number;
+  appliedCount: number;
+  fallbackCount: number;
+  skippedCount: number;
+  outlineCount: number;
+  animationClips: string[];
+  partCounts: Record<AnimeCharacterPartType, number>;
+  warnings: string[];
+}
+
+export type GiAssetCategory =
+  | 'characters'
+  | 'npc'
+  | 'monsters'
+  | 'weapons'
+  | 'skill_objects'
+  | 'indoor_interiors';
+
+export type GiLicenseStatus =
+  | 'quarantined_review_required'
+  | 'blocked_commercial'
+  | 'approved_internal';
+
+export interface GiTextureChannelMap {
+  diffuse: string[];
+  lightmap: string[];
+  shadowRamp: string[];
+  faceLightmap: string[];
+  faceSdf: string[];
+  metalMap: string[];
+  normalMap: string[];
+  emissionMap: string[];
+  alphaMap: string[];
+  other: string[];
+}
+
+export interface GiParsedMaterialJson {
+  name: string;
+  shaderPathId?: string | number;
+  textureEnvs: Record<string, { scaleX: number; scaleY: number; offsetX: number; offsetY: number; assigned: boolean }>;
+  floats: Record<string, number>;
+  colors: Record<string, { r: number; g: number; b: number; a: number }>;
+  detectedPart: 'face' | 'hair' | 'body' | 'weapon' | 'interior' | 'unknown';
+}
+
+export interface GiAssetRecord {
+  id: string;
+  name: string;
+  category: GiAssetCategory;
+  subCategory?: string;
+  repoPath: string;
+  sourceUrl: string;
+  fbxCount: number;
+  textureCount: number;
+  materialJsonCount: number;
+  hasKnownFiles: boolean;
+  licenseId: 'GPL-3.0';
+  ipOrigin: string;
+  ipRisk: 'third-party-game-ip';
+  commercialAllowed: false;
+  publicDistributionAllowed: false;
+  licenseStatus: GiLicenseStatus;
+  reviewNote: string;
+  tags: string[];
+  lastAuditedAt: number;
+}
+
+export interface GiConvertedAssetValidation {
+  passed: boolean;
+  hasSkeleton: boolean;
+  boneCount: number;
+  animationClipCount: number;
+  animationClips: string[];
+  meshCount: number;
+  vertexCount: number;
+  triangleCount: number;
+  materialCount: number;
+  hasUv: boolean;
+  mappedChannels: string[];
+  warnings: string[];
+}
+
+export interface GiImportedAssetRecord {
+  id: string;
+  sourceAssetId: string;
+  name: string;
+  category: GiAssetCategory;
+  originalRepoPath: string;
+  convertedFormat: 'glb' | 'metadata-only';
+  glbSizeBytes: number;
+  licenseId: 'GPL-3.0';
+  ipRisk: 'third-party-game-ip';
+  commercialAllowed: false;
+  publicDistributionAllowed: false;
+  licenseStatus: GiLicenseStatus;
+  validation: GiConvertedAssetValidation;
+  importedAt: number;
+}
+
+export interface GiRepoAuditSummary {
+  repository: string;
+  branch: string;
+  licenseSpdx: string;
+  repoSizeMb: number;
+  lastSyncedAt: number;
+  ipRiskNotice: string;
+  totalCatalogEntries: number;
+  categoryCounts: Record<GiAssetCategory, number>;
+  quarantinedCount: number;
+  publicAllowedCount: number;
+  importedCount: number;
+  liveApiSynced: boolean;
+  npcFolderPresent: boolean;
+}
+
 export interface GameDirectorPlan {
   isGameRequest: boolean;
   genre: string;
   genreLabel: string;
   runtimeMode: 'threejs-3d' | 'phaser-2d' | 'pixijs-2d' | 'canvas-2d' | 'multi-runtime';
   complexity: 'prototype' | 'standard' | 'aaa';
+  renderingStyle?: GameRenderingStyle;
+  renderingStyleReason?: string;
+  animePreset?: AnimeShaderPresetId;
   selectedSkills: string[];
   skillReasons: Record<string, string>;
   smartRoute?: {

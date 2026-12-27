@@ -333,10 +333,10 @@ export function compressUserPrompt(rawPrompt: string, maxPromptTokens = 8_000): 
     optimizedPrompt = originalPrompt;
   }
 
-  // If still above model's prompt budget, build a compact high-density specification preserving core intent + tech + constraints + features
+  // If still above model's prompt budget, build a compact high-density specification preserving core intent + tech + constraints + features across beginning, middle, and end
   const maxPromptChars = tokensToChars(maxPromptTokens);
   if (estimateTokens(optimizedPrompt) > maxPromptTokens && optimizedPrompt.length > maxPromptChars) {
-    const primaryGoal = keptLines[0] || originalPrompt.slice(0, 240);
+    const primaryGoal = keptLines[0] || originalPrompt.slice(0, 260);
     const tailGoal = keptLines.length > 1 ? keptLines[keptLines.length - 1] : '';
     const specParts: string[] = [`[OPTIMIZED INTENT]: ${primaryGoal}`];
     if (techSet.size > 0) {
@@ -345,7 +345,31 @@ export function compressUserPrompt(rawPrompt: string, maxPromptTokens = 8_000): 
     if (preservedConstraints.length > 0) {
       specParts.push(`[MANDATORY RULES]: ${preservedConstraints.join(' | ')}`);
     }
-    if (preservedFeatures.length > 0) {
+
+    // Fill remaining character budget proportionally with lines sampled across the full prompt so middle/late specs are never silently dropped
+    const usedHeaderLen = specParts.join('\n').length + (tailGoal ? tailGoal.length + 32 : 0) + 120;
+    const remainingForDetails = Math.max(400, maxPromptChars - usedHeaderLen);
+    const selectedDetails: string[] = [];
+    let detailChars = 0;
+
+    // Prioritize section headings + bullet requirements first
+    const candidateLines = keptLines.slice(1, tailGoal ? -1 : undefined);
+    const priorityLines = candidateLines.filter(
+      (l) => /^#{1,4}\s+|^(?:\d{1,2}\.|[-*•])\s+/.test(l) || CONSTRAINT_REGEX.test(l)
+    );
+    const detailPool = priorityLines.length >= 6 ? priorityLines : candidateLines;
+    const stride = detailPool.length > 48 ? Math.ceil(detailPool.length / 48) : 1;
+
+    for (let i = 0; i < detailPool.length; i += stride) {
+      const line = detailPool[i].slice(0, 240);
+      if (detailChars + line.length + 2 > remainingForDetails) break;
+      selectedDetails.push(line);
+      detailChars += line.length + 2;
+    }
+
+    if (selectedDetails.length > 0) {
+      specParts.push(`[KEY SPECIFICATIONS & REQUIREMENTS]:\n${selectedDetails.join('\n')}`);
+    } else if (preservedFeatures.length > 0) {
       specParts.push(`[KEY FEATURES]:\n- ${preservedFeatures.join('\n- ')}`);
     }
     if (tailGoal && tailGoal !== primaryGoal && !specParts.join('\n').includes(tailGoal.slice(0, 40))) {
@@ -375,6 +399,66 @@ export function compressUserPrompt(rawPrompt: string, maxPromptTokens = 8_000): 
     preservedFeatures,
     wasCompressed: deduplicatedCount > 0 || savedTokens > 12 || optimizedPrompt !== originalPrompt,
   };
+}
+
+/**
+ * Extracts a stage-focused slice from a very long prompt while staying strictly inside `maxPromptTokens`.
+ */
+export function extractStageRelevantPromptSlice(params: {
+  rawPrompt: string;
+  optimizedPrompt?: string;
+  stage?: TaskSplitStage | null;
+  maxPromptTokens: number;
+}): string {
+  const raw = (params.rawPrompt || '').trim();
+  const fallback = (params.optimizedPrompt || raw).trim();
+  const maxChars = tokensToChars(params.maxPromptTokens);
+
+  if (!raw) return fallback;
+  if (raw.length <= maxChars) return raw;
+  if (!params.stage) return fallback.slice(0, maxChars);
+
+  const stageKeywordsMap: Record<TaskSplitStage['scope'], RegExp> = {
+    foundation: /\b(identitas|judul|tema|layout|navigasi|struktur|stack|typescript|react|vite|tailwind|font|warna|css|types|schema|entry)\b/i,
+    logic: /\b(api|backend|server|database|sql|firestore|auth|login|validasi|service|state|hook|crud|engine|physics|audio|ai|npc|loop|combat|collision|scoring|cache|retry)\b/i,
+    ui: /\b(ui|ux|tampilan|komponen|halaman|page|modal|form|tabel|chart|grafik|dashboard|filter|search|responsif|mobile|hud|menu|tombol|button|animasi)\b/i,
+    integration: /\b(integrasi|routing|navigasi|testing|deploy|seo|keamanan|security|export|import|finish|polish|checklist)\b/i,
+  };
+
+  const scopeRegex = stageKeywordsMap[params.stage.scope];
+  const lines = raw
+    .split(/\n+/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const headerLines = lines.slice(0, 4);
+  const constraintLines = lines.filter((l) => CONSTRAINT_REGEX.test(l)).slice(0, 12);
+  const matchedLines = lines.filter((l) => scopeRegex.test(l));
+
+  const picked: string[] = [];
+  const seen = new Set<string>();
+  let used = 0;
+
+  const pushUnique = (line: string) => {
+    const clean = line.slice(0, 320);
+    if (!clean || seen.has(clean)) return false;
+    if (used + clean.length + 2 > maxChars - 180) return false;
+    seen.add(clean);
+    picked.push(clean);
+    used += clean.length + 2;
+    return true;
+  };
+
+  for (const l of headerLines) pushUnique(l);
+  for (const l of constraintLines) pushUnique(l);
+  for (const l of matchedLines) {
+    if (!pushUnique(l)) break;
+  }
+
+  if (picked.length < 4 && fallback) {
+    return fallback.slice(0, maxChars);
+  }
+  return picked.join('\n');
 }
 
 /**
@@ -863,18 +947,53 @@ export function fitSystemInstructionToBudget(
   }
 
   const maxChars = tokensToChars(maxSystemTokens);
-  // Preserve leading instructions + trailing CRITICAL/RULES/RESUMING/WORLD-TASTE blocks cleanly
-  const splitIdx = systemInstruction.indexOf('\n---');
-  const headBudget = Math.floor(maxChars * 0.58);
-  const tailBudget = Math.max(400, maxChars - headBudget - 64);
-
-  if (splitIdx > 0 && splitIdx < headBudget) {
-    const head = systemInstruction.slice(0, headBudget).trimEnd();
-    const tail = systemInstruction.slice(Math.max(headBudget, systemInstruction.length - tailBudget)).trimStart();
-    return `${head}\n\n[...middle reference details compacted to respect active model token limit...]\n\n${tail}`;
+  // Extract Astra Knowledge block if present so it is NEVER lost in middle slicing on game/app builds
+  const astraMatch = systemInstruction.match(
+    /=== ASTRA (?:GAME KNOWLEDGE INTELLIGENCE|CROSS-DOMAIN REFERENCE & CRAFT)[\s\S]*?=== END ASTRA (?:GAME KNOWLEDGE|CROSS-DOMAIN REFERENCE) ===/
+  );
+  const rawAstraBlock = astraMatch ? astraMatch[0] : '';
+  const maxAstraChars = Math.min(Math.floor(maxChars * 0.28), 3_200);
+  let preservedAstra = '';
+  if (rawAstraBlock && maxChars >= 1_200) {
+    if (rawAstraBlock.length <= maxAstraChars) {
+      preservedAstra = rawAstraBlock;
+    } else {
+      const endMarkerMatch = rawAstraBlock.match(/=== END ASTRA [^\n]+ ===$/);
+      const endMarker = endMarkerMatch ? endMarkerMatch[0] : '=== END ASTRA GAME KNOWLEDGE ===';
+      const headSlice = rawAstraBlock.slice(0, Math.max(240, maxAstraChars - endMarker.length - 48)).trimEnd();
+      preservedAstra = `${headSlice}\n[...astra refs compacted...]\n${endMarker}`;
+    }
   }
 
-  return `${systemInstruction.slice(0, headBudget)}\n\n[...compacted to fit model context budget...]\n\n${systemInstruction.slice(-tailBudget)}`;
+  const sourceWithoutAstra = rawAstraBlock
+    ? systemInstruction.replace(rawAstraBlock, '').replace(/\n{3,}/g, '\n\n')
+    : systemInstruction;
+  const remainingChars = Math.max(600, maxChars - (preservedAstra ? preservedAstra.length + 4 : 0));
+
+  // Preserve leading instructions + trailing CRITICAL/RULES/RESUMING/WORLD-TASTE blocks cleanly
+  const splitIdx = sourceWithoutAstra.indexOf('\n---');
+  const headBudget = Math.floor(remainingChars * 0.56);
+  const tailBudget = Math.max(360, remainingChars - headBudget - 64);
+
+  let compacted: string;
+  if (splitIdx > 0 && splitIdx < headBudget) {
+    const head = sourceWithoutAstra.slice(0, headBudget).trimEnd();
+    const tail = sourceWithoutAstra
+      .slice(Math.max(headBudget, sourceWithoutAstra.length - tailBudget))
+      .trimStart();
+    compacted = `${head}\n\n[...middle reference details compacted to respect active model token limit...]${
+      preservedAstra ? `\n\n${preservedAstra}` : ''
+    }\n\n${tail}`;
+  } else {
+    compacted = `${sourceWithoutAstra.slice(0, headBudget)}\n\n[...compacted to fit model context budget...]${
+      preservedAstra ? `\n\n${preservedAstra}` : ''
+    }\n\n${sourceWithoutAstra.slice(-tailBudget)}`;
+  }
+
+  if (compacted.length > maxChars && !preservedAstra) {
+    return `${compacted.slice(0, Math.max(200, maxChars - 32))}...`;
+  }
+  return compacted;
 }
 
 /**

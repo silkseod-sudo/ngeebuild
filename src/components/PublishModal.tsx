@@ -158,6 +158,18 @@ export function PublishModal({
   const sizeKb = useMemo(() => (byteSize / 1024).toFixed(1), [byteSize]);
   const exceedsLimit = byteSize > MAX_PUBLISH_BYTES;
 
+  const quarantinedFiles = useMemo(() => {
+    const matches: string[] = [];
+    const pattern = /zeroruka\/GI-Assets|\/api\/gi-assets\/proxy|quarantined_review_required|Models\/(?:Characters|Monsters|Weapons)\/|Environment-Interiors\/Indoor_Scenes/i;
+    for (const [filePath, content] of Object.entries(project.files)) {
+      if (typeof content === 'string' && pattern.test(content)) {
+        matches.push(filePath);
+      }
+    }
+    return matches;
+  }, [project.files]);
+  const hasQuarantinedAssets = quarantinedFiles.length > 0;
+
   const activeSlug = justPublishedSlug || project.publishedSlug || null;
 
   // Reset modal transient state ONLY when opening or switching projects (not when onPublished updates project.publishedSlug!)
@@ -266,6 +278,12 @@ export function PublishModal({
     }
     if (exceedsLimit) {
       setError('Ukuran build melebihi batas publikasi 395 KB.');
+      return;
+    }
+    if (hasQuarantinedAssets) {
+      setError(
+        `Publikasi diblokir: ditemukan referensi aset terkarantina GI-Assets (${quarantinedFiles.join(', ')}) berlisensi GPL-3.0/IP pihak ketiga. Ganti terlebih dahulu dengan aset original atau CC0.`
+      );
       return;
     }
 
@@ -462,6 +480,18 @@ export function PublishModal({
             <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 flex items-center gap-2.5 text-xs text-slate-600 dark:text-slate-300">
               <AlertCircle className="w-4 h-4 text-amber-500 shrink-0" />
               <span>Proyek belum memiliki file untuk dipublikasikan.</span>
+            </div>
+          )}
+
+          {hasQuarantinedAssets && (
+            <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 space-y-1 text-xs text-red-700 dark:text-red-300">
+              <p className="font-semibold flex items-center gap-1.5">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>Karantina Hak Distribusi Aktif (GI-Assets GPL-3.0 / IP Pihak Ketiga)</span>
+              </p>
+              <p className="text-[11px] leading-relaxed">
+                File ({quarantinedFiles.join(', ')}) mengandung referensi aset turunan game pihak ketiga dan tidak boleh dipublikasikan ke situs publik sebelum diganti aset original atau CC0.
+              </p>
             </div>
           )}
 
@@ -818,6 +848,7 @@ export function PublishModal({
                     compilingBundle ||
                     Boolean(bundleError) ||
                     exceedsLimit ||
+                    hasQuarantinedAssets ||
                     !bundledHtml ||
                     !slugValid
                   }

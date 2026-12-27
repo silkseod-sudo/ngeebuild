@@ -96,21 +96,21 @@ const REQUIREMENT_PATTERNS: Array<{
 }> = [
   {
     category: 'character',
-    regex: /(\d+)?\s*(?:karakter\s*pria|character\s*male|pria|hero|player|protagonist|karakter\s*utama|karakter|character|orang)/gi,
-    label: 'Karakter Utama / Pria',
-    keywords: ['character', 'karakter', 'pria', 'male', 'hero', 'player', 'human', 'person'],
+    regex: /(\d+)?\s*(?:karakter\s*pria|character\s*male|pria|hero|player|protagonist|karakter\s*utama|karakter|character|orang|knight|kesatria|warrior|mage|archer|anime|avatar|girl|boy|female|wanita|human|manusia)/gi,
+    label: 'Karakter Utama / Hero',
+    keywords: ['character', 'karakter', 'pria', 'male', 'hero', 'player', 'human', 'person', 'knight', 'warrior', 'avatar', 'anime'],
   },
   {
     category: 'character',
-    regex: /(\d+)?\s*(?:npc|warga|pejalan\s*kaki|pedestrian|penduduk|enemy|musuh|villain|soldier|tentara)/gi,
-    label: 'NPC / Karakter Pendukung',
-    keywords: ['npc', 'character', 'karakter', 'warga', 'civilian', 'pedestrian', 'human'],
+    regex: /(\d+)?\s*(?:npc|warga|pejalan\s*kaki|pedestrian|penduduk|enemy|musuh|villain|soldier|tentara|monster|boss|bos|dragon|naga|zombie|ghost|hantu|goblin|skeleton|slime|robot|mech)/gi,
+    label: 'NPC / Musuh / Monster',
+    keywords: ['npc', 'character', 'karakter', 'warga', 'civilian', 'pedestrian', 'human', 'enemy', 'monster', 'boss', 'zombie', 'robot', 'skeleton', 'dragon'],
   },
   {
     category: 'vehicle',
-    regex: /(\d+)?\s*(?:mobil|car|sedan|suv|truk|truck|bus|angkot|taxi|taksi|kendaraan)/gi,
-    label: 'Mobil / Kendaraan Roda 4',
-    keywords: ['mobil', 'car', 'vehicle', 'kendaraan', 'sedan', 'suv', 'bus', 'truck'],
+    regex: /(\d+)?\s*(?:mobil|car|sedan|suv|truk|truck|bus|angkot|taxi|taksi|kendaraan|vehicle|pesawat|plane|aircraft|kapal|ship|boat|spaceship|helicopter)/gi,
+    label: 'Mobil / Kendaraan',
+    keywords: ['mobil', 'car', 'vehicle', 'kendaraan', 'sedan', 'suv', 'bus', 'truck', 'ship', 'plane', 'spaceship'],
   },
   {
     category: 'vehicle',
@@ -120,27 +120,27 @@ const REQUIREMENT_PATTERNS: Array<{
   },
   {
     category: 'architecture',
-    regex: /(\d+)?\s*(?:bangunan|gedung|building|rumah|house|toko|shop|ruko|masjid|kantor|office|tower|pencakar\s*langit)/gi,
+    regex: /(\d+)?\s*(?:bangunan|gedung|building|rumah|house|toko|shop|ruko|masjid|kantor|office|tower|pencakar\s*langit|kastil|castle|kuil|temple|dungeon|benteng|fortress|mansion)/gi,
     label: 'Bangunan / Arsitektur',
-    keywords: ['building', 'bangunan', 'gedung', 'house', 'rumah', 'ruko', 'architecture', 'arsitektur', 'toko'],
+    keywords: ['building', 'bangunan', 'gedung', 'house', 'rumah', 'ruko', 'architecture', 'arsitektur', 'toko', 'castle', 'dungeon', 'temple', 'mansion'],
   },
   {
     category: 'environment',
-    regex: /(\d+)?\s*(?:lingkungan\s*perkotaan|perkotaan|kota|urban|city|environment|alam|hutan|forest|jalan|road|street|taman|park|open\s*world|indonesia)/gi,
-    label: 'Lingkungan Perkotaan / World',
-    keywords: ['environment', 'urban', 'city', 'kota', 'perkotaan', 'road', 'street', 'jalan', 'indonesia', 'park'],
+    regex: /(\d+)?\s*(?:lingkungan\s*perkotaan|perkotaan|kota|urban|city|environment|alam|hutan|forest|jalan|road|street|taman|park|open\s*world|indonesia|pulau|island|gurun|desert|gunung|mountain|salju|snow|arena)/gi,
+    label: 'Lingkungan / Environment / World',
+    keywords: ['environment', 'urban', 'city', 'kota', 'perkotaan', 'road', 'street', 'jalan', 'indonesia', 'park', 'forest', 'island', 'arena', 'terrain'],
   },
   {
     category: 'weapon',
-    regex: /(\d+)?\s*(?:senjata|weapon|gun|rifle|pistol|sword|pedang|keris)/gi,
+    regex: /(\d+)?\s*(?:senjata|weapon|gun|rifle|pistol|sword|pedang|keris|katana|bow|panah|axe|kapak|shield|perisai|staff|tongkat)/gi,
     label: 'Senjata / Perlengkapan',
-    keywords: ['weapon', 'senjata', 'gun', 'sword', 'pedang'],
+    keywords: ['weapon', 'senjata', 'gun', 'sword', 'pedang', 'rifle', 'katana', 'bow', 'axe', 'shield'],
   },
   {
     category: 'prop',
-    regex: /(\d+)?\s*(?:prop|tiang|lampu\s*jalan|lamp|kursi|chair|meja|table|pohon|tree|warung|gerobak|booth|sign|rambu)/gi,
+    regex: /(\d+)?\s*(?:prop|tiang|lampu\s*jalan|lamp|kursi|chair|meja|table|pohon|tree|warung|gerobak|booth|sign|rambu|peti|chest|batu|rock|barrel|crate|coin|koin|kunci|key)/gi,
     label: 'Prop / Objek Dunia',
-    keywords: ['prop', 'tree', 'pohon', 'lamp', 'lampu', 'warung', 'gerobak', 'chair', 'table'],
+    keywords: ['prop', 'tree', 'pohon', 'lamp', 'lampu', 'warung', 'gerobak', 'chair', 'table', 'chest', 'rock', 'crate', 'barrel'],
   },
 ];
 
@@ -202,6 +202,39 @@ export function parseAssetRequirementsFromPrompt(prompt: string): AssetRequireme
         keywords: Array.from(new Set([...pat.keywords, ...extraKeywords])),
         requiredAnimations: pat.category === 'character' ? animList : [],
       });
+    }
+  }
+
+  if (items.length === 0) {
+    const tokens = text
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((t) => t.length >= 3)
+      .slice(0, 12);
+
+    const pushFallback = (category: AssetCategory, label: string, kws: string[]) => {
+      items.push({
+        id: `req_${items.length + 1}_${category}`,
+        label,
+        category,
+        quantity: 1,
+        keywords: Array.from(new Set([...kws, ...tokens])),
+        requiredAnimations: category === 'character' ? animList : [],
+      });
+    };
+
+    if (/racing|balap|drift|driving/i.test(text)) {
+      pushFallback('vehicle', 'Kendaraan Utama', ['car', 'vehicle', 'racing', 'mobil']);
+      pushFallback('environment', 'Lintasan / Environment', ['road', 'track', 'city', 'environment']);
+    } else if (/shooter|fps|perang|battle/i.test(text)) {
+      pushFallback('character', 'Karakter / Prajurit', ['character', 'soldier', 'enemy', 'hero']);
+      pushFallback('weapon', 'Senjata Utama', ['weapon', 'gun', 'rifle']);
+      pushFallback('prop', 'Prop Arena', ['prop', 'crate', 'cover']);
+    } else {
+      pushFallback('character', 'Karakter Utama / NPC', ['character', 'hero', 'player', 'npc']);
+      pushFallback('environment', 'Lingkungan / Dunia 3D', ['environment', 'terrain', 'world', 'nature']);
+      pushFallback('prop', 'Prop / Objek Dunia', ['prop', 'tree', 'rock', 'lamp']);
     }
   }
 

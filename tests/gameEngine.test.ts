@@ -198,7 +198,7 @@ test('runGameQaSuite passes starter game templates and flags broken/unsafe files
       fps: 60,
     },
   });
-  assert.equal(passReport.checks.length, 12);
+  assert.equal(passReport.checks.length, 16);
   assert.equal(passReport.scorecard.length, 10);
   assert.equal(passReport.failCount, 0);
   assert.equal(passReport.ok, true);

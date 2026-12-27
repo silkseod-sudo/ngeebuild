@@ -2,6 +2,7 @@ import {
   getGameSkill,
   getUnifiedGameSkillPackSummary,
 } from './gameSkillsRegistry.ts';
+import { getAstraSkill } from './astraSkillsEngine.ts';
 import { auditProjectStructure } from './projectAudit.ts';
 import { checkFilesSyntax } from './reactBundler.ts';
 import type { LiveCanvasMetrics } from './gameQaEngine.ts';
@@ -275,7 +276,9 @@ export function buildGameEngineeringBlueprint(params: {
   runtimeMode: string;
   platform?: string;
 }): GameEngineeringBlueprint {
-  const astraRec = getGameSkill('gpt-6-3-astra-game-feel');
+  const astraRec =
+    getGameSkill('gpt-6-3-astra-game-feel') ??
+    getAstraSkill('gpt-6-3-astra-game-feel');
   const unified = getUnifiedGameSkillPackSummary();
   const openWorld = buildOpenWorldArchitectureSpec({
     prompt: params.prompt,
@@ -391,14 +394,18 @@ export function runAntiBrokenProjectAudit(params: {
   const missingAssetPaths: string[] = [];
   const lowerKeySet = new Set(keys.map((k) => k.toLowerCase()));
   const assetRefRegex = /['"`](\.?\.?\/(?:assets|textures|models|audio|sounds|sprites|images)\/[^'"`\s?]+|(?:[^'"`\s/]+\/)*[^'"`\s/]+\.(?:png|jpe?g|webp|glb|gltf|obj|fbx|mp3|wav|ogg))['"`]/gi;
+  const isDevToolFile = (p: string) =>
+    /^(?:scripts|tests|__tests__|docs)\/|(?:\.|^)(?:config|test|spec)\.[cm]?[jt]sx?$|^package\.json$|^tsconfig\.json$/i.test(
+      p.replace(/\\/g, '/')
+    );
   for (const [filePath, raw] of Object.entries(files)) {
-    if (typeof raw !== 'string' || /^(?:tests|docs)\//i.test(filePath)) continue;
+    if (typeof raw !== 'string' || isDevToolFile(filePath)) continue;
     let m: RegExpExecArray | null;
     while ((m = assetRefRegex.exec(raw)) !== null) {
       const ref = m[1].trim();
       if (/^https?:\/\//i.test(ref) || ref.startsWith('data:') || ref.startsWith('blob:')) continue;
-      // Ignore MIME types or build filenames (vite.config, favicon comments, etc.)
-      if (/\b(?:image|audio|model)\//i.test(ref) || /favicon/i.test(ref)) continue;
+      // Ignore dynamic template interpolations (e.g. `${baseName}.png`), MIME types, or favicon
+      if (ref.includes('${') || /\b(?:image|audio|model)\//i.test(ref) || /favicon/i.test(ref)) continue;
       const cleanRel = ref.replace(/^\.?\/+/, '').toLowerCase();
       if (cleanRel && !lowerKeySet.has(cleanRel) && !lowerKeySet.has(`public/${cleanRel}`)) {
         missingAssetPaths.push(`${filePath} -> ${ref}`);
@@ -525,7 +532,9 @@ export function runGameEngineeringVerification(params: {
   const files = params.files || {};
   const combined = Object.values(files).join('\n');
   const lower = combined.toLowerCase();
-  const astraRec = getGameSkill('gpt-6-3-astra-game-feel');
+  const astraRec =
+    getGameSkill('gpt-6-3-astra-game-feel') ??
+    getAstraSkill('gpt-6-3-astra-game-feel');
 
   const inferredDim: '2d' | '3d' | 'hybrid' =
     params.dimension ||

@@ -31,20 +31,32 @@ import {
   Plus,
 } from 'lucide-react';
 import type {
+  AnimeShaderPresetId,
   AssetProviderStatusItem,
   BuilderProject,
   GameDesignCatalogResponse,
   GameQaReport,
+  GameRenderingStyle,
   GameRuntimePreference,
   GameSkillPackResponse,
   GameSkillRecord,
   GameTelemetrySnapshot,
+  GiAssetRecord,
+  GiConvertedAssetValidation,
+  GiImportedAssetRecord,
+  GiParsedMaterialJson,
   RuntimeLogEntry,
 } from '../types';
 import { GAME_STARTER_TEMPLATES, type GameStarterTemplate } from '../gameTemplates';
 import { safeIdToken } from '../services/saasStore';
 import { isReactTsProject } from '../utils/previewBundler';
+import type { PersistedRenderingStyle } from '../utils/storage';
 import { UniversalAssetBrowser } from './UniversalAssetBrowser';
+import {
+  AnimeCharacterPreview,
+  type ExternalGiPreviewRequest,
+} from './AnimeCharacterPreview';
+import { GiAssetsBrowser } from './GiAssetsBrowser';
 
 export type GameStudioCommand =
   | 'pause'
@@ -54,7 +66,7 @@ export type GameStudioCommand =
   | 'inspectCanvas'
   | 'checkWebgl';
 
-type StudioTab = 'skills' | 'director' | 'inspector' | 'runtimes' | 'assets' | 'qa';
+type StudioTab = 'skills' | 'director' | 'shader' | 'inspector' | 'runtimes' | 'assets' | 'qa';
 
 interface GameStudioPanelProps {
   project: BuilderProject;
@@ -64,6 +76,10 @@ interface GameStudioPanelProps {
   runtimeLogs: RuntimeLogEntry[];
   preferredGameRuntime?: GameRuntimePreference;
   onPreferredGameRuntimeChange?: (runtime: GameRuntimePreference) => void;
+  preferredRenderingStyle?: PersistedRenderingStyle;
+  onPreferredRenderingStyleChange?: (style: PersistedRenderingStyle) => void;
+  preferredAnimePreset?: AnimeShaderPresetId;
+  onPreferredAnimePresetChange?: (preset: AnimeShaderPresetId) => void;
   onSendGameCommand: (cmd: GameStudioCommand) => void;
   onInsertAssetFile: (filePath: string, code: string) => void;
   onInsertAssetFiles?: (files: Record<string, string>) => void;
@@ -126,6 +142,7 @@ const RUNTIME_TARGET_OPTIONS: Array<{ value: string; label: string }> = [
 const TAB_ITEMS: Array<{ id: StudioTab; label: string; icon: typeof Gamepad2 }> = [
   { id: 'skills', label: 'Skills', icon: Layers },
   { id: 'director', label: 'Director', icon: Cpu },
+  { id: 'shader', label: 'Shader & Anime', icon: Sparkles },
   { id: 'inspector', label: 'Scene', icon: Activity },
   { id: 'runtimes', label: 'Runtime', icon: Server },
   { id: 'assets', label: 'Aset', icon: Box },
@@ -140,6 +157,10 @@ export function GameStudioPanel({
   runtimeLogs,
   preferredGameRuntime = 'threejs-3d',
   onPreferredGameRuntimeChange,
+  preferredRenderingStyle = 'auto',
+  onPreferredRenderingStyleChange,
+  preferredAnimePreset = 'genshin',
+  onPreferredAnimePresetChange,
   onSendGameCommand,
   onInsertAssetFile,
   onInsertAssetFiles,
@@ -152,6 +173,68 @@ export function GameStudioPanel({
 }: GameStudioPanelProps) {
   const [activeTab, setActiveTab] = useState<StudioTab>(
     project.gamePlan ? 'director' : project.lastQaReport ? 'qa' : 'skills'
+  );
+  const [previewRenderStyle, setPreviewRenderStyle] = useState<GameRenderingStyle>(() =>
+    preferredRenderingStyle === 'auto'
+      ? project.gamePlan?.renderingStyle ?? 'anime'
+      : preferredRenderingStyle
+  );
+  const [externalGiRequest, setExternalGiRequest] = useState<ExternalGiPreviewRequest | null>(null);
+  const [latestImportedGi, setLatestImportedGi] = useState<GiImportedAssetRecord | null>(null);
+
+  const handleGiConversionComplete = useCallback(
+    async (payload: {
+      asset: GiAssetRecord;
+      validation: GiConvertedAssetValidation;
+      glbSizeBytes: number;
+      parsedMaterials: GiParsedMaterialJson[];
+    }) => {
+      if (!firebaseUser) return;
+      try {
+        const token = await safeIdToken(firebaseUser);
+        if (!token) return;
+        const [impRes, chkRes] = await Promise.all([
+          fetch('/api/gi-assets/imported', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              sourceAssetId: payload.asset.id,
+              name: payload.asset.name,
+              category: payload.asset.category,
+              originalRepoPath: payload.asset.repoPath,
+              convertedFormat: 'glb',
+              glbSizeBytes: payload.glbSizeBytes,
+              validation: payload.validation,
+            }),
+          }),
+          fetch('/api/gi-assets/check-export', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              isPublicOrCommercial: true,
+              assetIds: [payload.asset.id],
+            }),
+          }),
+        ]);
+        const impData = (await impRes.json()) as { record?: GiImportedAssetRecord };
+        const chkData = (await chkRes.json()) as { ok?: boolean };
+        if (impData.record) setLatestImportedGi(impData.record);
+        onToast(
+          chkData.ok === false
+            ? `${payload.asset.name} dikonversi ke GLB (tersimpan di internal library terkarantina; diblokir untuk ekspor publik).`
+            : `${payload.asset.name} dikonversi ke GLB dan divalidasi.`
+        );
+      } catch {
+        // Keep conversion preview interactive even if telemetry persistence fails
+      }
+    },
+    [firebaseUser, onToast]
   );
 
   // Skills state
@@ -1239,6 +1322,82 @@ export function GameStudioPanel({
                       )}
                   </div>
 
+                  {/* Gaya Rendering 3D & Anime Shader Preset */}
+                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                        Gaya Rendering Karakter 3D (AI Auto-Selection)
+                      </span>
+                      <span className="text-[10px] font-mono text-cyan-600 dark:text-cyan-400">
+                        {project.gamePlan.renderingStyleReason || `Aktif: ${preferredRenderingStyle}`}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                      {(
+                        [
+                          { id: 'auto', label: 'Otomatis AI' },
+                          { id: 'pbr', label: 'Realistic PBR' },
+                          { id: 'anime', label: 'Anime 3D' },
+                          { id: 'toon', label: 'Toon 3D' },
+                          { id: 'stylized', label: 'Stylized Custom' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            onPreferredRenderingStyleChange?.(opt.id);
+                            if (opt.id !== 'auto') setPreviewRenderStyle(opt.id);
+                            onToast(`Gaya rendering 3D diatur ke: ${opt.label}.`);
+                          }}
+                          className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                            preferredRenderingStyle === opt.id
+                              ? 'bg-slate-900 dark:bg-cyan-500 text-white dark:text-[#07090d] border-slate-900 dark:border-cyan-500'
+                              : 'bg-slate-50 dark:bg-[#161b25] text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400 mr-1">
+                        Preset Anime:
+                      </span>
+                      {(
+                        [
+                          { id: 'genshin', label: 'Genshin-inspired' },
+                          { id: 'wuthering', label: 'Wuthering Waves-inspired' },
+                          { id: 'original', label: 'Original Anime' },
+                        ] as const
+                      ).map((pr) => (
+                        <button
+                          key={pr.id}
+                          type="button"
+                          onClick={() => {
+                            onPreferredAnimePresetChange?.(pr.id);
+                            onToast(`Preset Anime Shader: ${pr.label}.`);
+                          }}
+                          className={`px-2 py-1 rounded-md text-[10px] font-semibold border cursor-pointer ${
+                            preferredAnimePreset === pr.id
+                              ? 'bg-blue-600 text-white border-blue-600'
+                              : 'bg-slate-50 dark:bg-[#161b25] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          {pr.label}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('shader')}
+                        className="ml-auto text-[11px] font-semibold text-blue-600 dark:text-cyan-400 hover:underline cursor-pointer"
+                      >
+                        Buka Preview Shader &amp; GI-Assets →
+                      </button>
+                    </div>
+                  </div>
+
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs pt-2 border-t border-slate-100 dark:border-slate-800">
                     <div>
                       <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
@@ -1475,6 +1634,36 @@ export function GameStudioPanel({
                 </button>
               </form>
             </div>
+          </div>
+        )}
+
+        {/* TAB: SHADER & ANIME CHARACTER ENGINE + GI-ASSETS LIBRARY */}
+        {activeTab === 'shader' && (
+          <div className="space-y-4">
+            <AnimeCharacterPreview
+              firebaseUser={firebaseUser}
+              style={previewRenderStyle}
+              presetId={preferredAnimePreset}
+              onStyleChange={(next) => {
+                setPreviewRenderStyle(next);
+                onPreferredRenderingStyleChange?.(next);
+              }}
+              onPresetChange={(nextPreset) => onPreferredAnimePresetChange?.(nextPreset)}
+              onInsertAssetFile={onInsertAssetFile}
+              onToast={onToast}
+              externalGiRequest={externalGiRequest}
+              onGiConversionComplete={handleGiConversionComplete}
+            />
+
+            <GiAssetsBrowser
+              firebaseUser={firebaseUser}
+              onPreviewInAnimeEngine={(req) => {
+                setPreviewRenderStyle('anime');
+                setExternalGiRequest(req);
+              }}
+              onToast={onToast}
+              latestImported={latestImportedGi}
+            />
           </div>
         )}
 

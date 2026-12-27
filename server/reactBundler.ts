@@ -2521,12 +2521,15 @@ export async function bundleVirtualReactProject(
         /getElementById\s*\(\s*["']app["']\s*\)|querySelector\s*\(\s*["']#app["']\s*\)/.test(jsOutput));
     const mountDiv = usesAppMount ? '<div id="app"></div>' : '<div id="root"></div>';
 
+    const sandboxShimScript = `<script data-source="sandbox-runtime-shim">!function(){function m(){var s=Object.create(null);return{getItem:function(k){return Object.prototype.hasOwnProperty.call(s,String(k))?s[String(k)]:null},setItem:function(k,v){s[String(k)]=String(v)},removeItem:function(k){delete s[String(k)]},clear:function(){s=Object.create(null)},key:function(i){var ks=Object.keys(s);return i>=0&&i<ks.length?ks[i]:null},get length(){return Object.keys(s).length}}}['localStorage','sessionStorage'].forEach(function(p){var b=!1;try{var s=window[p];if(!s)b=!0;else{s.setItem('__nv','1');s.removeItem('__nv')}}catch(e){b=!0}if(b)try{Object.defineProperty(window,p,{value:m(),configurable:!0})}catch(e){}});try{var op=window.history.pushState.bind(window.history),or=window.history.replaceState.bind(window.history);window.history.pushState=function(a,b,c){try{return op(a,b,c)}catch(e){}};window.history.replaceState=function(a,b,c){try{return or(a,b,c)}catch(e){}}}catch(e){}}();</script>`;
+
     const html = `<!doctype html>
 <html lang="id"${hasCustomHeadDark ? ' class="dark"' : ''}>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>${safeTitle}</title>
+  ${sandboxShimScript}
   ${safeFontLinks}
   ${usesTailwind ? '<script src="https://cdn.tailwindcss.com"></script>' : ''}
   ${styleTag}

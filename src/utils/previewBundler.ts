@@ -9,6 +9,66 @@ function normalizePath(rawPath: string): string {
     .split('#')[0];
 }
 
+function buildSandboxRuntimeShimScript(): string {
+  return `
+<script data-source="sandbox-runtime-shim">
+(function() {
+  function makeMemoryStorage() {
+    var store = Object.create(null);
+    return {
+      getItem: function(k) { return Object.prototype.hasOwnProperty.call(store, String(k)) ? store[String(k)] : null; },
+      setItem: function(k, v) { store[String(k)] = String(v); },
+      removeItem: function(k) { delete store[String(k)]; },
+      clear: function() { store = Object.create(null); },
+      key: function(i) { var keys = Object.keys(store); return i >= 0 && i < keys.length ? keys[i] : null; },
+      get length() { return Object.keys(store).length; }
+    };
+  }
+  ['localStorage', 'sessionStorage'].forEach(function(prop) {
+    var blocked = false;
+    try {
+      var s = window[prop];
+      if (!s) blocked = true;
+      else {
+        var t = '__nv_probe__';
+        s.setItem(t, '1');
+        s.removeItem(t);
+      }
+    } catch (e) {
+      blocked = true;
+    }
+    if (blocked) {
+      try {
+        Object.defineProperty(window, prop, { value: makeMemoryStorage(), configurable: true });
+      } catch (e) {}
+    }
+  });
+  try {
+    var origPush = window.history.pushState.bind(window.history);
+    var origReplace = window.history.replaceState.bind(window.history);
+    window.history.pushState = function(state, title, url) {
+      try { return origPush(state, title, url); } catch (e) { return undefined; }
+    };
+    window.history.replaceState = function(state, title, url) {
+      try { return origReplace(state, title, url); } catch (e) { return undefined; }
+    };
+  } catch (e) {}
+  try {
+    void document.cookie;
+  } catch (e) {
+    try {
+      var memCookie = '';
+      Object.defineProperty(document, 'cookie', {
+        configurable: true,
+        get: function() { return memCookie; },
+        set: function(v) { memCookie = String(v); }
+      });
+    } catch (e2) {}
+  }
+})();
+</script>`;
+}
+
 function buildBridgeScript(): string {
   return `
 <script>
@@ -688,29 +748,34 @@ export function buildPreviewSrcDoc(files: ProjectFileMap, injectBridge = true): 
 
   if (injectBridge) {
     html = injectBridgeIntoHtml(html);
+  } else {
+    html = injectScriptIntoHtml(html, buildSandboxRuntimeShimScript());
   }
 
   return html;
 }
 
-export function injectBridgeIntoHtml(html: string): string {
-  const bridge = buildBridgeScript();
-  // Keep importmap intact before any module scripts; place bridge right after importmap if present
+function injectScriptIntoHtml(html: string, scriptTag: string): string {
+  // Keep importmap intact before any module scripts; place script right after importmap if present
   const importMapMatch = html.match(/<script\b[^>]*type=["']importmap["'][^>]*>[\s\S]*?<\/script>/i);
   if (importMapMatch && importMapMatch.index !== undefined) {
     const insertAt = importMapMatch.index + importMapMatch[0].length;
-    return `${html.slice(0, insertAt)}\n${bridge}${html.slice(insertAt)}`;
+    return `${html.slice(0, insertAt)}\n${scriptTag}${html.slice(insertAt)}`;
   }
   const headOpenMatch = html.match(/<head\b[^>]*>/i);
   if (headOpenMatch && headOpenMatch.index !== undefined) {
     const insertAt = headOpenMatch.index + headOpenMatch[0].length;
-    return `${html.slice(0, insertAt)}\n${bridge}${html.slice(insertAt)}`;
+    return `${html.slice(0, insertAt)}\n${scriptTag}${html.slice(insertAt)}`;
   }
   if (/<\/head>/i.test(html)) {
-    return html.replace(/<\/head>/i, `${bridge}\n</head>`);
+    return html.replace(/<\/head>/i, `${scriptTag}\n</head>`);
   }
   if (/<\/body>/i.test(html)) {
-    return html.replace(/<\/body>/i, `${bridge}\n</body>`);
+    return html.replace(/<\/body>/i, `${scriptTag}\n</body>`);
   }
-  return html + bridge;
+  return html + scriptTag;
+}
+
+export function injectBridgeIntoHtml(html: string): string {
+  return injectScriptIntoHtml(html, buildBridgeScript());
 }

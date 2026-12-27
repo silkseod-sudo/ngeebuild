@@ -801,6 +801,37 @@ MANDATORY AAA VISUAL & HONEST ENGINEERING GATES:
 }
 
 /**
+ * Formats a compact Astra Game Knowledge directive that survives tight token budgets,
+ * Long Prompt Studio task runs, and incomplete-entry continuations.
+ */
+export function buildCompactAstraGameDirective(
+  synth: AstraKnowledgeSynthesis,
+  maxChars = 1_900
+): string {
+  const refSummary = synth.references
+    .slice(0, 4)
+    .map((r, i) => {
+      const e = r.entry;
+      const excerpt = r.promptExcerpt ? ` ("${r.promptExcerpt.slice(0, 90)}")` : '';
+      return `${i + 1}. ${e.title} [${e.stack.join(',')}]${excerpt}`;
+    })
+    .join(' | ');
+
+  const lines = [
+    `=== ASTRA GAME KNOWLEDGE INTELLIGENCE (ACTIVE · ${synth.totalCatalogSize} GAMES, ${synth.totalPromptedCases} CREATOR PROMPTS) ===`,
+    `Domain Focus: ${synth.domainFocus} | Architecture: ${synth.architectureEvaluation.slice(0, 220)}`,
+    `Refs: ${refSummary}`,
+    `Blueprint: Assets=${synth.blueprint.assets3d.slice(0, 150)} | Physics=${synth.blueprint.physics.slice(0, 140)} | NPC=${synth.blueprint.npcBehavior.slice(0, 130)} | Env=${synth.blueprint.environment.slice(0, 130)}`,
+    `AAA Gates: 1) NO BOX HUMANOIDS (articulated multi-part proportions); 2) DENSE LIVING WORLDS (layered terrain/props/fog/PBR); 3) HONEST ASSET VERIFICATION (never claim unloaded assets); 4) COMPLETE REAL SYSTEMS (controls, collision, AI, mobile touch).`,
+    `=== END ASTRA GAME KNOWLEDGE ===`,
+  ];
+
+  const full = lines.join('\n');
+  if (full.length <= maxChars) return full;
+  return `${full.slice(0, Math.max(300, maxChars - 36)).trimEnd()}\n=== END ASTRA GAME KNOWLEDGE ===`;
+}
+
+/**
  * Cross-domain GPT 6.3 Astra intelligence for web, app, and web-app builds.
  * Reuses curated Astra game references (creator prompts & Three.js craft prioritized)
  * to elevate interactivity, visual atmosphere, motion polish, and zero-placeholder execution.

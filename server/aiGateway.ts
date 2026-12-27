@@ -249,20 +249,87 @@ export function getGatewayStatus(): GatewayStatusPayload {
   };
 }
 
+// Track per-provider adaptive cooldown when upstream BankAI returns 429 / Retry-After
+let bankaiRateLimitCooldownUntil = 0;
+
+export function parseRetryAfterHeaderMs(rawHeader: string | null): number | null {
+  if (!rawHeader) return null;
+  const trimmed = rawHeader.trim();
+  if (!trimmed) return null;
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.min(60_000, Math.max(500, Math.round(seconds * 1000)));
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    const delta = dateMs - Date.now();
+    if (delta > 0) return Math.min(60_000, Math.max(500, delta));
+  }
+  return null;
+}
+
+export function getBankAiCooldownRemainingMs(): number {
+  return Math.max(0, bankaiRateLimitCooldownUntil - Date.now());
+}
+
+export function setBankAiRateLimitCooldown(delayMs: number): void {
+  const clamped = Math.min(45_000, Math.max(500, Math.round(delayMs)));
+  const target = Date.now() + clamped;
+  if (target > bankaiRateLimitCooldownUntil) {
+    bankaiRateLimitCooldownUntil = target;
+  }
+}
+
+async function sleepWithAbortSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return;
+  if (signal?.aborted) {
+    throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+  }
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+export interface FetchRetryInfo {
+  attempt: number;
+  maxAttempts: number;
+  delayMs: number;
+  status?: number;
+  reason: string;
+}
+
 export async function fetchWithRetry(
   url: string,
   init: RequestInit,
-  retryAttempts = 2,
-  timeoutMs = 60_000
+  retryAttempts = 3,
+  timeoutMs = 60_000,
+  onRetry?: (info: FetchRetryInfo) => void
 ): Promise<Response> {
   let attempt = 0;
   let lastError: unknown = null;
-  const maxAttempts = Math.min(Math.max(0, retryAttempts), 3) + 1;
+  const maxAttempts = Math.min(Math.max(0, retryAttempts), 6) + 1;
 
   while (attempt < maxAttempts) {
     if (init.signal?.aborted) {
       throw init.signal.reason ?? new DOMException('Aborted', 'AbortError');
     }
+
+    // Respect active BankAI cooldown before firing next attempt
+    if (url.includes('/chat/completions')) {
+      const cooldownMs = getBankAiCooldownRemainingMs();
+      if (cooldownMs > 250) {
+        await sleepWithAbortSignal(Math.min(cooldownMs, 35_000), init.signal ?? undefined);
+      }
+    }
+
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
     const combinedSignal = init.signal
@@ -271,10 +338,33 @@ export async function fetchWithRetry(
     try {
       const response = await fetch(url, { ...init, signal: combinedSignal });
       clearTimeout(timeout);
-      if ([429, 502, 503, 504].includes(response.status) && attempt < maxAttempts - 1) {
+      if ([429, 500, 502, 503, 504].includes(response.status) && attempt < maxAttempts - 1) {
         attempt += 1;
-        await new Promise((r) => setTimeout(r, 450 * Math.pow(2, attempt)));
+        const retryAfterMs = parseRetryAfterHeaderMs(response.headers.get('Retry-After'));
+        const isRateLimit = response.status === 429;
+        const expDelay = isRateLimit
+          ? Math.min(28_000, 1_500 * Math.pow(2, attempt - 1))
+          : Math.min(12_000, 600 * Math.pow(2, attempt - 1));
+        const jitter = Math.floor(Math.random() * (isRateLimit ? 900 : 400));
+        const delayMs = Math.min(45_000, Math.max(retryAfterMs ?? 0, expDelay + jitter));
+        if (isRateLimit) {
+          setBankAiRateLimitCooldown(delayMs);
+        }
+        // Drain body quietly so socket can be reused
+        await response.text().catch(() => '');
+        onRetry?.({
+          attempt,
+          maxAttempts: maxAttempts - 1,
+          delayMs,
+          status: response.status,
+          reason: isRateLimit ? 'Rate limit BankAI (HTTP 429)' : `Upstream HTTP ${response.status}`,
+        });
+        await sleepWithAbortSignal(delayMs, init.signal ?? undefined);
         continue;
+      }
+      if (response.status === 429) {
+        const retryAfterMs = parseRetryAfterHeaderMs(response.headers.get('Retry-After'));
+        setBankAiRateLimitCooldown(retryAfterMs ?? 4_500);
       }
       return response;
     } catch (err) {
@@ -285,7 +375,14 @@ export async function fetchWithRetry(
       lastError = err;
       if (attempt < maxAttempts - 1) {
         attempt += 1;
-        await new Promise((r) => setTimeout(r, 450 * Math.pow(2, attempt)));
+        const delayMs = Math.min(14_000, 700 * Math.pow(2, attempt - 1)) + Math.floor(Math.random() * 450);
+        onRetry?.({
+          attempt,
+          maxAttempts: maxAttempts - 1,
+          delayMs,
+          reason: sanitizeErrorMessage(err) || 'Gangguan koneksi BankAI',
+        });
+        await sleepWithAbortSignal(delayMs, init.signal ?? undefined);
         continue;
       }
       throw err;
@@ -499,6 +596,7 @@ export async function streamBankAiChat(params: {
   retryAttempts?: number;
   timeoutMs?: number;
   signal?: AbortSignal;
+  onRetry?: (info: FetchRetryInfo) => void;
   onDelta: (chunk: string, fullText: string) => void;
 }): Promise<StreamUsageResult> {
   if (!isBankAiConfigured()) {
@@ -544,14 +642,16 @@ export async function streamBankAiChat(params: {
     bodyPayload.temperature = Math.min(2, Math.max(0, params.temperature));
   }
 
-  const connectTimeoutMs = Math.min(Math.max(15_000, params.timeoutMs ?? 60_000), 120_000);
-  const idleTimeoutMs = 45_000;
-  const maxStreamMs = Math.max(connectTimeoutMs, 240_000);
+  const connectTimeoutMs = Math.min(Math.max(15_000, params.timeoutMs ?? 60_000), 150_000);
+  const idleTimeoutMs = 55_000;
+  const maxStreamMs = Math.max(connectTimeoutMs, 280_000);
+  const effectiveRetries = Math.min(6, Math.max(3, Number.isFinite(Number(params.retryAttempts)) ? Number(params.retryAttempts) : 4));
+
   const streamAbort = new AbortController();
   const combinedSignal = params.signal
     ? AbortSignal.any([params.signal, streamAbort.signal])
     : streamAbort.signal;
-  const maxTimer = setTimeout(() => streamAbort.abort(new Error('Stream exceeded maximum duration (240s).')), maxStreamMs);
+  const maxTimer = setTimeout(() => streamAbort.abort(new Error('Stream exceeded maximum duration (280s).')), maxStreamMs);
 
   let response: Response;
   try {
@@ -566,8 +666,9 @@ export async function streamBankAiChat(params: {
         signal: combinedSignal,
         body: JSON.stringify(bodyPayload),
       },
-      params.retryAttempts ?? 2,
-      connectTimeoutMs
+      effectiveRetries,
+      connectTimeoutMs,
+      params.onRetry
     );
   } catch (err) {
     clearTimeout(maxTimer);
@@ -580,6 +681,13 @@ export async function streamBankAiChat(params: {
     if (response.status === 401 || response.status === 403) {
       throw new Error('BankAI authentication failed. Verify BANKAI_API_KEY in Settings > Secrets.');
     }
+    if (response.status === 429) {
+      const retryAfterMs = parseRetryAfterHeaderMs(response.headers.get('Retry-After')) ?? 6_000;
+      setBankAiRateLimitCooldown(retryAfterMs);
+      throw new Error(
+        `BankAI error (429): Rate limit tercapai (${Math.ceil(retryAfterMs / 1000)}d cooldown). ${sanitizeErrorMessage(errText || response.statusText)}`
+      );
+    }
     throw new Error(`BankAI error (${response.status}): ${sanitizeErrorMessage(errText || response.statusText)}`);
   }
 
@@ -588,9 +696,15 @@ export async function streamBankAiChat(params: {
     clearTimeout(maxTimer);
     // Non-streaming JSON response fallback
     const json = (await response.json()) as {
+      error?: { message?: string; code?: string | number };
       choices?: Array<{ message?: { content?: string }; finish_reason?: string }>;
       usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
     };
+    if (json.error?.message) {
+      const isRl = /429|rate\s*limit|too\s+many/i.test(`${json.error.code || ''} ${json.error.message}`);
+      if (isRl) setBankAiRateLimitCooldown(6_000);
+      throw new Error(`BankAI error (${isRl ? 429 : json.error.code || 502}): ${sanitizeErrorMessage(json.error.message)}`);
+    }
     const text = json.choices?.[0]?.message?.content ?? '';
     const nonStreamFinish = json.choices?.[0]?.finish_reason;
     if (text) params.onDelta(text, text);
@@ -617,6 +731,7 @@ export async function streamBankAiChat(params: {
   let totalTokens = 0;
   let hasRealUsage = false;
   let finishReason: string | undefined;
+  let streamErrorMsg: string | null = null;
 
   const parseSseLine = (rawLine: string) => {
     const line = rawLine.trim();
@@ -625,6 +740,7 @@ export async function streamBankAiChat(params: {
     if (!payload || payload === '[DONE]') return;
     try {
       const parsed = JSON.parse(payload) as {
+        error?: { message?: string; code?: string | number; type?: string };
         choices?: Array<{
           delta?: { content?: string | Array<{ text?: string }> };
           message?: { content?: string };
@@ -632,6 +748,13 @@ export async function streamBankAiChat(params: {
         }>;
         usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
       };
+      if (parsed.error?.message) {
+        const errCode = parsed.error.code || parsed.error.type || 'upstream';
+        const isRl = /429|rate\s*limit|too\s+many/i.test(`${errCode} ${parsed.error.message}`);
+        if (isRl) setBankAiRateLimitCooldown(6_000);
+        streamErrorMsg = `BankAI error (${isRl ? 429 : errCode}): ${sanitizeErrorMessage(parsed.error.message)}`;
+        return;
+      }
       const choice = parsed.choices?.[0];
       if (choice?.finish_reason) {
         finishReason = choice.finish_reason;
@@ -692,6 +815,14 @@ export async function streamBankAiChat(params: {
     }
   }
 
+  if (streamErrorMsg && !fullText.trim()) {
+    throw new Error(streamErrorMsg);
+  }
+  if (streamErrorMsg) {
+    // Mid-stream interruption after partial output: mark truncated so continuation recovers cleanly
+    finishReason = finishReason || 'error_midstream';
+  }
+
   if (!hasRealUsage) {
     promptTokens = estimateTokens(params.systemInstruction + params.userText);
     completionTokens = estimateTokens(fullText);
@@ -705,6 +836,9 @@ export async function streamBankAiChat(params: {
     totalTokens,
     estimatedUsage: !hasRealUsage,
     finishReason,
-    hitTokenLimit: finishReason === 'length' || finishReason === 'max_tokens',
+    hitTokenLimit:
+      finishReason === 'length' ||
+      finishReason === 'max_tokens' ||
+      finishReason === 'error_midstream',
   };
 }

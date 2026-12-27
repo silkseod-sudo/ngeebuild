@@ -1,4 +1,4 @@
-import type { BuilderProject, ProjectFileMap, ProjectVersion } from '../types';
+import type { AnimeShaderPresetId, BuilderProject, GameRenderingStyle, ProjectFileMap, ProjectVersion } from '../types';
 
 export const PROJECTS_STORAGE_KEY = 'builder_projects_v1';
 export const THEME_STORAGE_KEY = 'builder_theme_v2';
@@ -12,6 +12,8 @@ export type PersistedGameRuntime =
   | 'canvas-2d'
   | 'multi-runtime';
 
+export type PersistedRenderingStyle = 'auto' | GameRenderingStyle;
+
 export interface PersistedAppState {
   activeProjectId: string | null;
   appView: 'home' | 'builder' | 'user_dashboard' | 'playground' | 'legal';
@@ -21,6 +23,8 @@ export interface PersistedAppState {
   reviewBeforeBuild: boolean;
   gameMode: boolean;
   preferredGameRuntime: PersistedGameRuntime;
+  preferredRenderingStyle: PersistedRenderingStyle;
+  preferredAnimePreset: AnimeShaderPresetId;
   projectSuggestionsMap: Record<string, string[]>;
 }
 
@@ -33,6 +37,8 @@ const DEFAULT_APP_STATE: PersistedAppState = {
   reviewBeforeBuild: true,
   gameMode: false,
   preferredGameRuntime: 'threejs-3d',
+  preferredRenderingStyle: 'auto',
+  preferredAnimePreset: 'genshin',
   projectSuggestionsMap: {},
 };
 
@@ -53,6 +59,8 @@ const VALID_RUNTIMES = new Set<PersistedGameRuntime>([
   'canvas-2d',
   'multi-runtime',
 ]);
+const VALID_RENDER_STYLES = new Set<PersistedRenderingStyle>(['auto', 'pbr', 'anime', 'toon', 'stylized']);
+const VALID_ANIME_PRESETS = new Set<AnimeShaderPresetId>(['genshin', 'wuthering', 'original', 'custom']);
 
 export function createId(prefix = 'id'): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -123,6 +131,12 @@ export function loadAppState(): PersistedAppState {
     const preferredGameRuntime = VALID_RUNTIMES.has(parsed.preferredGameRuntime as PersistedGameRuntime)
       ? (parsed.preferredGameRuntime as PersistedGameRuntime)
       : 'threejs-3d';
+    const preferredRenderingStyle = VALID_RENDER_STYLES.has(parsed.preferredRenderingStyle as PersistedRenderingStyle)
+      ? (parsed.preferredRenderingStyle as PersistedRenderingStyle)
+      : 'auto';
+    const preferredAnimePreset = VALID_ANIME_PRESETS.has(parsed.preferredAnimePreset as AnimeShaderPresetId)
+      ? (parsed.preferredAnimePreset as AnimeShaderPresetId)
+      : 'genshin';
 
     const rawSuggestions = parsed.projectSuggestionsMap;
     const projectSuggestionsMap: Record<string, string[]> = {};
@@ -150,6 +164,8 @@ export function loadAppState(): PersistedAppState {
         typeof parsed.reviewBeforeBuild === 'boolean' ? parsed.reviewBeforeBuild : true,
       gameMode: typeof parsed.gameMode === 'boolean' ? parsed.gameMode : false,
       preferredGameRuntime,
+      preferredRenderingStyle,
+      preferredAnimePreset,
       projectSuggestionsMap,
     };
   } catch {
@@ -174,6 +190,12 @@ export function saveAppState(state: PersistedAppState): void {
       preferredGameRuntime: VALID_RUNTIMES.has(state.preferredGameRuntime)
         ? state.preferredGameRuntime
         : 'threejs-3d',
+      preferredRenderingStyle: VALID_RENDER_STYLES.has(state.preferredRenderingStyle)
+        ? state.preferredRenderingStyle
+        : 'auto',
+      preferredAnimePreset: VALID_ANIME_PRESETS.has(state.preferredAnimePreset)
+        ? state.preferredAnimePreset
+        : 'genshin',
       projectSuggestionsMap: trimmedSuggestions,
     };
     localStorage.setItem(APP_STATE_STORAGE_KEY, JSON.stringify(safePayload));

@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "storedAssets": {},
+  "failedDownloads": [],
+  "brokenLinks": {},
+  "importHistory": [],
+  "manualLicenseOverrides": {
+    "fgda:blenderkit": {
+      "decision": "manual-review",
+      "note": "Test verification check",
+      "reviewedBy": "test-runner",
+      "reviewedAt": "2026-12-27T13:04:28.750Z"
+    }
+  }
+}

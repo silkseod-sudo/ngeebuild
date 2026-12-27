@@ -8,11 +8,13 @@ import {
   checkRateLimit,
   discoverModelsFromProvider,
   estimateTokens,
+  getBankAiCooldownRemainingMs,
   getGatewayStatus,
   getGeminiClient,
   isBankAiConfigured,
   isGeminiConfigured,
   sanitizeErrorMessage,
+  setBankAiRateLimitCooldown,
   streamBankAiChat,
   testProviderConnection,
   verifyBearerToken,
@@ -171,6 +173,11 @@ import {
   searchAstraGameReferences,
   synthesizeAstraGameKnowledge,
 } from './server/astraGameKnowledge.ts';
+import {
+  getAstraSkillPackSummary,
+  selectAndRunAstraSkillsForPrompt,
+  setAstraSkillEnabled,
+} from './server/astraSkillsEngine.ts';
 import type { EvidenceBuildReport } from './server/engineeringContracts.ts';
 import { buildContextAwareSuggestions } from './server/postBuildAdvisor.ts';
 import {
@@ -216,6 +223,7 @@ import {
   buildPersistentProjectContext,
   compactConversationHistory,
   compressUserPrompt,
+  extractStageRelevantPromptSlice,
   resolveModelTokenBudget,
   runPreBuildErrorPreventionCheck,
   selectRelevantContextFiles,
@@ -246,6 +254,28 @@ import {
   saveMasterPrompt,
   updateLongPromptTaskStatus,
 } from './server/longPromptEngine.ts';
+import {
+  detectRenderingStyleFromPrompt,
+  getAnimeShaderPresetsPayload,
+} from './server/animeShaderEngine.ts';
+import {
+  assertGiAssetAllowedForTarget,
+  getGiRepoAuditSummary,
+  listGiFolderFiles,
+  listImportedGiAssets,
+  parseGiMaterialJson,
+  proxyGiRawFile,
+  queryGiCatalog,
+  registerImportedGiAsset,
+  selectGiAssetsForAnimePrompt,
+  syncGiAssetsCatalog,
+} from './server/giAssetsEngine.ts';
+import type {
+  AnimeShaderPresetId,
+  GameRenderingStyle,
+  GiAssetCategory,
+  GiConvertedAssetValidation,
+} from './src/types.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -307,6 +337,8 @@ interface BuildRequestBody {
   history?: Array<{ role: 'user' | 'assistant'; content: string }>;
   gameMode?: boolean;
   preferredGameRuntime?: string;
+  preferredRenderingStyle?: string;
+  preferredAnimePreset?: string;
   internalAssets?: RetrievableAssetRecord[];
 }
 
@@ -554,6 +586,146 @@ function writeSse(res: express.Response, payload: Record<string, unknown>) {
   res.write(`data: ${JSON.stringify(payload)}\n\n`);
 }
 
+function isRetryableLlmFailure(err: unknown): boolean {
+  const msg = sanitizeErrorMessage(err);
+  if (
+    /belum\s+dikonfigurasi|api\s+key.*tidak\s+valid|invalid\s+api\s+key|permission\s+denied|401|403/i.test(
+      msg
+    )
+  ) {
+    return false;
+  }
+  return /timeout|timed\s*out|idle|econnreset|etimedout|econnrefused|rate\s*limit|429|500|502|503|504|overloaded|unavailable|gateway|stream\s+error|network|fetch|provider|upstream|kapasitas|empty_model_output/i.test(
+    msg
+  );
+}
+
+async function iterateGeminiStreamWithWatchdog(params: {
+  stream: AsyncIterable<any>;
+  signal?: AbortSignal;
+  idleTimeoutMs?: number;
+  onTextDelta: (chunk: string, accumulated: string) => void;
+}): Promise<{
+  fullText: string;
+  usage?: { promptTokens?: number; completionTokens?: number; totalTokens?: number };
+  hitTokenLimit: boolean;
+}> {
+  const idleTimeoutMs = Math.max(15_000, params.idleTimeoutMs ?? 55_000);
+  const iterator = params.stream[Symbol.asyncIterator]();
+  let accumulatedText = '';
+  let completionUsage:
+    | { promptTokens?: number; completionTokens?: number; totalTokens?: number }
+    | undefined;
+  let hitTokenLimit = false;
+
+  const nextWithGuard = (): Promise<IteratorResult<any>> =>
+    new Promise((resolve, reject) => {
+      if (params.signal?.aborted) {
+        reject(new Error('Stream dibatalkan atau melewati batas waktu.'));
+        return;
+      }
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(idleTimer);
+        if (params.signal) {
+          params.signal.removeEventListener('abort', onAbort);
+        }
+      };
+      const idleTimer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        void iterator.return?.().catch(() => {});
+        reject(
+          new Error(
+            `Gemini stream idle terlalu lama (${Math.round(idleTimeoutMs / 1000)} detik tanpa respons).`
+          )
+        );
+      }, idleTimeoutMs);
+
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        void iterator.return?.().catch(() => {});
+        const reason = params.signal?.reason;
+        reject(
+          reason instanceof Error
+            ? reason
+            : new Error(typeof reason === 'string' && reason ? reason : 'Stream timeout / dibatalkan.')
+        );
+      };
+
+      if (params.signal) {
+        params.signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      iterator.next().then(
+        (step) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(step);
+        },
+        (err) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(err);
+        }
+      );
+    });
+
+  try {
+    while (true) {
+      const step = await nextWithGuard();
+      if (step.done) break;
+      const ev = step.value;
+      if (!ev || typeof ev !== 'object') continue;
+      if (ev.event_type === 'error') {
+        const errObj = (ev as { error?: { message?: string } }).error;
+        throw new Error(errObj?.message || 'Gemini stream error.');
+      }
+      if (
+        ev.event_type === 'step.delta' &&
+        ev.delta?.type === 'text' &&
+        typeof ev.delta.text === 'string' &&
+        ev.delta.text.length > 0
+      ) {
+        accumulatedText += ev.delta.text;
+        params.onTextDelta(ev.delta.text, accumulatedText);
+      } else if (ev.event_type === 'interaction.completed' && ev.interaction) {
+        const inter = ev.interaction as {
+          status?: string;
+          usage?: {
+            total_input_tokens?: number;
+            total_output_tokens?: number;
+            total_tokens?: number;
+          };
+        };
+        if (inter.status === 'incomplete' || inter.status === 'requires_action') {
+          hitTokenLimit = true;
+        }
+        if (inter.usage && typeof inter.usage.total_tokens === 'number') {
+          completionUsage = {
+            promptTokens: inter.usage.total_input_tokens,
+            completionTokens: inter.usage.total_output_tokens,
+            totalTokens: inter.usage.total_tokens,
+          };
+        }
+      }
+    }
+  } finally {
+    await iterator.return?.().catch(() => {});
+  }
+
+  return {
+    fullText: accumulatedText,
+    usage: completionUsage,
+    hitTokenLimit,
+  };
+}
+
 function buildTextPrompt(
   body: BuildRequestBody,
   optimizer?: SmartOptimizerState,
@@ -571,7 +743,14 @@ function buildTextPrompt(
     ? optimizer.promptCompression
     : compressUserPrompt(rawPrompt, budget.maxPromptTokens);
   const prompt = activeStage
-    ? rawPrompt || promptCompressed.optimizedPrompt
+    ? extractStageRelevantPromptSlice({
+        rawPrompt,
+        optimizedPrompt: promptCompressed.optimizedPrompt,
+        stage: activeStage,
+        maxTokens: budget.maxPromptTokens,
+      }) ||
+      promptCompressed.optimizedPrompt ||
+      rawPrompt
     : promptCompressed.optimizedPrompt || rawPrompt;
   const errorContext = (body.errorContext ?? '').trim();
   const currentFiles =
@@ -2248,6 +2427,211 @@ async function startServer() {
     res.json({ ok: true, plan });
   });
 
+  // --- NGEEVIBE Anime Character Shader & GI-Assets Library Routes ---
+  app.get('/api/anime-shader/presets', (_req, res) => {
+    res.json({ ok: true, ...getAnimeShaderPresetsPayload() });
+  });
+
+  app.post('/api/anime-shader/detect-style', (req, res) => {
+    const prompt = String(req.body?.prompt || '').slice(0, 4000);
+    const preferredStyle = typeof req.body?.preferredStyle === 'string' ? req.body.preferredStyle : undefined;
+    const preferredPreset = typeof req.body?.preferredPreset === 'string' ? req.body.preferredPreset : undefined;
+    const selection = detectRenderingStyleFromPrompt(prompt, preferredStyle, preferredPreset);
+    res.json({ ok: true, selection });
+  });
+
+  app.get('/api/gi-assets/summary', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu untuk mengakses katalog GI-Assets.' });
+      return;
+    }
+    res.json({ ok: true, summary: getGiRepoAuditSummary() });
+  });
+
+  app.post('/api/gi-assets/sync', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const rl = checkRateLimit(`gi-sync:${decoded.uid}`, 4);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Terlalu sering sinkronisasi katalog. Tunggu ${rl.retryAfterSec} detik.` });
+      return;
+    }
+    try {
+      const summary = await syncGiAssetsCatalog();
+      res.json({ ok: true, summary });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Gagal menyinkronkan metadata repository GI-Assets.',
+        summary: getGiRepoAuditSummary(),
+      });
+    }
+  });
+
+  app.get('/api/gi-assets/catalog', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const rawCat = String(req.query?.category || 'all').trim() as GiAssetCategory | 'all';
+    const validCats = new Set(['all', 'characters', 'npc', 'monsters', 'weapons', 'skill_objects', 'indoor_interiors']);
+    const category = validCats.has(rawCat) ? rawCat : 'all';
+    const q = String(req.query?.q || '').slice(0, 120);
+    const rawLic = String(req.query?.license || 'all');
+    const licenseFilter =
+      rawLic === 'quarantined' || rawLic === 'public_allowed' ? rawLic : 'all';
+    const entries = queryGiCatalog({ category, q, licenseFilter });
+    res.json({ ok: true, entries, summary: getGiRepoAuditSummary() });
+  });
+
+  app.get('/api/gi-assets/folder', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const rl = checkRateLimit(`gi-folder:${decoded.uid}`, 30);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Terlalu banyak permintaan folder. Tunggu ${rl.retryAfterSec} detik.` });
+      return;
+    }
+    const repoPath = String(req.query?.path || '').trim();
+    try {
+      const folder = await listGiFolderFiles(repoPath);
+      res.json({ ok: true, folder });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Gagal membaca folder GI-Assets.' });
+    }
+  });
+
+  app.post('/api/gi-assets/parse-material', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    try {
+      const rawJson = req.body?.rawJson;
+      const name = typeof req.body?.name === 'string' ? req.body.name.slice(0, 120) : 'GI_Material';
+      if (!rawJson) {
+        res.status(400).json({ ok: false, error: 'Payload rawJson wajib diisi.' });
+        return;
+      }
+      const parsed = parseGiMaterialJson(rawJson, name);
+      res.json({ ok: true, parsed });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'JSON material tidak valid.' });
+    }
+  });
+
+  app.get('/api/gi-assets/imported', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    res.json({ ok: true, imported: listImportedGiAssets() });
+  });
+
+  app.post('/api/gi-assets/imported', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      sourceAssetId?: string;
+      name?: string;
+      category?: GiAssetCategory;
+      originalRepoPath?: string;
+      convertedFormat?: 'glb' | 'metadata-only';
+      glbSizeBytes?: number;
+      validation?: GiConvertedAssetValidation;
+    };
+    const validCats = new Set<GiAssetCategory>([
+      'characters',
+      'npc',
+      'monsters',
+      'weapons',
+      'skill_objects',
+      'indoor_interiors',
+    ]);
+    if (!body.name || !body.originalRepoPath || !body.validation) {
+      res.status(400).json({ ok: false, error: 'Data hasil konversi aset tidak lengkap.' });
+      return;
+    }
+    const record = registerImportedGiAsset({
+      sourceAssetId: String(body.sourceAssetId || 'local').slice(0, 120),
+      name: String(body.name).slice(0, 120),
+      category: body.category && validCats.has(body.category) ? body.category : 'characters',
+      originalRepoPath: String(body.originalRepoPath).slice(0, 240),
+      convertedFormat: body.convertedFormat === 'glb' ? 'glb' : 'metadata-only',
+      glbSizeBytes: Number(body.glbSizeBytes || 0),
+      validation: body.validation,
+    });
+    res.json({ ok: true, record });
+  });
+
+  app.get('/api/gi-assets/proxy', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu untuk mengunduh file aset.' });
+      return;
+    }
+    const rl = checkRateLimit(`gi-proxy:${decoded.uid}`, 40);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Batas unduhan aset sementara tercapai. Tunggu ${rl.retryAfterSec} detik.` });
+      return;
+    }
+    const repoPath = String(req.query?.path || '').trim();
+    try {
+      const result = await proxyGiRawFile(repoPath);
+      res.setHeader('Content-Type', result.contentType);
+      res.setHeader('Cache-Control', 'private, max-age=600');
+      res.send(result.buffer);
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Gagal mengambil file aset.' });
+    }
+  });
+
+  app.post('/api/gi-assets/auto-select', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const prompt = String(req.body?.prompt || '').slice(0, 4000);
+    const selection = selectGiAssetsForAnimePrompt(prompt);
+    res.json({ ok: true, selection });
+  });
+
+  app.post('/api/gi-assets/check-export', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const isPublicOrCommercial = req.body?.isPublicOrCommercial !== false;
+    const assetIds = Array.isArray(req.body?.assetIds) ? req.body.assetIds.map(String) : [];
+    const catalog = queryGiCatalog({});
+    const blocked: Array<{ id: string; name: string; reason: string }> = [];
+    for (const id of assetIds) {
+      const found = catalog.find((e) => e.id === id);
+      if (found) {
+        const check = assertGiAssetAllowedForTarget(found, isPublicOrCommercial);
+        if (!check.allowed) {
+          blocked.push({ id: found.id, name: found.name, reason: check.reason || 'Quarantined asset.' });
+        }
+      }
+    }
+    res.json({ ok: blocked.length === 0, blocked });
+  });
+
   app.get('/api/game/npc/personas', (_req, res) => {
     res.json({ ok: true, personas: INDONESIAN_NPC_PERSONAS });
   });
@@ -2355,6 +2739,46 @@ async function startServer() {
     const references = searchAstraGameReferences({ query: q, genre, stack, limit });
     const synthesis = q ? synthesizeAstraGameKnowledge({ prompt: q, genre, limit }) : null;
     res.json({ ok: true, count: references.length, references, synthesis });
+  });
+
+  app.get('/api/astra/skills', (_req, res) => {
+    res.json({ ok: true, ...getAstraSkillPackSummary() });
+  });
+
+  app.post('/api/astra/skills/select', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const prompt = String(req.body?.prompt || '').trim();
+    if (!prompt) {
+      res.status(400).json({ error: 'Prompt diperlukan untuk memilih Astra Skills.' });
+      return;
+    }
+    const selection = selectAndRunAstraSkillsForPrompt({
+      prompt,
+      genre: typeof req.body?.genre === 'string' ? req.body.genre : undefined,
+      runtimeMode: typeof req.body?.runtimeMode === 'string' ? req.body.runtimeMode : undefined,
+      isGameBuild: typeof req.body?.isGameBuild === 'boolean' ? req.body.isGameBuild : undefined,
+    });
+    res.json({ ok: true, selection });
+  });
+
+  app.post('/api/astra/skills/:skillId/toggle', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const skillId = String(req.params.skillId || '').trim();
+    const enabled = Boolean(req.body?.enabled);
+    const updated = setAstraSkillEnabled(skillId, enabled);
+    if (!updated) {
+      res.status(404).json({ error: 'Astra skill tidak ditemukan.' });
+      return;
+    }
+    res.json({ ok: true, skill: updated, summary: getAstraSkillPackSummary() });
   });
 
   app.post('/api/game/qa', async (req, res) => {
@@ -2770,8 +3194,9 @@ async function startServer() {
       return;
     }
 
-    const rl = checkRateLimit(`build:${decoded.uid}`, 20);
+    const rl = checkRateLimit(`build:${decoded.uid}`, 45);
     if (!rl.allowed) {
+      res.setHeader('Retry-After', String(rl.retryAfterSec));
       res.status(429).json({ error: `Too many requests. Please wait ${rl.retryAfterSec} seconds.` });
       return;
     }
@@ -2827,6 +3252,20 @@ async function startServer() {
         ? (rawRuntimePref as 'auto' | 'threejs-3d' | 'phaser-2d' | 'pixijs-2d' | 'canvas-2d' | 'multi-runtime')
         : undefined;
 
+      const rawRenderStyle = typeof body.preferredRenderingStyle === 'string' ? body.preferredRenderingStyle : '';
+      const preferredRenderingStyle = (
+        ['auto', 'pbr', 'anime', 'toon', 'stylized'] as const
+      ).includes(rawRenderStyle as 'auto')
+        ? (rawRenderStyle as 'auto' | GameRenderingStyle)
+        : undefined;
+
+      const rawAnimePreset = typeof body.preferredAnimePreset === 'string' ? body.preferredAnimePreset : '';
+      const preferredAnimePreset = (
+        ['genshin', 'wuthering', 'original', 'custom'] as const
+      ).includes(rawAnimePreset as 'genshin')
+        ? (rawAnimePreset as AnimeShaderPresetId)
+        : undefined;
+
       const orchestrated = prepareAutonomousBuild({
         ownerId: decoded.uid,
         projectId,
@@ -2836,6 +3275,8 @@ async function startServer() {
         selectedElement: body.selectedElement ?? null,
         forceGameMode: body.gameMode === true,
         preferredGameRuntime,
+        preferredRenderingStyle,
+        preferredAnimePreset,
         internalAssets: mergeWithPersistentCatalog(
           Array.isArray(body.internalAssets)
             ? (body.internalAssets as RetrievableAssetRecord[]).slice(0, 500)
@@ -2869,6 +3310,16 @@ async function startServer() {
           entryFile: plan.context.entryFile,
         },
         ...(plan.gamePlan ? { gamePlan: plan.gamePlan } : {}),
+        ...(plan.astraSkills
+          ? {
+              astraSkills: {
+                domainFocus: plan.astraSkills.domainFocus,
+                selectedSkillIds: plan.astraSkills.selectedSkillIds,
+                totalCatalogSkills: plan.astraSkills.totalCatalogSkills,
+                matchedCaseSkillSlugs: plan.astraSkills.matchedCaseSkillSlugs,
+              },
+            }
+          : {}),
         ...(plan.assetManifest ? { assetManifest: plan.assetManifest } : {}),
         ...(plan.engineeringPlan ? { engineeringPlan: plan.engineeringPlan } : {}),
         threeLayerArchitecture: plan.threeLayerArchitecture,
@@ -2883,6 +3334,10 @@ async function startServer() {
         },
       });
 
+      const activeAstraTag = plan.astraSkills?.selectedSkillIds?.length
+        ? ` · Astra Skills (${plan.astraSkills.selectedSkillIds.slice(0, 3).join(', ')})`
+        : '';
+
       writeSse(res, {
         type: 'status',
         message: orchestrated.resumedCheckpoint
@@ -2890,12 +3345,12 @@ async function startServer() {
           : errorContext
             ? `Debugging Specialist mendiagnosis error via ${providerId === 'bankai' ? 'BankAI' : 'Gemini'} (${modelId})...`
             : plan.gamePlan
-              ? `Auto 3-Layer + Stack ${plan.gamePlan.smartRoute?.engine === 'threejs' ? 'Three.js r184' : plan.gamePlan.runtimeMode} · Optimizer (${optState.budget.modelId}: ${Math.round(optState.budget.contextWindowTokens / 1000)}k ctx${optState.taskSplit.shouldSplit ? `, ${optState.taskSplit.totalStages} tahap` : ''})...`
+              ? `Auto 3-Layer + Stack ${plan.gamePlan.smartRoute?.engine === 'threejs' ? 'Three.js r184' : plan.gamePlan.runtimeMode}${activeAstraTag} · Optimizer (${optState.budget.modelId}: ${Math.round(optState.budget.contextWindowTokens / 1000)}k ctx${optState.taskSplit.shouldSplit ? `, ${optState.taskSplit.totalStages} tahap` : ''})...`
               : plan.engineeringPlan
-                ? `Auto 3-Layer + 100x Engineer (${plan.engineeringPlan.activeSkillsCount} Skill AI · mode ${plan.engineeringPlan.primarySkillId})${optState.taskSplit.shouldSplit ? ` · Split ${optState.taskSplit.totalStages} tahap` : ''}...`
+                ? `Auto 3-Layer + 100x Engineer (${plan.engineeringPlan.activeSkillsCount} Skill AI · mode ${plan.engineeringPlan.primarySkillId}${activeAstraTag})${optState.taskSplit.shouldSplit ? ` · Split ${optState.taskSplit.totalStages} tahap` : ''}...`
                 : hasExistingFiles
-                  ? `Merencanakan pembaruan ${plan.targetStack === 'react-ts' ? 'React + TS' : 'HTML/JS'} (${specialistBadges.length} spesialis)...`
-                  : `AI memilih ${plan.targetStack === 'react-ts' ? 'React + TS' : 'HTML/JS'} · Merancang arsitektur...`,
+                  ? `Merencanakan pembaruan ${plan.targetStack === 'react-ts' ? 'React + TS' : 'HTML/JS'} (${specialistBadges.length} spesialis${activeAstraTag})...`
+                  : `AI memilih ${plan.targetStack === 'react-ts' ? 'React + TS' : 'HTML/JS'} · Merancang arsitektur${activeAstraTag}...`,
       });
 
       let activeProviderId: 'bankai' | 'gemini' = providerId;
@@ -2952,9 +3407,16 @@ async function startServer() {
             systemInstruction,
             userText: finalUserPrompt,
             attachmentDataUrl: safeImageDataUrl,
-            retryAttempts: body.retryAttempts,
+            retryAttempts: Math.max(4, Number.isFinite(Number(body.retryAttempts)) ? Number(body.retryAttempts) : 4),
             timeoutMs: body.timeoutMs,
             signal: upstreamAbort.signal,
+            onRetry: (info) => {
+              if (clientClosed) return;
+              writeSse(res, {
+                type: 'status',
+                message: `BankAI ${info.reason} — menunggu ${(info.delayMs / 1000).toFixed(1)}d sebelum retry ${info.attempt}/${info.maxAttempts}...`,
+              });
+            },
             onDelta: (chunk, accumulated) => {
               if (clientClosed) return;
               trackFiles(accumulated);
@@ -2988,40 +3450,66 @@ async function startServer() {
 
         const resolvedGeminiModel =
           targetModel && targetModel !== 'auto' ? targetModel : 'gemini-helium';
-        const stream = await getGeminiClient().interactions.create({
-          model: resolvedGeminiModel,
-          system_instruction: systemInstruction,
-          input: inputContent.length === 1 ? userPromptText : inputContent,
-          stream: true,
-          store: false,
-        });
 
-        let accumulatedText = '';
-        for await (const event of stream) {
-          if (clientClosed) break;
-          if (event.event_type === 'error') {
-            const errObj = (event as { error?: { message?: string } }).error;
-            throw new Error(errObj?.message || 'Gemini stream error.');
+        let streamRes: Awaited<ReturnType<typeof iterateGeminiStreamWithWatchdog>> | null = null;
+        let geminiLastErr: unknown = null;
+        const maxGeminiRetries = 2;
+        for (let attempt = 0; attempt <= maxGeminiRetries; attempt += 1) {
+          if (clientClosed || upstreamAbort.signal.aborted) {
+            throw new Error('Permintaan dibatalkan oleh klien.');
           }
-          if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
-            const chunk = event.delta.text;
-            accumulatedText += chunk;
-            trackFiles(accumulatedText);
-            if (streamDeltas) {
-              writeSse(res, { type: 'delta', text: chunk });
+          if (attempt > 0) {
+            const backoffMs = Math.min(8_000, 1_200 * Math.pow(2, attempt - 1)) + Math.floor(Math.random() * 400);
+            writeSse(res, {
+              type: 'status',
+              message: `Koneksi Gemini terganggu (${sanitizeErrorMessage(geminiLastErr).slice(0, 80)}) — auto-retry ${attempt}/${maxGeminiRetries} dalam ${(backoffMs / 1000).toFixed(1)}d...`,
+            });
+            await new Promise((r) => setTimeout(r, backoffMs));
+          }
+          try {
+            const stream = await getGeminiClient().interactions.create({
+              model: resolvedGeminiModel,
+              system_instruction: systemInstruction,
+              input: inputContent.length === 1 ? finalUserPrompt : inputContent,
+              stream: true,
+              store: false,
+            });
+            streamRes = await iterateGeminiStreamWithWatchdog({
+              stream,
+              signal: upstreamAbort.signal,
+              idleTimeoutMs: 55_000,
+              onTextDelta: (chunk, acc) => {
+                if (clientClosed) return;
+                trackFiles(acc);
+                if (streamDeltas) {
+                  writeSse(res, { type: 'delta', text: chunk });
+                }
+              },
+            });
+            break;
+          } catch (gErr) {
+            geminiLastErr = gErr;
+            if (!isRetryableLlmFailure(gErr) || attempt >= maxGeminiRetries || clientClosed) {
+              throw gErr;
             }
           }
         }
 
-        const pTok = estimateTokens(systemInstruction + userPromptText);
-        const cTok = estimateTokens(accumulatedText);
-        const hitTokenLimit = cTok >= Math.floor(optState.budget.reservedOutputTokens * 0.92);
+        const accumulatedText = streamRes?.fullText ?? '';
+        const pTok = streamRes?.usage?.promptTokens ?? estimateTokens(systemInstruction + finalUserPrompt);
+        const cTok = streamRes?.usage?.completionTokens ?? estimateTokens(accumulatedText);
+        const totTok = streamRes?.usage?.totalTokens ?? pTok + cTok;
+        const parsedCheck = parseGeneratedFilesDetailed(accumulatedText);
+        const hitTokenLimit =
+          Boolean(streamRes?.hitTokenLimit) ||
+          parsedCheck.truncatedFiles.length > 0 ||
+          cTok >= Math.floor(optState.budget.reservedOutputTokens * 0.92);
         return {
           fullText: accumulatedText,
           promptTokens: pTok,
           completionTokens: cTok,
-          totalTokens: pTok + cTok,
-          estimatedUsage: true,
+          totalTokens: totTok,
+          estimatedUsage: !streamRes?.usage?.totalTokens,
           finishReason: hitTokenLimit ? 'max_tokens' : 'stop',
           hitTokenLimit,
         };
@@ -3058,41 +3546,90 @@ async function startServer() {
           });
         }
 
-        try {
-          return await runWithProvider(
-            activeProviderId,
-            activeModelId,
-            userPromptText,
-            systemInstruction,
-            includeAttachment,
-            streamDeltas
-          );
-        } catch (primaryErr) {
-          const fallbackProvider: 'bankai' | 'gemini' | null =
-            activeProviderId === 'bankai' && hasGemini
-              ? 'gemini'
-              : activeProviderId === 'gemini' && hasBankAi
-                ? 'bankai'
-                : null;
-          if (!fallbackProvider || clientClosed) {
-            throw primaryErr;
-          }
-          const fallbackModel = fallbackProvider === 'gemini' ? 'gemini-helium' : 'auto';
-          writeSse(res, {
-            type: 'status',
-            message: `Provider ${activeProviderId} gagal (${sanitizeErrorMessage(primaryErr).slice(0, 80)}) — mencoba fallback ${fallbackProvider}...`,
+        const sleepWithAbort = (ms: number) =>
+          new Promise<void>((resolve, reject) => {
+            if (ms <= 0) {
+              resolve();
+              return;
+            }
+            if (clientClosed || upstreamAbort.signal.aborted) {
+              reject(new Error('Permintaan dibatalkan oleh klien.'));
+              return;
+            }
+            const timer = setTimeout(() => {
+              upstreamAbort.signal.removeEventListener('abort', onAbort);
+              resolve();
+            }, ms);
+            const onAbort = () => {
+              clearTimeout(timer);
+              reject(new Error('Permintaan dibatalkan oleh klien.'));
+            };
+            upstreamAbort.signal.addEventListener('abort', onAbort, { once: true });
           });
-          activeProviderId = fallbackProvider;
-          activeModelId = fallbackModel;
-          return runWithProvider(
-            fallbackProvider,
-            fallbackModel,
-            userPromptText,
-            systemInstruction,
-            includeAttachment,
-            streamDeltas
-          );
+
+        const maxOuterRecovery = 2;
+        let outerErr: unknown = null;
+        for (let outerAttempt = 0; outerAttempt <= maxOuterRecovery; outerAttempt += 1) {
+          if (clientClosed || upstreamAbort.signal.aborted) {
+            throw new Error('Permintaan dibatalkan oleh klien.');
+          }
+          if (outerAttempt > 0) {
+            const cooldownRem = activeProviderId === 'bankai' ? getBankAiCooldownRemainingMs() : 0;
+            const waitMs = Math.min(35_000, Math.max(cooldownRem, 2_500 * outerAttempt) + Math.floor(Math.random() * 800));
+            if (/429|rate\s*limit/i.test(sanitizeErrorMessage(outerErr)) && activeProviderId === 'bankai') {
+              setBankAiRateLimitCooldown(waitMs);
+            }
+            writeSse(res, {
+              type: 'status',
+              message: `Rate limit / gangguan sementara terdeteksi — menunggu ${(waitMs / 1000).toFixed(1)}d lalu melanjutkan build (recovery ${outerAttempt}/${maxOuterRecovery})...`,
+            });
+            await sleepWithAbort(waitMs);
+          }
+
+          try {
+            return await runWithProvider(
+              activeProviderId,
+              activeModelId,
+              userPromptText,
+              systemInstruction,
+              includeAttachment,
+              streamDeltas
+            );
+          } catch (primaryErr) {
+            outerErr = primaryErr;
+            const fallbackProvider: 'bankai' | 'gemini' | null =
+              activeProviderId === 'bankai' && hasGemini
+                ? 'gemini'
+                : activeProviderId === 'gemini' && hasBankAi
+                  ? 'bankai'
+                  : null;
+            if (fallbackProvider && !clientClosed) {
+              const fallbackModel = fallbackProvider === 'gemini' ? 'gemini-helium' : 'auto';
+              writeSse(res, {
+                type: 'status',
+                message: `Provider ${activeProviderId} terdampak (${sanitizeErrorMessage(primaryErr).slice(0, 80)}) — otomatis beralih ke ${fallbackProvider}...`,
+              });
+              activeProviderId = fallbackProvider;
+              activeModelId = fallbackModel;
+              try {
+                return await runWithProvider(
+                  fallbackProvider,
+                  fallbackModel,
+                  userPromptText,
+                  systemInstruction,
+                  includeAttachment,
+                  streamDeltas
+                );
+              } catch (fallbackErr) {
+                outerErr = fallbackErr;
+              }
+            }
+            if (!isRetryableLlmFailure(outerErr) || outerAttempt >= maxOuterRecovery || clientClosed) {
+              throw outerErr;
+            }
+          }
         }
+        throw outerErr ?? new Error('Generasi model gagal setelah pemulihan rate limit.');
       };
 
       const firstPendingStage = optState.taskSplit.stages.find((s) => s.status !== 'done') ?? null;
@@ -3120,7 +3657,8 @@ async function startServer() {
       const initialSystemInstruction = isRepairingIncompleteProject
         ? buildMissingEntryContinuationInstruction(
             effectiveBaselineFiles,
-            Object.keys(effectiveBaselineFiles).some((k) => /engine\.[tj]sx?$/i.test(k))
+            Object.keys(effectiveBaselineFiles).some((k) => /engine\.[tj]sx?$/i.test(k)),
+            plan.gamePlan?.astraKnowledge ?? null
           )
         : isDirectSyntaxRepair
           ? buildCompactRepairSystemInstruction(plan.targetStack)
@@ -3221,11 +3759,24 @@ async function startServer() {
           ? 'static-web'
           : plan.targetStack;
 
-      // Update split stage completion status from generated outputs & continue sequentially if pending/truncated/token-limited
-      const markCompletedStagesFromFiles = (filesMap: Record<string, string>) => {
+      // Update split stage completion status without prematurely marking integration done after Stage 1
+      const markCompletedStagesFromFiles = (
+        filesMap: Record<string, string>,
+        explicitExecutedStageId?: string | null
+      ) => {
         const keys = Object.keys(filesMap);
+        const nonIntegrationPending = () =>
+          optState.taskSplit.stages.some((s) => s.scope !== 'integration' && s.status !== 'done');
         for (const stage of optState.taskSplit.stages) {
           if (stage.status === 'done') continue;
+          if (explicitExecutedStageId && stage.id === explicitExecutedStageId && truncatedFiles.length === 0) {
+            stage.status = 'done';
+            continue;
+          }
+          // Integration stage must NOT auto-complete just because Stage 1 created src/App.tsx
+          if (stage.scope === 'integration' && nonIntegrationPending()) {
+            continue;
+          }
           const matchesStage = stage.targetPatterns.some((pat) => {
             if (pat === '*') return keys.length > 0;
             if (pat.endsWith('/*')) {
@@ -3234,28 +3785,27 @@ async function startServer() {
             }
             return keys.some((k) => k.toLowerCase() === pat.toLowerCase());
           });
-          if (matchesStage && truncatedFiles.length === 0) {
+          if (matchesStage && truncatedFiles.length === 0 && !optState.taskSplit.shouldSplit) {
             stage.status = 'done';
           }
         }
       };
 
-      markCompletedStagesFromFiles(mergedFiles);
-      if (firstPendingStage && changedFiles.length > 0 && truncatedFiles.length === 0) {
-        firstPendingStage.status = 'done';
-      }
+      markCompletedStagesFromFiles(mergedFiles, firstPendingStage?.id ?? null);
 
-      // Sequential continuation loop for remaining split stages, truncated output, or missing React entry point
+      // Sequential continuation loop: runs ALL pending split stages, truncated file tails, and missing React entries
       let stageContPass = 0;
-      const maxStageContPasses = 3;
-      while (stageContPass < maxStageContPasses && !clientClosed && Date.now() - startedAt < 135_000) {
+      const maxStageContPasses = Math.max(6, (optState.taskSplit.totalStages || 1) + 3);
+      let emptyContConsecutive = 0;
+      let contErrorRetries = 0;
+      while (stageContPass < maxStageContPasses && !clientClosed && Date.now() - startedAt < 420_000) {
         const needsMissingEntry = effectiveStack === 'react-ts' && !hasReactEntryFile(mergedFiles);
         const remainingStages = optState.taskSplit.stages.filter((s) => s.status !== 'done');
         const needsContinuation =
           needsMissingEntry ||
           truncatedFiles.length > 0 ||
           (hitTokenLimit && remainingStages.length > 0) ||
-          (optState.taskSplit.shouldSplit && remainingStages.length > 0 && !hasReactEntryFile(mergedFiles));
+          (optState.taskSplit.shouldSplit && remainingStages.length > 0);
 
         if (!needsContinuation) break;
         stageContPass += 1;
@@ -3276,7 +3826,9 @@ async function startServer() {
           type: 'status',
           message: needsMissingEntry
             ? `Lanjutan Build ${stageContPass}/${maxStageContPasses}: melengkapi entry point & modul tersisa (${hasEngineFile ? 'App.tsx, main.tsx' : 'engine, App.tsx, main.tsx'})...`
-            : `Tahap Lanjutan ${nextStage ? `${nextStage.order}/${optState.taskSplit.totalStages} (${nextStage.title})` : `${stageContPass}/${maxStageContPasses}`}: melanjutkan tanpa mengulang file selesai...`,
+            : truncatedFiles.length > 0
+              ? `Melanjutkan penulisan file terpotong (${truncatedFiles.slice(0, 2).join(', ')}) tanpa mengulang bagian selesai...`
+              : `Tahap Lanjutan ${nextStage ? `${nextStage.order}/${optState.taskSplit.totalStages} (${nextStage.title})` : `${stageContPass}/${maxStageContPasses}`}: melanjutkan tanpa mengulang file selesai...`,
         });
 
         try {
@@ -3295,8 +3847,8 @@ async function startServer() {
                       ? `Complete ONLY the truncated file(s) (${truncatedFiles.join(', ')}) — prefer <append_tail path="...">...</append_tail> starting immediately after the last line shown so nothing truncates again! `
                       : '') +
                     (nextStage
-                      ? `Execute ONLY remaining stage "${nextStage.title}" (${nextStage.instruction}) using existing files cleanly without rewriting completed files. `
-                      : `Keep ALL existing files intact and complete missing modules/entry files cleanly. `) +
+                      ? `Execute ONLY remaining stage "${nextStage.title}" (${nextStage.instruction}) using existing files cleanly without rewriting completed files. Wrap every new/updated file in <file path="...">...</file>. `
+                      : `Keep ALL existing files intact and complete missing modules/entry files cleanly in <file path="...">...</file>. `) +
                     `Goal: ${optState.promptCompression.optimizedPrompt || prompt}`,
             },
             optState,
@@ -3306,7 +3858,11 @@ async function startServer() {
             truncatedFiles.length > 0 && !needsMissingEntry
               ? buildCompactRepairSystemInstruction(effectiveStack)
               : needsMissingEntry && (plan.gamePlan || hasEngineFile)
-                ? buildMissingEntryContinuationInstruction(mergedFiles, hasEngineFile)
+                ? buildMissingEntryContinuationInstruction(
+                    mergedFiles,
+                    hasEngineFile,
+                    plan.gamePlan?.astraKnowledge ?? null
+                  )
                 : orchestrated.layer1SystemInstruction;
           const contResult = await runModelGeneration(
             contPromptText,
@@ -3323,10 +3879,21 @@ async function startServer() {
           const parsedCont = parseGeneratedFilesDetailed(contResult.fullText);
           const contApplied = applyParsedFileUpdates(mergedFiles, parsedCont);
           const contKeys = contApplied.appliedPaths;
-          if (contKeys.length === 0) break;
+          if (contKeys.length === 0) {
+            emptyContConsecutive += 1;
+            if (emptyContConsecutive >= 2) break;
+            writeSse(res, {
+              type: 'status',
+              message: `Tahap ${nextStage?.title || stageContPass} belum menghasilkan blok <file> — mengulang dengan format tegas...`,
+            });
+            continue;
+          }
+          emptyContConsecutive = 0;
+          contErrorRetries = 0;
 
           mergedFiles = contApplied.files;
           truncatedFiles = collectTruncatedFiles(mergedFiles, parsedCont.truncatedFiles);
+          if (truncatedFiles.length > 0) hitTokenLimit = true;
           latestMergedFiles = mergedFiles;
           changedFiles = Array.from(new Set([...changedFiles, ...contKeys]));
 
@@ -3346,10 +3913,10 @@ async function startServer() {
           }
           entryAutoRepaired = true;
 
-          if (nextStage && truncatedFiles.length === 0) {
-            nextStage.status = 'done';
-          }
-          markCompletedStagesFromFiles(mergedFiles);
+          markCompletedStagesFromFiles(
+            mergedFiles,
+            truncatedFiles.length === 0 ? nextStage?.id ?? null : null
+          );
 
           checkpointBuildStage({
             buildId: orchestrated.buildId,
@@ -3388,7 +3955,20 @@ async function startServer() {
             },
           });
         } catch (contErr) {
-          console.warn('Staged continuation pass failed:', sanitizeErrorMessage(contErr));
+          const contErrMsg = sanitizeErrorMessage(contErr);
+          console.warn('Staged continuation pass failed:', contErrMsg);
+          if (isRetryableLlmFailure(contErr) && contErrorRetries < 3 && !clientClosed && !upstreamAbort.signal.aborted) {
+            contErrorRetries += 1;
+            stageContPass = Math.max(0, stageContPass - 1);
+            const cooldownRem = activeProviderId === 'bankai' ? getBankAiCooldownRemainingMs() : 0;
+            const retryWaitMs = Math.min(35_000, Math.max(cooldownRem, 3_000 * contErrorRetries) + Math.floor(Math.random() * 800));
+            writeSse(res, {
+              type: 'status',
+              message: `Tahap lanjutan terdampak rate limit / gangguan (${contErrMsg.slice(0, 70)}) — menunggu ${(retryWaitMs / 1000).toFixed(1)}d lalu melanjutkan (${contErrorRetries}/3)...`,
+            });
+            await new Promise((r) => setTimeout(r, retryWaitMs));
+            continue;
+          }
           break;
         }
       }
@@ -3529,7 +4109,7 @@ async function startServer() {
 
       const canRunAiJudge = () =>
         !clientClosed &&
-        Date.now() - startedAt < 130_000 &&
+        Date.now() - startedAt < 360_000 &&
         (isBankAiConfigured() || isGeminiConfigured());
 
       let verificationRun = await executeVerificationPipeline({
@@ -3577,7 +4157,7 @@ async function startServer() {
 
       for (let pass = 1; pass <= maxRepairPasses; pass++) {
         if (validation.ok || clientClosed) break;
-        if (pass >= 2 && Date.now() - startedAt > 140_000) break;
+        if (pass >= 2 && Date.now() - startedAt > 390_000) break;
         const prevErrorCount = validation.errors.length;
         writeSse(res, {
           type: 'status',
@@ -3994,6 +4574,7 @@ async function startServer() {
 
     const rl = checkRateLimit(`chat:${decoded.uid}`, 30);
     if (!rl.allowed) {
+      res.setHeader('Retry-After', String(rl.retryAfterSec));
       res.status(429).json({ error: `Terlalu banyak permintaan. Coba lagi dalam ${rl.retryAfterSec} detik.` });
       return;
     }
@@ -4071,7 +4652,7 @@ async function startServer() {
           messages: history,
           temperature,
           attachmentDataUrl: chatImageDataUrl,
-          retryAttempts: 1,
+          retryAttempts: 4,
           timeoutMs: 60_000,
           signal: upstreamAbort.signal,
           onDelta: (chunk) => {
@@ -4506,8 +5087,9 @@ async function startServer() {
       res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
       return;
     }
-    const rl = checkRateLimit(`build:${decoded.uid}`, 20);
+    const rl = checkRateLimit(`longprompt-exec:${decoded.uid}`, 60);
     if (!rl.allowed) {
+      res.setHeader('Retry-After', String(rl.retryAfterSec));
       res.status(429).json({ error: `Terlalu banyak permintaan. Tunggu ${rl.retryAfterSec} detik.` });
       return;
     }
@@ -4549,7 +5131,7 @@ async function startServer() {
       body.currentFiles && typeof body.currentFiles === 'object' ? body.currentFiles : {};
     const providerId: 'bankai' | 'gemini' = body.providerId === 'bankai' ? 'bankai' : session.budget.providerId;
     const modelId = (body.modelId || session.budget.modelId || (providerId === 'bankai' ? 'auto' : 'gemini-helium')).trim();
-    const taskTimeoutMs = Math.min(115_000, Math.max(25_000, Number(body.timeoutMs) || 85_000));
+    const taskTimeoutMs = Math.min(180_000, Math.max(30_000, Number(body.timeoutMs) || 95_000));
     const maxRetries = Math.min(4, Math.max(0, Number.isFinite(Number(body.maxRetries)) ? Number(body.maxRetries) : 3));
     const baseDelayMs = Math.min(4_000, Math.max(400, Number(body.baseDelayMs) || 1_000));
     const maxDelayMs = 16_000;
@@ -4655,15 +5237,7 @@ Aturan wajib:
         activeModel = 'auto';
       }
 
-      const isRetryableServerFailure = (err: unknown): boolean => {
-        const msg = sanitizeErrorMessage(err);
-        if (/belum\s+dikonfigurasi|api\s+key.*tidak\s+valid|invalid\s+api\s+key|permission\s+denied|401|403/i.test(msg)) {
-          return false;
-        }
-        return /timeout|timed\s*out|econnreset|etimedout|econnrefused|rate\s*limit|429|500|502|503|504|overloaded|unavailable|gateway|stream\s+error|network|fetch|provider|upstream|kapasitas/i.test(
-          msg
-        );
-      };
+      const isRetryableServerFailure = (err: unknown): boolean => isRetryableLlmFailure(err);
 
       const sleepCancellable = (ms: number) =>
         new Promise<void>((resolve, reject) => {
@@ -4682,10 +5256,18 @@ Aturan wajib:
           clientAbort.signal.addEventListener('abort', onAbort, { once: true });
         });
 
-      const callOnce = async (prov: 'bankai' | 'gemini', mod: string, attemptSignal: AbortSignal) => {
+      const callOnce = async (
+        prov: 'bankai' | 'gemini',
+        mod: string,
+        attemptSignal: AbortSignal,
+        promptTextOverride?: string,
+        systemOverride?: string
+      ) => {
         let localLastOpen = 0;
         let localLastClose = 0;
         let localPath = '';
+        const promptBody = promptTextOverride ?? fullPrompt;
+        const sysBody = systemOverride ?? systemInstruction;
         const track = (acc: string) => {
           const opens = Array.from(acc.matchAll(/<file\b[^>]*\bpath=["']([^"']+)["'][^>]*>/gi));
           if (opens.length > localLastOpen) {
@@ -4704,11 +5286,18 @@ Aturan wajib:
           return streamBankAiChat({
             baseUrl: body.baseUrl,
             modelId: mod,
-            systemInstruction,
-            userText: fullPrompt,
+            systemInstruction: sysBody,
+            userText: promptBody,
             timeoutMs: taskTimeoutMs,
-            retryAttempts: 1,
+            retryAttempts: 4,
             signal: attemptSignal,
+            onRetry: (info) => {
+              if (clientClosed || attemptSignal.aborted) return;
+              writeSse(res, {
+                type: 'status',
+                message: `BankAI ${info.reason} — menunggu ${(info.delayMs / 1000).toFixed(1)}d sebelum retry ${info.attempt}/${info.maxAttempts}...`,
+              });
+            },
             onDelta: (chunk, acc) => {
               if (clientClosed || attemptSignal.aborted) return;
               track(acc);
@@ -4720,43 +5309,38 @@ Aturan wajib:
         const resolvedModel = mod && mod !== 'auto' ? mod : 'gemini-helium';
         const stream = await getGeminiClient().interactions.create({
           model: resolvedModel,
-          system_instruction: systemInstruction,
-          input: fullPrompt,
+          system_instruction: sysBody,
+          input: promptBody,
           stream: true,
           store: false,
         });
-        let fullText = '';
-        for await (const ev of stream) {
-          if (clientClosed || attemptSignal.aborted) {
-            if (attemptSignal.aborted && !clientClosed) {
-              throw new Error(`Task timeout setelah ${Math.round(taskTimeoutMs / 1000)} detik.`);
-            }
-            break;
-          }
-          if (ev.event_type === 'error') {
-            const msg = (ev as { error?: { message?: string } }).error?.message || 'Stream error.';
-            throw new Error(msg);
-          }
-          if (ev.event_type === 'step.delta' && ev.delta.type === 'text' && ev.delta.text) {
-            fullText += ev.delta.text;
-            track(fullText);
-            writeSse(res, { type: 'delta', text: ev.delta.text });
-          }
-        }
-        const pTok = estimateTokens(systemInstruction + fullPrompt);
-        const cTok = estimateTokens(fullText);
+        const guarded = await iterateGeminiStreamWithWatchdog({
+          stream,
+          signal: attemptSignal,
+          idleTimeoutMs: 55_000,
+          onTextDelta: (chunk, acc) => {
+            if (clientClosed || attemptSignal.aborted) return;
+            track(acc);
+            writeSse(res, { type: 'delta', text: chunk });
+          },
+        });
+        const pTok = guarded.usage?.promptTokens ?? estimateTokens(sysBody + promptBody);
+        const cTok = guarded.usage?.completionTokens ?? estimateTokens(guarded.fullText);
+        const totTok = guarded.usage?.totalTokens ?? pTok + cTok;
         return {
-          fullText,
+          fullText: guarded.fullText,
           promptTokens: pTok,
           completionTokens: cTok,
-          totalTokens: pTok + cTok,
-          estimatedUsage: true,
+          totalTokens: totTok,
+          estimatedUsage: !guarded.usage?.totalTokens,
         };
       };
 
-      // Exponential backoff retry loop with jitter + per-attempt timeout isolation + provider fallback
+      // Exponential backoff retry loop with jitter + per-attempt timeout isolation + empty-output recovery + provider fallback
       let result: Awaited<ReturnType<typeof callOnce>> | null = null;
       let lastErr: unknown = null;
+      let parsed: ReturnType<typeof parseGeneratedFilesDetailed> | null = null;
+      let applied: ReturnType<typeof applyParsedFileUpdates> | null = null;
       const totalAttempts = maxRetries + 1;
       for (let attempt = 0; attempt < totalAttempts; attempt += 1) {
         if (clientClosed || clientAbort.signal.aborted) break;
@@ -4801,9 +5385,29 @@ Aturan wajib:
         }, taskTimeoutMs);
 
         try {
-          result = await callOnce(activeProvider, activeModel, attemptAbort.signal);
+          const promptForAttempt =
+            attempt > 0 && lastErr && /empty_model_output/i.test(sanitizeErrorMessage(lastErr))
+              ? `${fullPrompt}\n\n[REMINDER WAJIB]: Percobaan sebelumnya belum menghasilkan tag <file path="...">. Kembalikan minimal 1 file kode lengkap sekarang di dalam tag <file path="...">...</file>.`
+              : fullPrompt;
+          const candidateResult = await callOnce(activeProvider, activeModel, attemptAbort.signal, promptForAttempt);
           clearTimeout(attemptTimer);
           activeAttemptAbort = null;
+
+          const candidateParsed = parseGeneratedFilesDetailed(candidateResult.fullText);
+          const candidateApplied = applyParsedFileUpdates(currentFiles, candidateParsed);
+          if (candidateApplied.appliedPaths.length === 0) {
+            const htmlMatch = candidateResult.fullText.match(/<!doctype html>[\s\S]*<\/html>/i);
+            if (htmlMatch) {
+              candidateApplied.files['index.html'] = htmlMatch[0].trim();
+              candidateApplied.appliedPaths.push('index.html');
+            }
+          }
+          if (candidateApplied.appliedPaths.length === 0) {
+            throw new Error('empty_model_output: Model tidak mengembalikan tag <file> yang valid.');
+          }
+          result = candidateResult;
+          parsed = candidateParsed;
+          applied = candidateApplied;
           break;
         } catch (err) {
           clearTimeout(attemptTimer);
@@ -4818,14 +5422,54 @@ Aturan wajib:
         }
       }
 
-      if (!result) {
+      if (!result || !parsed || !applied) {
         throw lastErr ?? new Error('Task gagal atau melewati batas waktu.');
       }
 
-      const parsed = parseGeneratedFilesDetailed(result.fullText);
-      const applied = applyParsedFileUpdates(currentFiles, parsed);
       let mergedFiles = applied.files;
-      let changedFiles = applied.appliedPaths;
+      let changedFiles = [...applied.appliedPaths];
+      let truncatedFiles = collectTruncatedFiles(mergedFiles, parsed.truncatedFiles);
+
+      // Automatic tail-completion pass if any file in this task hit output truncation / EOF
+      let tailPass = 0;
+      while (truncatedFiles.length > 0 && tailPass < 2 && !clientClosed && !clientAbort.signal.aborted) {
+        tailPass += 1;
+        writeSse(res, {
+          type: 'status',
+          message: `Menyelesaikan sisa file terpotong (${truncatedFiles.slice(0, 2).join(', ')}) [Pass ${tailPass}/2]...`,
+        });
+        const eofAnchors = buildEofAnchorsBlock(mergedFiles, truncatedFiles);
+        const tailPrompt = `${eofAnchors}\n\nTASK: ${targetTask.title}\nCRITICAL: Complete ONLY the unfinished file(s) above using <append_tail path="...">...remaining lines & closing braces...</append_tail> so syntax is 100% complete.`;
+        const tailAbort = new AbortController();
+        activeAttemptAbort = tailAbort;
+        const tailTimer = setTimeout(() => {
+          tailAbort.abort(new Error('Tail completion timeout.'));
+        }, Math.min(90_000, taskTimeoutMs));
+        try {
+          const tailRes = await callOnce(
+            activeProvider,
+            activeModel,
+            tailAbort.signal,
+            tailPrompt,
+            buildCompactRepairSystemInstruction(targetStack)
+          );
+          clearTimeout(tailTimer);
+          activeAttemptAbort = null;
+          result.promptTokens += tailRes.promptTokens;
+          result.completionTokens += tailRes.completionTokens;
+          result.totalTokens += tailRes.totalTokens;
+          const tailParsed = parseGeneratedFilesDetailed(tailRes.fullText);
+          const tailApplied = applyParsedFileUpdates(mergedFiles, tailParsed);
+          if (tailApplied.appliedPaths.length === 0) break;
+          mergedFiles = tailApplied.files;
+          changedFiles = Array.from(new Set([...changedFiles, ...tailApplied.appliedPaths]));
+          truncatedFiles = collectTruncatedFiles(mergedFiles, tailParsed.truncatedFiles);
+        } catch {
+          clearTimeout(tailTimer);
+          activeAttemptAbort = null;
+          break;
+        }
+      }
 
       const scaffold = ensureMinimalProjectScaffold(mergedFiles, targetStack, session.title);
       if (scaffold.addedPaths.length > 0) {
@@ -4848,7 +5492,7 @@ Aturan wajib:
       const check = runPreBuildErrorPreventionCheck({
         files: mergedFiles,
         targetStack,
-        truncatedFiles: parsed.truncatedFiles,
+        truncatedFiles,
       });
 
       const taskSummary =
@@ -5025,6 +5669,10 @@ Aturan wajib:
   const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`NgeeVibe SaaS server listening on http://localhost:${PORT}`);
   });
+  // Prevent Node 22's default 5-minute requestTimeout from aborting long multi-stage SSE builds
+  server.requestTimeout = 0;
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
 
   const shutdown = (signal: string) => {
     console.log(`Received ${signal}, shutting down server gracefully...`);

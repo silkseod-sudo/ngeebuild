@@ -21,8 +21,14 @@ import type { GameRuntimePreference } from './gameDevRouter.ts';
 import { routeEngineeringSkillRequest } from './engineeringSkillsRegistry.ts';
 import {
   buildAstraCrossDomainGuidance,
+  buildCompactAstraGameDirective,
   type AstraCrossDomainGuidance,
+  type AstraKnowledgeSynthesis,
 } from './astraGameKnowledge.ts';
+import {
+  selectAndRunAstraSkillsForPrompt,
+  type AstraSkillAutoRunResult,
+} from './astraSkillsEngine.ts';
 import {
   formatAssetManifestForAiBuilder,
   retrieveAssetsForGamePrompt,
@@ -40,6 +46,23 @@ import {
   getGlobalVehicleConfig,
   selectGlobalVehiclesForPrompt,
 } from './globalVehicleAssetEngine.ts';
+import {
+  detectRenderingStyleFromPrompt,
+  formatAnimeShaderSystemInstruction,
+} from './animeShaderEngine.ts';
+import {
+  formatGiAssetsForAiBuilder,
+  selectGiAssetsForAnimePrompt,
+} from './giAssetsEngine.ts';
+import {
+  buildAutoAssetPromptSection,
+  planAutoAssetSelection,
+  type UniversalEngineTarget,
+} from './universalAssetIntelligence.ts';
+import { searchCc0ModelsLocal } from './mintAssetEngine.ts';
+import { searchGltfSampleAssets } from './gltfSampleAssetsEngine.ts';
+import { loadOs3aCollections } from './os3aGalleryEngine.ts';
+import type { AnimeShaderPresetId, GameRenderingStyle } from '../src/types.ts';
 
 export type TargetStack = 'react-ts' | 'static-web';
 
@@ -226,6 +249,7 @@ export interface OrchestrationPlan {
   assetManifest?: AssetManifest;
   engineeringPlan?: EngineeringAutoPlan;
   astraReference?: AstraCrossDomainGuidance | null;
+  astraSkills?: AstraSkillAutoRunResult | null;
   threeLayerArchitecture: ThreeLayerArchitectureStatus;
 }
 
@@ -604,6 +628,8 @@ export function orchestrateBuildRequest(params: {
   selectedElement?: { selector: string } | null;
   forceGameMode?: boolean;
   preferredGameRuntime?: GameRuntimePreference;
+  preferredRenderingStyle?: 'auto' | GameRenderingStyle;
+  preferredAnimePreset?: AnimeShaderPresetId;
   internalAssets?: RetrievableAssetRecord[];
 }): OrchestrationPlan {
   const context = analyzeProjectContext(params.currentFiles);
@@ -617,6 +643,8 @@ export function orchestrateBuildRequest(params: {
       currentFiles: params.currentFiles,
       errorContext: params.errorContext,
       preferredRuntime: params.preferredGameRuntime,
+      preferredRenderingStyle: params.preferredRenderingStyle,
+      preferredAnimePreset: params.preferredAnimePreset,
     });
     const wantsStaticHtml =
       /\b(html\s*murni|html\s*biasa|html\s*statis|tanpa\s*react|vanilla\s*js|single\s*file|satu\s*file\s*html|html\s*css\s*js)\b/i.test(
@@ -655,6 +683,9 @@ export function orchestrateBuildRequest(params: {
         : []),
       ...(gamePlan.astraKnowledge
         ? [`[astra-knowledge] Layer Game Intelligence aktif (${gamePlan.astraKnowledge.references.length} referensi · domain ${gamePlan.astraKnowledge.domainFocus} · prioritas creator prompt)`]
+        : []),
+      ...(gamePlan.astraSkills
+        ? [`[astra-skills] Auto-selected & dijalankan (${gamePlan.astraSkills.selectedSkills.length}/${gamePlan.astraSkills.totalCatalogSkills}): ${gamePlan.astraSkills.selectedSkillIds.join(', ')}`]
         : []),
       `[unified-gamedev-suite] Track Game Dev aktif (${totalSkillsCount} skill game dev · web builder terpisah)`,
       '[three-layer] Layer 1 Builder -> Layer 2 Runtime -> Layer 3 QA/Judge/Auto-Repair aktif otomatis',
@@ -705,21 +736,150 @@ export function orchestrateBuildRequest(params: {
       ? formatGlobalVehiclesForAiBuilder(globalVehicleSelection)
       : '';
 
+    const styleSelection = detectRenderingStyleFromPrompt(
+      params.prompt,
+      params.preferredRenderingStyle,
+      params.preferredAnimePreset
+    );
+    const animeShaderAddendum =
+      gamePlan.runtimeMode === 'threejs-3d' || gamePlan.runtimeMode === 'multi-runtime'
+        ? formatAnimeShaderSystemInstruction(styleSelection)
+        : '';
+
+    const giSelection =
+      (gamePlan.runtimeMode === 'threejs-3d' || gamePlan.runtimeMode === 'multi-runtime') &&
+      (styleSelection.style === 'anime' || styleSelection.style === 'stylized')
+        ? selectGiAssetsForAnimePrompt(params.prompt)
+        : null;
+    const giAddendum = giSelection ? formatGiAssetsForAiBuilder(giSelection) : '';
+
+    // Unified Automatic Asset Selection from ALL available NGEEVIBE Asset Libraries
+    const targetEngineId: UniversalEngineTarget =
+      gamePlan.runtimeMode === 'threejs-3d' || gamePlan.runtimeMode === 'multi-runtime'
+        ? 'threejs'
+        : 'threejs';
+
+    const universalAutoPlan = planAutoAssetSelection({
+      prompt: params.prompt,
+      genre: gamePlan.genre,
+      engine: targetEngineId,
+      commercial: true,
+      limitPerDomain: 2,
+    });
+    const universalAutoAddendum = buildAutoAssetPromptSection({
+      prompt: params.prompt,
+      genre: gamePlan.genre,
+      engine: targetEngineId,
+    });
+
+    let cc0Addendum = '';
+    let cc0SelectedCount = 0;
+    let gltfSampleSelectedCount = 0;
+    let os3aMatchedCount = 0;
+    if (gamePlan.runtimeMode === 'threejs-3d' || gamePlan.runtimeMode === 'multi-runtime') {
+      const styleHint =
+        styleSelection.style === 'anime' || styleSelection.style === 'stylized'
+          ? 'stylized'
+          : 'any';
+      let cc0Matches = searchCc0ModelsLocal({
+        query: `${params.prompt} ${gamePlan.genreLabel}`,
+        style: styleHint,
+        limit: 6,
+      });
+      if (cc0Matches.length === 0) {
+        cc0Matches = searchCc0ModelsLocal({
+          query: gamePlan.genreLabel,
+          style: 'any',
+          limit: 5,
+        });
+      }
+      cc0SelectedCount = cc0Matches.length;
+
+      const sampleQuery = `${params.prompt} ${gamePlan.genre}`
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 3)
+        .slice(0, 3)
+        .join(' ');
+      let sampleMatches = searchGltfSampleAssets({
+        query: sampleQuery,
+        glbOnly: true,
+        limit: 4,
+      });
+      if (sampleMatches.length === 0) {
+        sampleMatches = searchGltfSampleAssets({ tag: 'showcase', glbOnly: true, limit: 3 });
+      }
+      gltfSampleSelectedCount = sampleMatches.length;
+
+      const promptLow = `${params.prompt} ${gamePlan.genreLabel}`.toLowerCase();
+      const os3aCollections = loadOs3aCollections().filter((col) => {
+        const hay = `${col.name} ${col.description}`.toLowerCase();
+        return promptLow.split(/\s+/).some((tok) => tok.length >= 3 && hay.includes(tok));
+      }).slice(0, 3);
+      os3aMatchedCount = os3aCollections.length;
+
+      const lines: string[] = [];
+      if (cc0Matches.length > 0) {
+        lines.push('CC0 DIRECT GLB MODELS (free-3d-models — aman untuk komersial & publik):');
+        for (const m of cc0Matches) {
+          lines.push(
+            `- [${m.entry.slug}] ${m.entry.name} (${m.entry.category}, ~${m.entry.desiredHeightMeters}m, ${m.entry.license}) -> ${m.entry.glbUrl}`
+          );
+        }
+      }
+      if (sampleMatches.length > 0) {
+        lines.push('KHRONOS GLTF-SAMPLE-ASSETS (cek README.md tiap model sebelum rilis komersial):');
+        for (const s of sampleMatches) {
+          lines.push(`- ${s.label} (${s.preferredVariant}) -> ${s.preferredUrl}`);
+        }
+      }
+      if (os3aCollections.length > 0) {
+        lines.push('OS3A POLYGONAL MIND CC0 COLLECTIONS (tersedia via /api/game/assets/os3a/search):');
+        for (const c of os3aCollections) {
+          lines.push(`- ${c.name} (id=${c.id}, ${c.license})`);
+        }
+      }
+      if (lines.length > 0) {
+        cc0Addendum =
+          `\n\n[AUTO-SELECTED ASSETS FROM NGEEVIBE 3D ASSET LIBRARY]\n` +
+          `Gunakan model di bawah via GLTFLoader + Box3 normalisasi tinggi & grounding y=0 (selalu sediakan fallback prosedural jika jaringan sandbox offline):\n` +
+          lines.join('\n');
+      }
+    }
+
     const systemInstruction =
       (targetStack === 'static-web'
         ? `${buildStaticWebSystemInstruction(specialists, context)}${buildStaticGameDirectorAddendum(gamePlan)}`
         : buildGameDirectorSystemInstruction(gamePlan, context.stack !== 'empty')) +
+      (animeShaderAddendum ? `\n\n${animeShaderAddendum}` : '') +
+      (giAddendum ? `\n\n${giAddendum}` : '') +
       (manifestAddendum ? `\n\n${manifestAddendum}` : '') +
+      (universalAutoAddendum ? `\n\n${universalAutoAddendum}` : '') +
+      (cc0Addendum ? `\n\n${cc0Addendum}` : '') +
       (asiaAddendum ? `\n\n${asiaAddendum}` : '') +
       (globalVehicleAddendum ? `\n\n${globalVehicleAddendum}` : '') +
       runtimeIntegrationNote +
       characterPipelineAddendum;
 
-    if (assetManifest) {
+    if (animeShaderAddendum) {
       planSteps.push(
-        `[asset-library] Phase 4 Manifest: ${assetManifest.resolvedAssets.length} cocok, ${assetManifest.missingAssets.length} fallback procedural, ${assetManifest.rejectedAssetIds.length} ditolak (failed/unsafe)`
+        `[rendering-style] ${styleSelection.style.toUpperCase()} (${styleSelection.presetId}) · ${styleSelection.reason}`
       );
     }
+    if (giSelection?.isAnimePrompt) {
+      planSteps.push(
+        '[gi-assets] Referensi anime terkarantina terdeteksi (GPL-3.0 + IP review required — tidak dipakai untuk ekspor publik tanpa izin)'
+      );
+    }
+    if (assetManifest) {
+      planSteps.push(
+        `[asset-library] Katalog Internal: ${assetManifest.resolvedAssets.length} cocok, ${assetManifest.missingAssets.length} fallback prosedural, ${assetManifest.rejectedAssetIds.length} ditolak`
+      );
+    }
+    planSteps.push(
+      `[auto-asset-library] Dipilih otomatis: ${universalAutoPlan.approvedRecommendations.length} aset Universal (${universalAutoPlan.neededDomains.join(', ')}), ${cc0SelectedCount} model CC0 GLB, ${gltfSampleSelectedCount} glTF Sample, ${os3aMatchedCount} koleksi OS3A`
+    );
     if (asiaSelection && asiaSelection.selected.length > 0) {
       planSteps.push(
         `[asia-3d-assets] Auto-selected ${asiaSelection.selected.length} GLB asli (PandhuWibowo/asia-3d-assets, tema: ${asiaSelection.detectedTheme.join(', ') || '3d'})`
@@ -750,6 +910,7 @@ export function orchestrateBuildRequest(params: {
         regressionGuardEnabled: true,
         gameEngineeringActive: Boolean(gamePlan.gameEngineering?.enabled),
       },
+      astraSkills: gamePlan.astraSkills ?? null,
     };
   }
 
@@ -787,6 +948,11 @@ export function orchestrateBuildRequest(params: {
     targetStack,
     limit: 4,
   });
+  const webAstraSkills = selectAndRunAstraSkillsForPrompt({
+    prompt: params.prompt,
+    isGameBuild: false,
+    targetStack,
+  });
 
   const planSteps = [
     `[three-layer] Arsitektur 3-Layer aktif (Builder + Runtime + 100x Engineering Engine)`,
@@ -796,6 +962,7 @@ export function orchestrateBuildRequest(params: {
           `[astra-reference] Referensi & craft GPT 6.3 Astra aktif (${astraReference.references.length} game referensi · prioritas creator prompt & Three.js)`,
         ]
       : []),
+    `[astra-skills] Auto-selected (${webAstraSkills.selectedSkills.length}/${webAstraSkills.totalCatalogSkills}): ${webAstraSkills.selectedSkillIds.join(', ')}`,
     recommendation.reason,
     `Mengaktifkan spesialis: ${specialists.map((s) => s.name.replace(' Specialist', '')).join(', ')}`,
     targetStack === 'react-ts'
@@ -809,8 +976,8 @@ export function orchestrateBuildRequest(params: {
       ? buildReactTsSystemInstruction(specialists, context)
       : buildStaticWebSystemInstruction(specialists, context);
   const systemInstruction = astraReference
-    ? `${baseSystemInstruction}\n\n${astraReference.guidancePrompt}`
-    : baseSystemInstruction;
+    ? `${baseSystemInstruction}\n\n${webAstraSkills.guidancePrompt}\n\n${astraReference.guidancePrompt}`
+    : `${baseSystemInstruction}\n\n${webAstraSkills.guidancePrompt}`;
 
   return {
     targetStack,
@@ -821,6 +988,7 @@ export function orchestrateBuildRequest(params: {
     systemInstruction,
     engineeringPlan,
     astraReference,
+    astraSkills: webAstraSkills,
     threeLayerArchitecture: {
       active: true,
       mode: 'auto',
@@ -1038,7 +1206,7 @@ export function buildAutoRepairPrompt(
 
   const truncNote =
     allTruncated.length > 0
-      ? `\n\nTRUNCATED / UNEXPECTED-EOF FILES (must be completed cleanly without cutting off):\n${allTruncated.map((f) => `- ${f}`).join('\n')}`
+      ? `\n\nTRUNCATED FILES / UNEXPECTED-EOF (must be completed cleanly without cutting off):\n${allTruncated.map((f) => `- ${f}`).join('\n')}`
       : '';
 
   const eofAnchors: string[] = [];
@@ -1146,7 +1314,8 @@ function extractEngineApiSnippet(files: Record<string, string>): string {
 
 export function buildMissingEntryContinuationInstruction(
   files: Record<string, string>,
-  hasEngineFile: boolean
+  hasEngineFile: boolean,
+  astraKnowledge?: AstraKnowledgeSynthesis | null
 ): string {
   const exportSummary = extractExportSummary(files);
   const engineApi = hasEngineFile ? extractEngineApiSnippet(files) : '';
@@ -1155,11 +1324,14 @@ export function buildMissingEntryContinuationInstruction(
     'src/App.tsx',
     'src/main.tsx',
   ];
+  const astraBlock = astraKnowledge
+    ? `\n${buildCompactAstraGameDirective(astraKnowledge, 1_100)}\n`
+    : '\nASTRA GAME KNOWLEDGE GATES: NO BOX HUMANOIDS, DENSE LIVING WORLDS, HONEST ASSET VERIFICATION, COMPLETE REAL SYSTEMS.\n';
   return `You are NgeeVibe Game Director completing an INCOMPLETE React + TypeScript game build.
 The previous generation stopped after writing helper files and did NOT emit the entry point!
 
 EXISTING FILES & EXPORTS (DO NOT rewrite these unless fixing a syntax error):
-${exportSummary || '- (none)'}${engineApi}
+${exportSummary || '- (none)'}${engineApi}${astraBlock}
 YOUR EXACT TASK:
 Emit ONLY the missing core file(s) right now in this order:
 ${missingList.map((f, i) => `${i + 1}. ${f}`).join('\n')}
