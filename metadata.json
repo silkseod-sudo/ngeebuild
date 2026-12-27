@@ -1,6 +1,8 @@
 {
-  "name": "Builder",
-  "description": "An AI-powered web app builder with live preview, visual element editing, runtime error checking, version history, and ZIP export.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "name": "NgeeBuild - AI App & 3D Game Studio",
+  "description": "NgeeBuild fullstack platform with interactive AI Playground chat, live multi-format sandboxes, 3D asset library, and RBAC admin suite.",
+  "permissions": [],
+  "capabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }
