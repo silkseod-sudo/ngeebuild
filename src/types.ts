@@ -104,14 +104,20 @@ export interface Model3DItem {
   source?: string;
 }
 
+export type GameRenderingStyle = 'pbr' | 'anime' | 'toon' | 'stylized';
+export type AnimeShaderPresetId = 'genshin' | 'wuthering' | 'original' | 'custom';
+
 export type ProjectFileMap = Record<string, string>;
 
 export interface ProjectVersion {
   id: string;
+  number?: number;
   label: string;
   prompt?: string;
   files: ProjectFileMap;
-  createdAt: number;
+  changedFiles?: string[];
+  timestamp?: number;
+  createdAt?: number;
 }
 
 export interface BuilderProject {
@@ -120,6 +126,17 @@ export interface BuilderProject {
   description?: string;
   files: ProjectFileMap;
   versions: ProjectVersion[];
+  activeVersionId?: string;
+  messages?: Array<{
+    id: string;
+    role: 'user' | 'assistant' | 'system';
+    content: string;
+    timestamp: number | string;
+    changedFiles?: string[];
+    suggestions?: string[];
+    versionId?: string;
+    status?: string;
+  }>;
   createdAt: number;
   updatedAt: number;
 }

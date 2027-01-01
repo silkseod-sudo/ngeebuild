@@ -39,6 +39,7 @@ interface PlaygroundChatProps {
   onOpenAssetLibrary?: () => void;
   initialPrompt?: string;
   initialMode?: BuildMode;
+  initialCode?: string;
 }
 
 const DEFAULT_3D_CODE = `<!DOCTYPE html>
@@ -216,6 +217,7 @@ export default function PlaygroundChat({
   onOpenAssetLibrary,
   initialPrompt,
   initialMode,
+  initialCode,
 }: PlaygroundChatProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
@@ -234,9 +236,11 @@ Silakan pilih templat cepat atau ketik instruksi spesifik Anda di bawah!`,
   const [selectedModel, setSelectedModel] = useState(() => loadRuntimeConfig().defaultModel);
   const [streamBytes, setStreamBytes] = useState(0);
   const [streamElapsedSec, setStreamElapsedSec] = useState(0);
-  const [liveCode, setLiveCode] = useState<string>(DEFAULT_3D_CODE);
+  const [liveCode, setLiveCode] = useState<string>(() =>
+    initialCode && initialCode.trim() ? initialCode : DEFAULT_3D_CODE
+  );
   const [activeRightTab, setActiveRightTab] = useState<'preview' | 'code' | 'photo' | 'sandboxes' | 'console'>(
-    initialMode === 'photo-edit' ? 'photo' : 'preview'
+    initialMode === 'photo-edit' ? 'photo' : initialCode && !/<!doctype|<html/i.test(initialCode) ? 'code' : 'preview'
   );
   const [viewportSize, setViewportSize] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
   const [sandboxes, setSandboxes] = useState<SandboxRecord[]>([]);

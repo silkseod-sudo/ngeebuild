@@ -91,9 +91,10 @@ export default function App() {
     setActiveTabState(nextTab);
   };
 
-  // Studio launch state when transitioning from landing page to dual-pane studio
+  // Studio launch state when transitioning from landing page / sandboxes to dual-pane studio
   const [studioPrompt, setStudioPrompt] = useState<string>('');
   const [studioMode, setStudioMode] = useState<BuildMode>('threejs-3d');
+  const [studioCode, setStudioCode] = useState<string>('');
 
   // Sync with Firebase Auth state
   useEffect(() => {
@@ -127,6 +128,7 @@ export default function App() {
   };
 
   const handleOpenStudioWithPrompt = (prompt: string, mode: BuildMode) => {
+    setStudioCode('');
     setStudioPrompt(prompt);
     setStudioMode(mode);
     setActiveTab('studio');
@@ -137,6 +139,7 @@ export default function App() {
   };
 
   const handleOpenPlayground = (initialPrompt?: string) => {
+    setStudioCode('');
     setStudioPrompt(initialPrompt || '');
     if (initialPrompt) {
       setStudioMode(inferBuildModeFromPrompt(initialPrompt));
@@ -169,6 +172,7 @@ export default function App() {
   };
 
   const handleSelectAssetForPrompt = (model: Model3DItem) => {
+    setStudioCode('');
     setStudioPrompt(
       `Integrasikan model 3D "${model.name}" (${model.category}) dari catalog CC0 Free 3D Models ke dalam Three.js scene.`
     );
@@ -251,13 +255,16 @@ export default function App() {
                   onOpenAssetLibrary={() => setActiveTab('assets')}
                   initialPrompt={studioPrompt}
                   initialMode={studioMode}
+                  initialCode={studioCode}
                 />
               )}
 
               {/* TAB 3: Sandboxes Gallery & Runner */}
               {activeTab === 'sandboxes' && (
                 <SandboxesView
-                  onRunInPlayground={() => {
+                  onRunInPlayground={(code) => {
+                    setStudioCode(code || '');
+                    setStudioPrompt('');
                     setActiveTab('studio');
                   }}
                 />

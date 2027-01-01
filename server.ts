@@ -132,7 +132,21 @@ app.get('/api/sandboxes', (_req, res) => {
 // Sandboxes Code File Getter
 app.get('/api/sandboxes/:dirId/:subId', (req, res) => {
   const { dirId, subId } = req.params;
-  const targetDir = path.join(__dirname, '.ngeevibe-sandboxes', dirId, subId);
+  if (
+    !dirId ||
+    !subId ||
+    !/^[a-zA-Z0-9._-]+$/.test(dirId) ||
+    !/^[a-zA-Z0-9._-]+$/.test(subId) ||
+    dirId.includes('..') ||
+    subId.includes('..')
+  ) {
+    return res.status(400).json({ error: 'Invalid sandbox identifier' });
+  }
+  const baseDir = path.resolve(__dirname, '.ngeevibe-sandboxes');
+  const targetDir = path.resolve(baseDir, dirId, subId);
+  if (!targetDir.startsWith(baseDir + path.sep)) {
+    return res.status(403).json({ error: 'Forbidden path' });
+  }
 
   if (!fs.existsSync(targetDir)) {
     return res.status(404).json({ error: 'Sandbox not found' });

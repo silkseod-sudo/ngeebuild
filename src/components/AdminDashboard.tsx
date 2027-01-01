@@ -66,7 +66,7 @@ export default function AdminDashboard({ currentUser }: AdminDashboardProps) {
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-lg sm:text-xl font-bold text-slate-100">NgeeBuild Admin Suite</h1>
                 <span className="text-[10px] sm:text-[11px] bg-rose-500/20 text-rose-300 border border-rose-500/30 px-2 py-0.5 rounded font-mono uppercase font-semibold break-all">
-                  SUPER ADMIN: {currentUser.email}
+                  {currentUser.role.replace('_', ' ').toUpperCase()}: {currentUser.email}
                 </span>
               </div>
               <p className="text-xs text-slate-400 mt-1">
