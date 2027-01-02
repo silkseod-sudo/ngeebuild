@@ -10,7 +10,6 @@ import {
   X,
 } from 'lucide-react';
 import type {
-  GameTelemetrySnapshot,
   ProjectFileMap,
   RuntimeLogEntry,
   SelectedElement,
@@ -21,11 +20,6 @@ import {
   injectBridgeIntoHtml,
   isReactTsProject,
 } from '../utils/previewBundler';
-
-export interface PreviewGameCommand {
-  id: number;
-  command: 'pause' | 'resume' | 'restart' | 'toggleDebug' | 'inspectCanvas' | 'checkWebgl';
-}
 
 interface PreviewPaneProps {
   files: ProjectFileMap;
@@ -38,8 +32,6 @@ interface PreviewPaneProps {
   onClearLogs: () => void;
   onFixError: (entry: RuntimeLogEntry) => void;
   isGenerating: boolean;
-  onGameMetrics?: (metrics: GameTelemetrySnapshot) => void;
-  gameCommand?: PreviewGameCommand | null;
 }
 
 const VIEWPORT_WIDTHS: Record<ViewportMode, string> = {
@@ -65,8 +57,6 @@ export function PreviewPane({
   onClearLogs,
   onFixError,
   isGenerating,
-  onGameMetrics,
-  gameCommand,
 }: PreviewPaneProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -145,15 +135,6 @@ export function PreviewPane({
     );
   }, [inspectEnabled, srcDoc]);
 
-  // Forward Game Studio commands into the sandboxed preview iframe
-  useEffect(() => {
-    if (!gameCommand) return;
-    iframeRef.current?.contentWindow?.postMessage(
-      { type: 'builder:game-command', command: gameCommand.command },
-      '*'
-    );
-  }, [gameCommand]);
-
   // Listen for bridge messages strictly from this preview iframe instance
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
@@ -173,17 +154,11 @@ export function PreviewPane({
       } else if (event.data.type === 'builder:element-selected' && event.data.payload) {
         onInspectChange(false);
         onElementSelected(event.data.payload as SelectedElement);
-      } else if (
-        event.data.type === 'builder:game-metrics' &&
-        event.data.payload &&
-        onGameMetrics
-      ) {
-        onGameMetrics(event.data.payload as GameTelemetrySnapshot);
       }
     };
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, [onLog, onElementSelected, onInspectChange, onGameMetrics]);
+  }, [onLog, onElementSelected, onInspectChange]);
 
   const handleReload = () => {
     onClearLogs();
@@ -197,13 +172,13 @@ export function PreviewPane({
       }`}
     >
       {/* Preview Sub-Toolbar */}
-      <div className="h-11 sm:h-10 px-2.5 sm:px-4 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] flex items-center justify-between gap-2 sm:gap-4 shrink-0">
-        <div className="flex items-center gap-2 sm:gap-3 text-xs text-slate-500 dark:text-slate-400 min-w-0">
+      <div className="h-10 px-4 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] flex items-center justify-between gap-4 shrink-0">
+        <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400 min-w-0">
           <span className="font-mono tabular-nums whitespace-nowrap">{VIEWPORT_LABELS[viewport]}</span>
           {inspectEnabled && (
             <>
-              <span aria-hidden="true" className="hidden sm:inline">·</span>
-              <span className="hidden sm:inline-flex items-center gap-1.5 text-blue-600 dark:text-blue-400 font-medium truncate">
+              <span aria-hidden="true">·</span>
+              <span className="inline-flex items-center gap-1.5 text-blue-600 dark:text-blue-400 font-medium truncate">
                 <Crosshair className="w-3.5 h-3.5 shrink-0" />
                 <span>Klik elemen mana pun di pratinjau untuk mengeditnya</span>
               </span>
@@ -215,7 +190,7 @@ export function PreviewPane({
           <button
             type="button"
             onClick={() => setConsoleOpen((o) => !o)}
-            className={`inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-0 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap touch-manipulation ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
               consoleOpen
                 ? 'bg-slate-900 text-white dark:bg-slate-700'
                 : errorCount > 0
@@ -233,7 +208,7 @@ export function PreviewPane({
           <button
             type="button"
             onClick={handleReload}
-            className="inline-flex items-center justify-center min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer touch-manipulation"
+            className="p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
             title="Muat ulang pratinjau"
             aria-label="Muat ulang pratinjau"
           >
@@ -243,7 +218,7 @@ export function PreviewPane({
           <button
             type="button"
             onClick={() => setIsFullscreen((f) => !f)}
-            className="inline-flex items-center justify-center min-w-[36px] min-h-[36px] sm:min-w-0 sm:min-h-0 p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer touch-manipulation"
+            className="p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
             title={isFullscreen ? 'Keluar layar penuh' : 'Pratinjau layar penuh'}
             aria-label={isFullscreen ? 'Keluar layar penuh' : 'Pratinjau layar penuh'}
           >
@@ -270,59 +245,30 @@ export function PreviewPane({
             </p>
           </div>
         ) : isReactTs && bundleError ? (
-          (() => {
-            const isMissingEntry = /tidak ditemukan entry point/i.test(bundleError);
-            const isMissingLocalImport = /Import lokal\s+"[^"]+"/i.test(bundleError);
-            return (
-              <div className="flex-1 flex flex-col items-center justify-center text-center px-6 bg-red-50/90 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 rounded-xl gap-3">
-                <p className="text-sm font-semibold text-red-900 dark:text-red-200">
-                  {isMissingEntry
-                    ? 'File utama game belum lengkap'
-                    : isMissingLocalImport
-                      ? 'Import lokal atau file barrel belum lengkap'
-                      : 'Error kompilasi React + TypeScript'}
-                </p>
-                {isMissingEntry && (
-                  <p className="max-w-md text-xs text-red-800/80 dark:text-red-200/80">
-                    AI sebelumnya berhenti sebelum membuat file utama (engine.ts / App.tsx / main.tsx).
-                    Klik tombol di bawah untuk melengkapinya tanpa menghapus file helper yang sudah ada.
-                  </p>
-                )}
-                {isMissingLocalImport && (
-                  <p className="max-w-md text-xs text-red-800/80 dark:text-red-200/80">
-                    Ada import lokal (seperti <code>./pages</code> atau komponen) yang file atau{' '}
-                    <code>index.ts</code> barrel-nya belum tersedia di proyek. Klik tombol di bawah
-                    agar AI melengkapi file tersebut secara otomatis tanpa menghapus kode yang ada.
-                  </p>
-                )}
-                <pre className="max-w-xl w-full text-left font-mono text-[11px] bg-white/90 dark:bg-[#0d1117] border border-red-200/80 dark:border-red-900/50 rounded-lg p-3 overflow-auto max-h-48 text-red-700 dark:text-red-300 whitespace-pre-wrap">
-                  {bundleError}
-                </pre>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onFixError({
-                      id: `compile_${Date.now()}`,
-                      level: 'error',
-                      message: bundleError,
-                      source: 'esbuild',
-                      timestamp: Date.now(),
-                    })
-                  }
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer"
-                >
-                  <Wrench className="w-3.5 h-3.5" />
-                  <span>
-                    {isMissingEntry
-                      ? 'Lengkapi file utama dengan AI'
-                      : isMissingLocalImport
-                        ? 'Lengkapi file & import dengan AI'
-                        : 'Perbaiki otomatis dengan AI'}
-                  </span>
-                </button>
-              </div>
-            );
-          })()
+          <div className="flex-1 flex flex-col items-center justify-center text-center px-6 bg-red-50/90 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 rounded-xl gap-3">
+            <p className="text-sm font-semibold text-red-900 dark:text-red-200">
+              Error kompilasi React + TypeScript
+            </p>
+            <pre className="max-w-xl w-full text-left font-mono text-[11px] bg-white/90 dark:bg-[#0d1117] border border-red-200/80 dark:border-red-900/50 rounded-lg p-3 overflow-auto max-h-48 text-red-700 dark:text-red-300 whitespace-pre-wrap">
+              {bundleError}
+            </pre>
+            <button
+              type="button"
+              onClick={() =>
+                onFixError({
+                  id: `compile_${Date.now()}`,
+                  level: 'error',
+                  message: bundleError,
+                  source: 'esbuild',
+                  timestamp: Date.now(),
+                })
+              }
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer"
+            >
+              <Wrench className="w-3.5 h-3.5" />
+              <span>Perbaiki otomatis dengan AI</span>
+            </button>
+          </div>
         ) : isReactTs && !srcDoc ? (
           <div className="flex-1 flex flex-col items-center justify-center text-center px-6 bg-white/80 dark:bg-[#11141b]/80 border border-slate-200 dark:border-slate-800 rounded-xl">
             <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
@@ -342,7 +288,7 @@ export function PreviewPane({
               title="Live app preview"
               srcDoc={srcDoc}
               // Omit allow-same-origin intentionally so untrusted generated JS cannot access parent origin or auth tokens
-              sandbox="allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock"
+              sandbox="allow-scripts allow-forms allow-modals allow-popups"
               className="w-full h-full border-0 bg-white"
             />
           </div>

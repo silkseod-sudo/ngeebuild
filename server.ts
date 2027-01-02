@@ -1,1260 +1,1348 @@
+import 'dotenv/config';
 import express from 'express';
-import cors from 'cors';
+import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { GoogleGenAI } from '@google/genai';
+import {
+  checkRateLimit,
+  discoverModelsFromProvider,
+  estimateTokens,
+  geminiClient,
+  getGatewayStatus,
+  isGeminiConfigured,
+  sanitizeErrorMessage,
+  streamBankAiChat,
+  testProviderConnection,
+  verifyBearerToken,
+} from './server/aiGateway.ts';
+import {
+  checkNeetPayOrderStatus,
+  createNeetPayQrisTransaction,
+  getAdminPaymentConfigStatus,
+  getPublicPaymentStatus,
+  getTrackedOrderOwner,
+  listVerifiedPaidOrders,
+  recordWebhookPaidEvent,
+  testNeetPayConnection,
+  updateRuntimeNeetPayConfig,
+  verifyNeetPayWebhookSignature,
+} from './server/neetpay.ts';
+import {
+  buildAutoRepairPrompt,
+  orchestrateBuildRequest,
+  SPECIALIST_PROFILES,
+  validateGeneratedOutput,
+} from './server/aiOrchestrator.ts';
+import {
+  bundleVirtualReactProject,
+  repairReactEntryInFiles,
+} from './server/reactBundler.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const app = express();
 const PORT = Number(process.env.PORT) || 3000;
-const HOST = '0.0.0.0';
+const isProduction = process.env.NODE_ENV === 'production';
 
-app.use(cors());
-app.use(express.json({ limit: '25mb' }));
-
-// Health Check
-app.get('/api/health', (_req, res) => {
-  res.json({
-    status: 'ok',
-    platform: 'NgeeBuild AI Engine',
-    timestamp: new Date().toISOString(),
-  });
-});
-
-// Load 3D model catalog from game-skills/free-3d-models/catalog-index.json
-let cachedCatalog: any[] = [];
-let isCatalogLoaded = false;
-function getModelCatalog(): any[] {
-  if (isCatalogLoaded) return cachedCatalog;
-  try {
-    const catalogPath = path.join(__dirname, 'game-skills/free-3d-models/catalog-index.json');
-    if (fs.existsSync(catalogPath)) {
-      const data = JSON.parse(fs.readFileSync(catalogPath, 'utf-8'));
-      if (Array.isArray(data.models)) {
-        cachedCatalog = data.models;
-        isCatalogLoaded = true;
-        return cachedCatalog;
-      }
-    }
-  } catch (err) {
-    console.error('Error loading free-3d-models catalog:', err);
-  }
-  isCatalogLoaded = true;
-  return cachedCatalog;
+interface IncomingElementContext {
+  selector: string;
+  tagName: string;
+  id?: string;
+  className?: string;
+  textSnippet: string;
+  outerHtmlSnippet: string;
 }
 
-// 3D Asset Catalog Endpoint
-app.get('/api/models/catalog', (req, res) => {
-  const { category, search, limit = '60', offset = '0' } = req.query;
-  let models = getModelCatalog();
+interface IncomingAttachment {
+  name: string;
+  mimeType: string;
+  dataUrl: string;
+}
 
-  if (category && typeof category === 'string' && category !== 'all') {
-    models = models.filter((m) => m.category === category);
-  }
+interface BuildRequestBody {
+  prompt?: string;
+  providerId?: 'bankai' | 'gemini';
+  modelId?: string;
+  baseUrl?: string;
+  retryAttempts?: number;
+  timeoutMs?: number;
+  currentFiles?: Record<string, string>;
+  selectedElement?: IncomingElementContext | null;
+  errorContext?: string | null;
+  attachment?: IncomingAttachment | null;
+  history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+}
 
-  if (search && typeof search === 'string' && search.trim()) {
-    const q = search.toLowerCase().trim();
-    models = models.filter(
-      (m) =>
-        m.name?.toLowerCase().includes(q) ||
-        m.description?.toLowerCase().includes(q) ||
-        m.category?.toLowerCase().includes(q)
-    );
-  }
+function extractTag(raw: string, tag: string): string {
+  const regex = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'i');
+  const match = raw.match(regex);
+  return match ? match[1].trim() : '';
+}
 
-  const numLimit = Math.max(1, Math.min(100, parseInt(limit as string, 10) || 60));
-  const numOffset = Math.max(0, parseInt(offset as string, 10) || 0);
-
-  const paginated = models.slice(numOffset, numOffset + numLimit);
-  res.json({
-    total: models.length,
-    offset: numOffset,
-    limit: numLimit,
-    items: paginated,
-  });
-});
-
-// Sandboxes Listing Endpoint
-app.get('/api/sandboxes', (_req, res) => {
-  const sandboxesDir = path.join(__dirname, '.ngeevibe-sandboxes');
-  const results: any[] = [];
-
-  try {
-    if (fs.existsSync(sandboxesDir)) {
-      const dirs = fs.readdirSync(sandboxesDir);
-      for (const dir of dirs) {
-        const fullDir = path.join(sandboxesDir, dir);
-        if (!fs.statSync(fullDir).isDirectory()) continue;
-
-        const subDirs = fs.readdirSync(fullDir);
-        for (const sub of subDirs) {
-          const subPath = path.join(fullDir, sub);
-          if (!fs.statSync(subPath).isDirectory()) continue;
-
-          let type = 'web';
-          let title = `Sandbox ${dir.slice(0, 8)} (${sub})`;
-          if (sub.includes('3d') || sub.includes('sim')) {
-            type = '3d';
-            title = sub === 'proj-3d' ? 'Crystal Arena 3D' : 'Desert World 3D Sim';
-          } else if (sub.includes('2d')) {
-            type = '2d';
-            title = 'Sky Hopper 2D';
-          } else if (sub.includes('godot')) {
-            type = 'godot';
-            title = 'Godot 2D/3D Controller';
-          } else if (sub.includes('unity')) {
-            type = 'unity';
-            title = 'Unity Player Rig';
-          }
-
-          results.push({
-            id: `${dir}/${sub}`,
-            dirId: dir,
-            subId: sub,
-            title,
-            type,
-            hasIndexHtml: fs.existsSync(path.join(subPath, 'index.html')),
-            hasAppTsx: fs.existsSync(path.join(subPath, 'src/App.tsx')),
-          });
-        }
-      }
-    }
-  } catch (err) {
-    console.error('Error reading sandboxes:', err);
-  }
-
-  res.json({ sandboxes: results });
-});
-
-// Sandboxes Code File Getter
-app.get('/api/sandboxes/:dirId/:subId', (req, res) => {
-  const { dirId, subId } = req.params;
-  if (
-    !dirId ||
-    !subId ||
-    !/^[a-zA-Z0-9._-]+$/.test(dirId) ||
-    !/^[a-zA-Z0-9._-]+$/.test(subId) ||
-    dirId.includes('..') ||
-    subId.includes('..')
-  ) {
-    return res.status(400).json({ error: 'Invalid sandbox identifier' });
-  }
-  const baseDir = path.resolve(__dirname, '.ngeevibe-sandboxes');
-  const targetDir = path.resolve(baseDir, dirId, subId);
-  if (!targetDir.startsWith(baseDir + path.sep)) {
-    return res.status(403).json({ error: 'Forbidden path' });
-  }
-
-  if (!fs.existsSync(targetDir)) {
-    return res.status(404).json({ error: 'Sandbox not found' });
-  }
-
+function parseGeneratedFiles(raw: string): Record<string, string> {
   const files: Record<string, string> = {};
-  function readRec(current: string, prefix = '') {
-    const list = fs.readdirSync(current);
-    for (const f of list) {
-      const p = path.join(current, f);
-      const rel = prefix ? `${prefix}/${f}` : f;
-      if (fs.statSync(p).isDirectory()) {
-        readRec(p, rel);
-      } else {
-        files[rel] = fs.readFileSync(p, 'utf-8');
-      }
-    }
+  const fileRegex = /<file\s+path=["']([^"']+)["']\s*>([\s\S]*?)<\/file>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = fileRegex.exec(raw)) !== null) {
+    const filePath = match[1].trim().replace(/^\/+/, '');
+    if (!filePath || filePath.includes('..')) continue;
+    let content = match[2];
+    if (content.startsWith('\r\n')) content = content.slice(2);
+    else if (content.startsWith('\n')) content = content.slice(1);
+    content = content.replace(/\s+$/, '');
+    files[filePath] = content;
   }
-
-  try {
-    readRec(targetDir);
-    res.json({ id: `${dirId}/${subId}`, files });
-  } catch (err) {
-    res.status(500).json({ error: 'Failed to read sandbox files', details: String(err) });
-  }
-});
-
-// Smart Game & Web Application Code Generator
-function generateSmartCode(userPrompt: string, targetMode: string): string {
-  const p = userPrompt.toLowerCase();
-  const isCar = /mobil|car|race|balap|kecepatan|jalan raya|synthwave|drift/i.test(p);
-  const is2D = /2d|arcade|platformer|lompat|jump|pixel|retro/i.test(p) || targetMode === 'arcade-2d';
-  const isOpenWorld = /open world|dunia terbuka|hutan|rumput|dataran|eksplorasi|rpg/i.test(p);
-
-  if (isCar) {
-    return `✨ **NgeeBuild AI Engine** telah menyusun game balap 3D Synthwave berkecepatan tinggi berdasarkan permintaan Anda: *"${userPrompt}"*.
-
-Fitur yang berhasil dikompilasi:
-1. **Model Mobil Futuristik**: Body aerodinamis dengan lampu neon depan/belakang dan bayangan dinamis.
-2. **Jalan Tol Synthwave Tanpa Batas**: Efek garis grid neon bergerak prosedural dengan ilusi kecepatan tinggi.
-3. **Koin Energi & Rintangan**: Kristal neon mengambang di jalan raya yang menambah skor ketika ditabrak.
-4. **Kontrol Responsif**: Gunakan tombol panah Kiri/Kanan atau tombol A/D untuk bermanuver di jalan.
-
-\`\`\`html
-<!DOCTYPE html>
-<html lang="id">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>NgeeBuild - Synthwave 3D Racer</title>
-  <style>
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-    body { overflow: hidden; background: #030712; font-family: system-ui, sans-serif; color: #fff; }
-    #canvas-container { width: 100vw; height: 100vh; position: absolute; }
-    .hud {
-      position: absolute; top: 16px; left: 16px;
-      background: rgba(15, 23, 42, 0.85); backdrop-filter: blur(10px);
-      padding: 12px 20px; border-radius: 14px;
-      border: 1px solid rgba(56, 189, 248, 0.4);
-      box-shadow: 0 10px 30px rgba(0,0,0,0.6);
-    }
-    .hud h1 { font-size: 16px; font-weight: 800; color: #38bdf8; letter-spacing: 0.5px; }
-    .hud .stats { font-size: 13px; color: #cbd5e1; margin-top: 4px; font-family: monospace; }
-    .mobile-controls {
-      position: absolute; bottom: 20px; left: 0; right: 0;
-      display: flex; justify-content: space-between; padding: 0 30px;
-      pointer-events: none;
-    }
-    .btn-ctrl {
-      pointer-events: auto; width: 64px; height: 64px;
-      background: rgba(56, 189, 248, 0.25); border: 2px solid #38bdf8;
-      border-radius: 50%; color: #fff; font-size: 24px; font-weight: bold;
-      display: grid; place-items: center; user-select: none;
-      backdrop-filter: blur(8px);
-    }
-    .btn-ctrl:active { background: #38bdf8; color: #000; }
-  </style>
-  <script type="importmap">
-    {
-      "imports": {
-        "three": "https://esm.sh/three@0.174.0",
-        "three/addons/": "https://esm.sh/three@0.174.0/examples/jsm/"
-      }
-    }
-  </script>
-</head>
-<body>
-  <div id="canvas-container"></div>
-  <div class="hud">
-    <h1>🏎️ NGEEBUILD SYNTHWAVE RACER</h1>
-    <div class="stats" id="stats-display">SKOR: 0 | KECEPATAN: 140 KM/J</div>
-  </div>
-  <div class="mobile-controls">
-    <button class="btn-ctrl" id="btn-left">◀</button>
-    <button class="btn-ctrl" id="btn-right">▶</button>
-  </div>
-
-  <script type="module">
-    import * as THREE from 'three';
-
-    const container = document.getElementById('canvas-container');
-    const statsEl = document.getElementById('stats-display');
-
-    const scene = new THREE.Scene();
-    scene.fog = new THREE.FogExp2(0x050510, 0.02);
-
-    const camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.1, 1000);
-    camera.position.set(0, 3.2, 7);
-    camera.lookAt(0, 1.2, -10);
-
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
-    renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.shadowMap.enabled = true;
-    container.appendChild(renderer.domElement);
-
-    // Pencahayaan Neon
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.4);
-    scene.add(ambientLight);
-
-    const pinkLight = new THREE.DirectionalLight(0xf43f5e, 2.5);
-    pinkLight.position.set(-10, 15, 5);
-    scene.add(pinkLight);
-
-    const cyanLight = new THREE.DirectionalLight(0x06b6d4, 2.5);
-    cyanLight.position.set(10, 15, -15);
-    scene.add(cyanLight);
-
-    // Jalan Tol Neon
-    const roadWidth = 14;
-    const roadLength = 200;
-    const roadGeo = new THREE.PlaneGeometry(roadWidth, roadLength, 20, 40);
-    const roadMat = new THREE.MeshStandardMaterial({
-      color: 0x0a0c16,
-      roughness: 0.2,
-      metalness: 0.8
-    });
-    const road = new THREE.Mesh(roadGeo, roadMat);
-    road.rotation.x = -Math.PI / 2;
-    road.position.z = -50;
-    scene.add(road);
-
-    // Pembatas Jalan Neon
-    const leftBarrier = new THREE.Mesh(
-      new THREE.BoxGeometry(0.3, 0.8, roadLength),
-      new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.8 })
-    );
-    leftBarrier.position.set(-roadWidth / 2, 0.4, -50);
-    scene.add(leftBarrier);
-
-    const rightBarrier = leftBarrier.clone();
-    rightBarrier.position.set(roadWidth / 2, 0.4, -50);
-    scene.add(rightBarrier);
-
-    // Model Mobil
-    const carGroup = new THREE.Group();
-    const bodyGeo = new THREE.BoxGeometry(1.6, 0.6, 3.2);
-    const bodyMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.2, metalness: 0.9 });
-    const carBody = new THREE.Mesh(bodyGeo, bodyMat);
-    carBody.position.y = 0.5;
-    carGroup.add(carBody);
-
-    const cabinGeo = new THREE.BoxGeometry(1.2, 0.5, 1.6);
-    const cabinMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.1, metalness: 0.5, emissive: 0x0284c7, emissiveIntensity: 0.2 });
-    const carCabin = new THREE.Mesh(cabinGeo, cabinMat);
-    carCabin.position.set(0, 0.95, -0.2);
-    carGroup.add(carCabin);
-
-    // Lampu Belakang Neon Merah
-    const tailLightGeo = new THREE.BoxGeometry(1.4, 0.15, 0.1);
-    const tailLightMat = new THREE.MeshBasicMaterial({ color: 0xff0055 });
-    const tailLight = new THREE.Mesh(tailLightGeo, tailLightMat);
-    tailLight.position.set(0, 0.5, 1.62);
-    carGroup.add(tailLight);
-
-    carGroup.position.set(0, 0, 2);
-    scene.add(carGroup);
-
-    // Koin & Kristal Rintangan
-    const collectibles = [];
-    const colors = [0x38bdf8, 0xa855f7, 0xfacc15];
-    for (let i = 0; i < 18; i++) {
-      const geo = new THREE.OctahedronGeometry(0.45);
-      const mat = new THREE.MeshStandardMaterial({
-        color: colors[i % colors.length],
-        emissive: colors[i % colors.length],
-        emissiveIntensity: 0.7,
-        roughness: 0.2
-      });
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.position.set(
-        (Math.random() - 0.5) * (roadWidth - 3),
-        0.8,
-        -15 - i * 12
-      );
-      scene.add(mesh);
-      collectibles.push(mesh);
-    }
-
-    // Sistem Input & Kemudi
-    let steer = 0;
-    let score = 0;
-    let speed = 140;
-    const keys = {};
-
-    window.addEventListener('keydown', (e) => (keys[e.key.toLowerCase()] = true));
-    window.addEventListener('keyup', (e) => (keys[e.key.toLowerCase()] = false));
-
-    const btnL = document.getElementById('btn-left');
-    const btnR = document.getElementById('btn-right');
-    btnL.addEventListener('pointerdown', () => (keys['a'] = true));
-    btnL.addEventListener('pointerup', () => (keys['a'] = false));
-    btnR.addEventListener('pointerdown', () => (keys['d'] = true));
-    btnR.addEventListener('pointerup', () => (keys['d'] = false));
-
-    function animate() {
-      requestAnimationFrame(animate);
-
-      // Gerak horizontal mobil
-      if (keys['a'] || keys['arrowleft']) steer = Math.max(steer - 0.08, -1);
-      else if (keys['d'] || keys['arrowright']) steer = Math.min(steer + 0.08, 1);
-      else steer *= 0.85;
-
-      carGroup.position.x += steer * 0.18;
-      carGroup.position.x = Math.max(-roadWidth / 2 + 1.2, Math.min(roadWidth / 2 - 1.2, carGroup.position.x));
-      carGroup.rotation.z = -steer * 0.15;
-      carGroup.rotation.y = -steer * 0.1;
-
-      // Animasi gerak kristal
-      const speedFactor = 0.55;
-      collectibles.forEach((c) => {
-        c.position.z += speedFactor;
-        c.rotation.y += 0.04;
-        c.rotation.x += 0.02;
-
-        // Cek tabrakan
-        if (Math.abs(c.position.z - carGroup.position.z) < 1.4 && Math.abs(c.position.x - carGroup.position.x) < 1.2) {
-          score += 50;
-          c.position.z = -180;
-          c.position.x = (Math.random() - 0.5) * (roadWidth - 3);
-          statsEl.textContent = \`SKOR: \${score} | KECEPATAN: \${speed} KM/J\`;
-        }
-
-        if (c.position.z > 8) {
-          c.position.z = -180;
-          c.position.x = (Math.random() - 0.5) * (roadWidth - 3);
-        }
-      });
-
-      renderer.render(scene, camera);
-    }
-    animate();
-
-    window.addEventListener('resize', () => {
-      camera.aspect = window.innerWidth / window.innerHeight;
-      camera.updateProjectionMatrix();
-      renderer.setSize(window.innerWidth, window.innerHeight);
-    });
-  </script>
-</body>
-</html>
-\`\`\`
-Game telah berhasil dikompilasi! Anda dapat mengujinya langsung di panel pratinjau.`;
-  }
-
-  if (isOpenWorld) {
-    return `✨ **NgeeBuild AI Engine** telah merancang game 3D Dunia Terbuka (Open World) dengan sistem eksplorasi dan kamera orang ketiga berdasarkan prompt Anda: *"${userPrompt}"*.
-
-Fitur yang disematkan:
-- **Karakter Pemain 3D**: Gerak rotasi halus dengan WASD atau tombol panah, serta tombol lompat (Spasi).
-- **Medan Hijau Luas**: Grid bertekstur rumput dengan pepohonan prosedural yang tersebar di peta.
-- **Kamera Mengikuti**: Kamera halus mengikuti pergerakan karakter secara dinamis.
-- **Pencahayaan Atmosferik**: Bayangan realistis dengan kabut lembut di cakrawala.
-
-\`\`\`html
-<!DOCTYPE html>
-<html lang="id">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>NgeeBuild 3D Open World</title>
-  <style>
-    * { margin:0; padding:0; box-sizing:border-box; }
-    body { overflow: hidden; background: #071524; font-family: system-ui, sans-serif; color: #fff; }
-    #canvas-container { width: 100vw; height: 100vh; position: absolute; }
-    .hud {
-      position: absolute; top: 16px; left: 16px;
-      background: rgba(15, 23, 42, 0.85); backdrop-filter: blur(10px);
-      padding: 12px 18px; border-radius: 12px;
-      border: 1px solid rgba(56, 189, 248, 0.3);
-    }
-    .hud h1 { font-size: 15px; font-weight: 700; color: #38bdf8; }
-    .hud p { font-size: 12px; color: #94a3b8; margin-top: 4px; }
-  </style>
-  <script type="importmap">
-    {
-      "imports": {
-        "three": "https://esm.sh/three@0.174.0"
-      }
-    }
-  </script>
-</head>
-<body>
-  <div id="canvas-container"></div>
-  <div class="hud">
-    <h1>🌲 DUNIA TERBUKA TROPIS</h1>
-    <p>Gunakan WASD untuk berjalan, Spasi untuk melompat</p>
-  </div>
-
-  <script type="module">
-    import * as THREE from 'three';
-
-    const container = document.getElementById('canvas-container');
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x0f2038);
-    scene.fog = new THREE.FogExp2(0x0f2038, 0.015);
-
-    const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
-    renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.shadowMap.enabled = true;
-    container.appendChild(renderer.domElement);
-
-    // Pencahayaan
-    const hemiLight = new THREE.HemisphereLight(0xffffff, 0x444444, 0.8);
-    scene.add(hemiLight);
-
-    const dirLight = new THREE.DirectionalLight(0xfef08a, 2.0);
-    dirLight.position.set(20, 40, 20);
-    dirLight.castShadow = true;
-    scene.add(dirLight);
-
-    // Lantai Dataran Luas
-    const groundGeo = new THREE.PlaneGeometry(160, 160, 40, 40);
-    const groundMat = new THREE.MeshStandardMaterial({ color: 0x14532d, roughness: 0.9, metalness: 0.1 });
-    const ground = new THREE.Mesh(groundGeo, groundMat);
-    ground.rotation.x = -Math.PI / 2;
-    ground.receiveShadow = true;
-    scene.add(ground);
-
-    // Grid Bantu
-    const grid = new THREE.GridHelper(160, 40, 0x22c55e, 0x166534);
-    grid.position.y = 0.01;
-    scene.add(grid);
-
-    // Pepohonan Prosedural
-    for (let i = 0; i < 35; i++) {
-      const tree = new THREE.Group();
-      const trunk = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.3, 0.4, 2.5, 8),
-        new THREE.MeshStandardMaterial({ color: 0x78350f })
-      );
-      trunk.position.y = 1.25;
-      trunk.castShadow = true;
-      tree.add(trunk);
-
-      const foliage = new THREE.Mesh(
-        new THREE.ConeGeometry(1.8, 3.5, 8),
-        new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.6 })
-      );
-      foliage.position.y = 3.5;
-      foliage.castShadow = true;
-      tree.add(foliage);
-
-      const rx = (Math.random() - 0.5) * 120;
-      const rz = (Math.random() - 0.5) * 120;
-      if (Math.hypot(rx, rz) > 8) {
-        tree.position.set(rx, 0, rz);
-        scene.add(tree);
-      }
-    }
-
-    // Karakter Pemain
-    const player = new THREE.Group();
-    const body = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.5, 1, 8, 16),
-      new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.3 })
-    );
-    body.position.y = 1;
-    body.castShadow = true;
-    player.add(body);
-    scene.add(player);
-
-    const keys = {};
-    window.addEventListener('keydown', (e) => (keys[e.key.toLowerCase()] = true));
-    window.addEventListener('keyup', (e) => (keys[e.key.toLowerCase()] = false));
-
-    let vy = 0;
-    let isGrounded = true;
-
-    function animate() {
-      requestAnimationFrame(animate);
-
-      const moveSpeed = 0.2;
-      let dx = 0;
-      let dz = 0;
-      if (keys['w'] || keys['arrowup']) dz -= moveSpeed;
-      if (keys['s'] || keys['arrowdown']) dz += moveSpeed;
-      if (keys['a'] || keys['arrowleft']) dx -= moveSpeed;
-      if (keys['d'] || keys['arrowright']) dx += moveSpeed;
-
-      player.position.x += dx;
-      player.position.z += dz;
-
-      // Lompat
-      if (keys[' '] && isGrounded) {
-        vy = 0.35;
-        isGrounded = false;
-      }
-
-      vy -= 0.015; // gravitasi
-      player.position.y += vy;
-      if (player.position.y <= 0) {
-        player.position.y = 0;
-        vy = 0;
-        isGrounded = true;
-      }
-
-      // Kamera halus mengikuti pemain
-      camera.position.x = player.position.x;
-      camera.position.y = player.position.y + 4.5;
-      camera.position.z = player.position.z + 9;
-      camera.lookAt(player.position.x, player.position.y + 1, player.position.z);
-
-      renderer.render(scene, camera);
-    }
-    animate();
-
-    window.addEventListener('resize', () => {
-      camera.aspect = window.innerWidth / window.innerHeight;
-      camera.updateProjectionMatrix();
-      renderer.setSize(window.innerWidth, window.innerHeight);
-    });
-  </script>
-</body>
-</html>
-\`\`\`
-Silakan jelajahi dunia 3D Anda di panel preview sekarang!`;
-  }
-
-  if (is2D) {
-    return `🎮 **NgeeBuild 2D Arcade Engine** telah mengompilasi game 2D responsif berdasarkan instruksi Anda: *"${userPrompt}"*.
-
-Fitur yang diaktifkan:
-- Fisika lompat & gravitasi smooth dengan delta-time
-- Deteksi koin/item koleksi dengan efek skor
-- Kontrol keyboard (Panah / WASD / Spasi) dan kontrol tombol sentuh untuk smartphone
-
-\`\`\`html
-<!DOCTYPE html>
-<html lang="id">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>NgeeBuild 2D Arcade</title>
-  <style>
-    * { margin:0; padding:0; box-sizing: border-box; }
-    body { background: #020617; display: grid; place-items: center; height: 100vh; overflow: hidden; font-family: system-ui; }
-    canvas { background: #0f172a; border: 2px solid #38bdf8; border-radius: 12px; box-shadow: 0 20px 40px rgba(0,0,0,0.6); max-width: 95vw; }
-    .hud { position: absolute; top: 16px; font-size: 16px; font-weight: bold; color: #38bdf8; background: rgba(15,23,42,0.8); padding: 8px 16px; border-radius: 8px; }
-  </style>
-</head>
-<body>
-  <div class="hud" id="hud">Skor: 0 | Nyawa: 3</div>
-  <canvas id="game" width="640" height="400"></canvas>
-  <script>
-    const canvas = document.getElementById('game');
-    const ctx = canvas.getContext('2d');
-    let score = 0;
-    const player = { x: 50, y: 320, vy: 0, grounded: true, w: 28, h: 36 };
-    const coins = [{ x: 200, y: 280 }, { x: 340, y: 220 }, { x: 480, y: 270 }, { x: 600, y: 250 }];
-
-    window.addEventListener('keydown', (e) => {
-      if ((e.code === 'Space' || e.key === 'ArrowUp') && player.grounded) {
-        player.vy = -12;
-        player.grounded = false;
-      }
-    });
-
-    // Kontrol sentuh layar hp
-    window.addEventListener('pointerdown', () => {
-      if (player.grounded) {
-        player.vy = -12;
-        player.grounded = false;
-      }
-    });
-
-    function loop() {
-      player.vy += 0.6;
-      player.y += player.vy;
-      if (player.y >= 320) { player.y = 320; player.vy = 0; player.grounded = true; }
-
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.fillStyle = '#1e293b';
-      ctx.fillRect(0, 356, canvas.width, 44);
-
-      // Karakter
-      ctx.fillStyle = '#38bdf8';
-      ctx.fillRect(player.x, player.y, player.w, player.h);
-
-      // Koin Berputar
-      ctx.fillStyle = '#facc15';
-      coins.forEach((c) => {
-        ctx.beginPath();
-        ctx.arc(c.x, c.y, 11, 0, Math.PI * 2);
-        ctx.fill();
-        c.x -= 2.2;
-        if (c.x < -20) c.x = 660;
-        if (Math.hypot(player.x + 14 - c.x, player.y + 18 - c.y) < 26) {
-          score += 10;
-          c.x = 660;
-          document.getElementById('hud').textContent = \`Skor: \${score} | Nyawa: 3\`;
-        }
-      });
-      requestAnimationFrame(loop);
-    }
-    loop();
-  </script>
-</body>
-</html>
-\`\`\`
-Game arkade 2D siap dimainkan langsung di atas!`;
-  }
-
-  // Default Three.js Interactive Scene
-  return `✨ **NgeeBuild AI Engine** telah menyusun scene 3D Three.js interaktif berdasarkan permintaan Anda: *"${userPrompt}"*.
-
-Fitur yang disiapkan:
-1. **Scene & Camera**: PerspectiveCamera dengan OrbitControls dan soft ambient/directional lighting.
-2. **Karakter & Animasi**: Mesh 3D dengan respons rotasi drag mouse, zoom scroll, dan kontrol navigasi WASD.
-3. **Pencahayaan & Visual**: Realistic PBR standard material, bayangan lembut, dan kabut atmosferik.
-
-\`\`\`html
-<!DOCTYPE html>
-<html lang="id">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>NgeeBuild 3D Experience</title>
-  <style>
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-    body { overflow: hidden; background: #07090e; font-family: system-ui, sans-serif; color: #fff; }
-    #canvas-container { width: 100vw; height: 100vh; position: absolute; }
-    .hud { position: absolute; top: 16px; left: 16px; background: rgba(15,23,42,0.85); backdrop-filter: blur(8px); padding: 12px 18px; border-radius: 12px; border: 1px solid rgba(56, 189, 248, 0.3); }
-    .hud h1 { font-size: 15px; font-weight: 700; color: #38bdf8; }
-    .hud p { font-size: 12px; color: #94a3b8; margin-top: 4px; }
-  </style>
-  <script type="importmap">
-    {
-      "imports": {
-        "three": "https://esm.sh/three@0.174.0",
-        "three/addons/": "https://esm.sh/three@0.174.0/examples/jsm/"
-      }
-    }
-  </script>
-</head>
-<body>
-  <div id="canvas-container"></div>
-  <div class="hud">
-    <h1>⚔️ NGEEBUILD 3D PLAYGROUND</h1>
-    <p>OrbitControls aktif: Putar dengan mouse, zoom dengan scroll</p>
-  </div>
-  <script type="module">
-    import * as THREE from 'three';
-    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-
-    const container = document.getElementById('canvas-container');
-    const scene = new THREE.Scene();
-    scene.fog = new THREE.FogExp2(0x07090e, 0.018);
-
-    const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
-    camera.position.set(0, 4, 8);
-
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
-    renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.shadowMap.enabled = true;
-    container.appendChild(renderer.domElement);
-
-    const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
-
-    // Pencahayaan
-    const ambient = new THREE.AmbientLight(0xffffff, 0.6);
-    scene.add(ambient);
-
-    const dirLight = new THREE.DirectionalLight(0x38bdf8, 2.8);
-    dirLight.position.set(12, 20, 10);
-    dirLight.castShadow = true;
-    scene.add(dirLight);
-
-    // Grid Lantai
-    const gridHelper = new THREE.GridHelper(50, 50, 0x38bdf8, 0x1e293b);
-    scene.add(gridHelper);
-
-    // Kristal Artefak Utama
-    const group = new THREE.Group();
-    const crystalGeo = new THREE.OctahedronGeometry(1.6, 0);
-    const crystalMat = new THREE.MeshStandardMaterial({
-      color: 0x38bdf8, roughness: 0.15, metalness: 0.85,
-      emissive: 0x0284c7, emissiveIntensity: 0.4
-    });
-    const crystal = new THREE.Mesh(crystalGeo, crystalMat);
-    crystal.position.y = 2.2;
-    group.add(crystal);
-
-    // Satelit Mengorbit
-    const satellites = [];
-    const colors = [0x38bdf8, 0x818cf8, 0xc084fc, 0x34d399];
-    for (let i = 0; i < 4; i++) {
-      const satGeo = new THREE.DodecahedronGeometry(0.35);
-      const satMat = new THREE.MeshStandardMaterial({ color: colors[i], roughness: 0.2, metalness: 0.7 });
-      const sat = new THREE.Mesh(satGeo, satMat);
-      group.add(sat);
-      satellites.push({ mesh: sat, speed: 0.8 + i * 0.3, radius: 2.8 + i * 0.4, angle: (i * Math.PI) / 2 });
-    }
-    scene.add(group);
-
-    function animate() {
-      requestAnimationFrame(animate);
-      crystal.rotation.y += 0.01;
-      crystal.rotation.x += 0.005;
-
-      satellites.forEach((sat) => {
-        sat.angle += 0.02 * sat.speed;
-        sat.mesh.position.set(
-          Math.cos(sat.angle) * sat.radius,
-          2.2 + Math.sin(sat.angle * 2) * 0.6,
-          Math.sin(sat.angle) * sat.radius
-        );
-      });
-
-      controls.update();
-      renderer.render(scene, camera);
-    }
-    animate();
-
-    window.addEventListener('resize', () => {
-      camera.aspect = window.innerWidth / window.innerHeight;
-      camera.updateProjectionMatrix();
-      renderer.setSize(window.innerWidth, window.innerHeight);
-    });
-  </script>
-</body>
-</html>
-\`\`\`
-Anda dapat langsung melihat hasilnya secara live di panel Preview sebelah kanan!`;
+  return files;
 }
 
-// Unified Streaming & Non-Streaming Chat Controller
-// Handles 10-minute streaming timeout without 240s cutoffs
-async function handleChatRequest(req: express.Request, res: express.Response) {
-  const isStream =
-    req.path.includes('/stream') ||
-    req.body?.stream === true ||
-    req.query.stream === 'true' ||
-    Boolean(req.headers.accept?.includes('text/event-stream'));
+function parseSuggestions(
+  raw: string,
+  context: { errorContext?: string; files: Record<string, string> }
+): string[] {
+  let block =
+    extractTag(raw, 'suggestions') ||
+    extractTag(raw, 'suggestion') ||
+    extractTag(raw, 'rekomendasi');
 
-  const {
-    messages,
-    targetMode = 'threejs-3d',
-    maxOutputTokens: rawMaxTokens,
-    timeoutMs: rawTimeoutMs,
-    model: rawModel,
-  } = req.body || {};
-  const apiKey = process.env.GEMINI_API_KEY;
-
-  if (!messages || !Array.isArray(messages)) {
-    return res.status(400).json({ error: 'messages array is required' });
-  }
-
-  // Clamp runtime limits: up to 65,536 output tokens and up to 600,000ms (10 min) timeout
-  const maxOutputTokens = Math.min(Math.max(Number(rawMaxTokens) || 65536, 1024), 65536);
-  const timeoutMs = Math.min(Math.max(Number(rawTimeoutMs) || 600000, 30000), 600000);
-
-  // Map unsupported/legacy aliases safely to active Gemini model
-  const allowedModels = new Set(['gemini-2.5-flash', 'gemini-2.5-pro']);
-  const selectedModel = typeof rawModel === 'string' && allowedModels.has(rawModel)
-    ? rawModel
-    : 'gemini-2.5-flash';
-
-  // Extend timeouts to 600,000ms (10 minutes) - prevents 240-second streaming cutoffs
-  req.setTimeout(timeoutMs);
-  res.setTimeout(timeoutMs);
-  if (req.socket) req.socket.setTimeout(timeoutMs);
-
-  const lastUserMsg = messages[messages.length - 1]?.content || '';
-
-  if (isStream) {
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-      'Connection': 'keep-alive',
-      'X-Accel-Buffering': 'no',
-    });
-    res.flushHeaders?.();
-
-    let clientClosed = false;
-    // Heartbeat keep-alive ping every 5 seconds so proxies never drop idle connections at 240s
-    const pingTimer = setInterval(() => {
-      if (!clientClosed && !res.writableEnded) {
-        res.write(': keepalive\n\n');
-      }
-    }, 5000);
-
-    const cleanup = () => {
-      clearInterval(pingTimer);
-    };
-
-    // Listen on res 'close' (NOT req 'close', which fires immediately after body read in Node 18+)
-    res.on('close', () => {
-      if (!res.writableEnded) {
-        clientClosed = true;
-      }
-      cleanup();
-    });
-    res.on('finish', cleanup);
-
-    const sendEvent = (payload: Record<string, unknown>) => {
-      if (!clientClosed && !res.writableEnded) {
-        res.write(`data: ${JSON.stringify(payload)}\n\n`);
-      }
-    };
-
-    sendEvent({ status: 'started', model: selectedModel, maxOutputTokens, timeoutMs });
-
-    let accumulated = '';
-    let sentLength = 0;
-
-    // If API Key is available, stream with Gemini using full maxOutputTokens (up to 65,536)
-    if (apiKey) {
-      try {
-        const ai = new GoogleGenAI({
-          apiKey,
-          httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-        });
-
-        const systemInstruction = `You are NgeeBuild AI Engine, an elite 3D game & full-stack web software engineer.
-Support Indonesian and English.
-Always provide complete, production-ready, standalone executable code inside markdown \`\`\`html ... \`\`\` blocks.
-CRITICAL: Never stop, truncate, or abbreviate code. Never output placeholder comments like "TODO" or ellipsis "...". Output the full <!DOCTYPE html> ... </html> document completely.
-Current Target Mode: ${targetMode}.`;
-
-        const contents = messages.map((m: any) => ({
-          role: m.role === 'user' ? 'user' : 'model',
-          parts: [{ text: String(m.content ?? '') }],
-        }));
-
-        const responseStream = await ai.models.generateContentStream({
-          model: selectedModel,
-          contents,
-          config: {
-            systemInstruction,
-            maxOutputTokens,
-            temperature: 0.7,
-          },
-        });
-
-        for await (const chunk of responseStream) {
-          if (clientClosed || res.writableEnded) break;
-          const chunkText = chunk.text || '';
-          if (chunkText) {
-            accumulated += chunkText;
-            sentLength += chunkText.length;
-            // Send delta chunk only (O(N) wire size instead of O(N^2) fullText resend)
-            sendEvent({ chunk: chunkText, bytes: sentLength });
-          }
-        }
-
-        if (!clientClosed && !res.writableEnded) {
-          sendEvent({ done: true, bytes: sentLength, source: 'gemini' });
-          res.write('data: [DONE]\n\n');
-          cleanup();
-          res.end();
-        }
-        return;
-      } catch (err) {
-        console.error('Gemini streaming error, transitioning to smart build engine:', err);
-        if (accumulated.length > 0) {
-          // Avoid mixing fallback HTML into an already-started Gemini response
-          if (!clientClosed && !res.writableEnded) {
-            sendEvent({
-              done: true,
-              bytes: sentLength,
-              warning: 'Koneksi model terputus di tengah streaming. Hasil parsial ditampilkan.',
-            });
-            res.write('data: [DONE]\n\n');
-            cleanup();
-            res.end();
-          }
-          return;
-        }
-      }
-    }
-
-    // High-performance streaming fallback (delivers full code chunk-by-chunk without stopping)
-    const smartReply = generateSmartCode(lastUserMsg, targetMode);
-    const chunkSize = 128;
-    let offset = 0;
-    while (offset < smartReply.length && !clientClosed && !res.writableEnded) {
-      const slice = smartReply.slice(offset, offset + chunkSize);
-      offset += chunkSize;
-      accumulated += slice;
-      sentLength += slice.length;
-      sendEvent({ chunk: slice, bytes: sentLength });
-      await new Promise((r) => setTimeout(r, 8));
-    }
-
-    if (!clientClosed && !res.writableEnded) {
-      sendEvent({ done: true, bytes: sentLength, source: 'smart-engine' });
-      res.write('data: [DONE]\n\n');
-      cleanup();
-      res.end();
-    }
-    return;
-  }
-
-  // Non-streaming JSON response
-  if (apiKey) {
-    try {
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-      });
-      const systemInstruction = `You are NgeeBuild AI Engine. Always provide complete, self-contained standalone executable code inside markdown \`\`\`html ... \`\`\` blocks without truncation. Target mode: ${targetMode}.`;
-      const contents = messages.map((m: any) => ({
-        role: m.role === 'user' ? 'user' : 'model',
-        parts: [{ text: String(m.content ?? '') }],
-      }));
-      const response = await ai.models.generateContent({
-        model: selectedModel,
-        contents,
-        config: {
-          systemInstruction,
-          maxOutputTokens,
-          temperature: 0.7,
-        },
-      });
-
-      return res.json({
-        reply: response.text || 'Build generated successfully.',
-        generatedAt: new Date().toISOString(),
-        status: 'complete',
-        maxOutputTokens,
-        timeoutMs,
-      });
-    } catch (err) {
-      console.error('Gemini non-stream error:', err);
+  // Also capture unclosed <suggestions> block if the model truncated near EOF
+  if (!block) {
+    const openMatch = raw.match(/<(?:suggestions|suggestion|rekomendasi)>([\s\S]*)$/i);
+    if (openMatch) {
+      block = openMatch[1].replace(/<\/(?:suggestions|suggestion|rekomendasi)>/gi, '').trim();
     }
   }
 
-  const smartReply = generateSmartCode(lastUserMsg, targetMode);
-  return res.json({
-    reply: smartReply,
-    generatedAt: new Date().toISOString(),
-    status: 'complete',
-    maxOutputTokens,
-    timeoutMs,
+  const parsed: string[] = [];
+  if (block) {
+    const seen = new Set<string>();
+    for (const line of block.split(/\r?\n/)) {
+      const cleaned = line
+        .trim()
+        .replace(/^(?:[-*•–—]|\d+[.)])\s+/, '')
+        .replace(/^["'`]+|["'`]+$/g, '')
+        .replace(/\*\*/g, '')
+        .trim();
+      if (cleaned.length < 8 || cleaned.length > 160) continue;
+      const key = cleaned.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      parsed.push(cleaned);
+      if (parsed.length >= 4) break;
+    }
+  }
+  if (parsed.length >= 3) return parsed;
+
+  const fallbackPool = buildServerFallbackSuggestions(context.files, context.errorContext);
+  const seen = new Set(parsed.map((s) => s.toLowerCase()));
+  for (const item of fallbackPool) {
+    if (parsed.length >= 3) break;
+    if (!seen.has(item.toLowerCase())) {
+      seen.add(item.toLowerCase());
+      parsed.push(item);
+    }
+  }
+  return parsed;
+}
+
+function buildServerFallbackSuggestions(
+  files: Record<string, string>,
+  errorContext?: string
+): string[] {
+  if (errorContext) {
+    return [
+      'Tambahkan validasi form dan pesan error yang jelas',
+      'Tingkatkan tampilan responsif untuk layar ponsel',
+      'Tambahkan tombol reset dan konfirmasi sebelum hapus data',
+    ];
+  }
+
+  const src = Object.values(files).join('\n').toLowerCase();
+  const isGame = /canvas|requestanimationframe|skor|score|game\s*over|level/.test(src);
+  const isStore = /keranjang|cart|checkout|produk|harga|rp\s*\d|beli|order/.test(src);
+  const isDashboard = /dashboard|chart|grafik|statistik|tabel|table|kpi|laporan/.test(src);
+
+  const suggestions: string[] = [];
+  if (isGame) {
+    suggestions.push('Simpan skor tertinggi ke localStorage dan tampilkan papan peringkat');
+    suggestions.push('Tambahkan efek suara sederhana dan tombol mute di sudut layar');
+    suggestions.push('Tambahkan pilihan tingkat kesulitan dan mode pause');
+  } else if (isStore) {
+    suggestions.push('Tambahkan fitur keranjang belanja dengan hitung total dan diskon');
+    suggestions.push('Tambahkan pencarian produk, filter kategori, dan urutkan harga');
+    suggestions.push('Buat modal detail produk dan form checkout menuju WhatsApp');
+  } else if (isDashboard) {
+    suggestions.push('Tambahkan filter rentang waktu dan pencarian cepat di tabel data');
+    suggestions.push('Tambahkan tombol ekspor data ke CSV dan tampilan siap cetak');
+    suggestions.push('Tambahkan grafik tren interaktif dengan tooltip detail saat hover');
+  } else {
+    if (!src.includes('localstorage')) {
+      suggestions.push('Simpan data otomatis ke localStorage agar tidak hilang saat refresh');
+    }
+    if (!src.includes('dark') && !src.includes('prefers-color-scheme')) {
+      suggestions.push('Tambahkan mode gelap dengan tombol toggle di header');
+    }
+    if (!src.includes('filter') && !src.includes('search')) {
+      suggestions.push('Tambahkan fitur pencarian dan filter interaktif');
+    }
+    suggestions.push('Tambahkan animasi transisi halus dan feedback notifikasi toast');
+    suggestions.push('Optimalkan tampilan responsif untuk tablet dan ponsel');
+    suggestions.push('Tambahkan fitur ekspor data atau bagikan ringkasan hasil');
+  }
+
+  return suggestions.slice(0, 4);
+}
+
+function writeSse(res: express.Response, payload: Record<string, unknown>) {
+  res.write(`data: ${JSON.stringify(payload)}\n\n`);
+}
+
+function buildTextPrompt(body: BuildRequestBody): string {
+  const prompt = (body.prompt ?? '').trim();
+  const errorContext = (body.errorContext ?? '').trim();
+  const currentFiles =
+    body.currentFiles && typeof body.currentFiles === 'object' ? body.currentFiles : {};
+  const hasExistingFiles = Object.keys(currentFiles).length > 0;
+  const sections: string[] = [];
+
+  if (hasExistingFiles) {
+    const entries = Object.entries(currentFiles).slice(0, 20);
+    const MAX_CONTEXT_CHARS = 48_000;
+    let usedChars = 0;
+    const chunks: string[] = [];
+    for (const [filePath, content] of entries) {
+      const remaining = MAX_CONTEXT_CHARS - usedChars;
+      if (remaining <= 200) {
+        chunks.push(`<!-- truncated: ${filePath} omitted due to context budget -->`);
+        continue;
+      }
+      const text = typeof content === 'string' ? content : '';
+      const slice = text.length > remaining ? `${text.slice(0, remaining)}\n/* ...truncated... */` : text;
+      usedChars += slice.length;
+      chunks.push(`<file path="${filePath}">\n${slice}\n</file>`);
+    }
+    sections.push(`CURRENT PROJECT FILES:\n${chunks.join('\n\n')}`);
+  }
+
+  if (Array.isArray(body.history) && body.history.length > 0) {
+    const recentHistory = body.history
+      .slice(-6)
+      .map((item) => `${item.role === 'user' ? 'User' : 'NgeeVibe'}: ${item.content}`)
+      .join('\n');
+    sections.push(`RECENT CONVERSATION:\n${recentHistory}`);
+  }
+
+  if (body.selectedElement) {
+    const el = body.selectedElement;
+    sections.push(
+      `TARGETED ELEMENT SELECTED IN LIVE PREVIEW:\n` +
+        `- CSS selector: ${el.selector}\n` +
+        `- Tag: <${el.tagName}>${el.id ? ` #${el.id}` : ''}${el.className ? ` .${el.className.split(/\s+/).slice(0, 4).join('.')}` : ''}\n` +
+        `- Text preview: "${el.textSnippet}"\n` +
+        `- HTML snippet: ${el.outerHtmlSnippet}\n` +
+        `Apply the requested change specifically to this element and any related CSS/JS.`
+    );
+  }
+
+  if (errorContext) {
+    sections.push(
+      `RUNTIME ERROR TO FIX:\n${errorContext}\n` +
+        `Fix the root cause completely and return the updated file(s).`
+    );
+  }
+
+  sections.push(
+    `USER REQUEST:\n${prompt || 'Fix the reported runtime error cleanly without changing unrelated design or features.'}`
+  );
+
+  return sections.join('\n\n---\n\n');
+}
+
+async function startServer() {
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  // Security headers (intentionally omit X-Frame-Options because AI Studio embeds in an iframe)
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    next();
   });
-}
 
-// AI Chat Endpoints (supporting standard POST and SSE streaming)
-app.post('/api/chat', handleChatRequest);
-app.post('/api/chat/stream', handleChatRequest);
-
-// Helper: Parse and validate base64 image data URL
-const ALLOWED_IMAGE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
-function parseImageDataUrl(dataUrl: unknown): { mimeType: string; buffer: Buffer } | null {
-  if (typeof dataUrl !== 'string') return null;
-  const match = dataUrl.match(/^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=\s]+)$/);
-  if (!match) return null;
-  const mimeType = match[1];
-  if (!ALLOWED_IMAGE_MIME_TYPES.has(mimeType)) return null;
-  const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
-  if (!buffer.length || buffer.length > 18 * 1024 * 1024) return null;
-  return { mimeType, buffer };
-}
-
-function getBankaiConfig(): { apiKey: string; baseUrl: string; editEndpoint: string } | null {
-  const apiKey = (process.env.BANKAI_API_KEY || '').trim();
-  const rawBase = (process.env.BANKAI_BASE_URL || '').trim();
-  if (!apiKey || !rawBase) return null;
-  try {
-    const parsed = new URL(rawBase);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
-    const normalized = parsed.toString().replace(/\/+$/, '');
-    const editEndpoint = /\/v1$/i.test(normalized)
-      ? `${normalized}/images/edits`
-      : `${normalized}/v1/images/edits`;
-    return { apiKey, baseUrl: normalized, editEndpoint };
-  } catch {
-    return null;
-  }
-}
-
-// Bankai Gateway Configuration Status (never exposes secrets)
-app.get('/api/bankai/status', (_req, res) => {
-  const cfg = getBankaiConfig();
-  res.json({
-    configured: Boolean(cfg),
-    hasApiKey: Boolean((process.env.BANKAI_API_KEY || '').trim()),
-    hasBaseUrl: Boolean((process.env.BANKAI_BASE_URL || '').trim()),
-    defaultModel: (process.env.BANKAI_IMAGE_MODEL || 'gpt-image-1').trim(),
-  });
-});
-
-// Bankai Photo Edit Proxy Endpoint (OpenAI-compatible /v1/images/edits)
-app.post('/api/bankai/images/edit', async (req, res) => {
-  req.setTimeout(360000);
-  res.setTimeout(360000);
-  if (req.socket) req.socket.setTimeout(360000);
-
-  const cfg = getBankaiConfig();
-  if (!cfg) {
-    return res.status(503).json({
-      error: 'Konfigurasi Bankai belum lengkap di server.',
-      code: 'BANKAI_NOT_CONFIGURED',
-      message: 'Tambahkan BANKAI_API_KEY dan BANKAI_BASE_URL di panel Settings > Secrets untuk mengaktifkan edit foto AI melalui Bankai.',
-    });
-  }
-
-  const { imageDataUrl, maskDataUrl, prompt, model, size } = req.body || {};
-  if (typeof prompt !== 'string' || !prompt.trim()) {
-    return res.status(400).json({ error: 'Instruksi edit foto (prompt) wajib diisi.' });
-  }
-  const cleanPrompt = prompt.trim().slice(0, 2000);
-
-  const parsedImage = parseImageDataUrl(imageDataUrl);
-  if (!parsedImage) {
-    return res.status(400).json({
-      error: 'Format gambar tidak valid. Gunakan PNG, JPEG, atau WebP (maks. 18 MB).',
-    });
-  }
-
-  const parsedMask = maskDataUrl ? parseImageDataUrl(maskDataUrl) : null;
-  const rawModel = typeof model === 'string' && model.trim()
-    ? model.trim()
-    : (process.env.BANKAI_IMAGE_MODEL || 'gpt-image-1').trim();
-  const safeModel = /^[a-zA-Z0-9._:/-]{1,100}$/.test(rawModel) ? rawModel : 'gpt-image-1';
-  const allowedSizes = new Set(['auto', '1024x1024', '1536x1024', '1024x1536', '512x512', '256x256']);
-  const safeSize = typeof size === 'string' && allowedSizes.has(size) ? size : 'auto';
-
-  try {
-    const ext = parsedImage.mimeType === 'image/jpeg' ? 'jpg' : parsedImage.mimeType === 'image/webp' ? 'webp' : 'png';
-    const form = new FormData();
-    form.append('model', safeModel);
-    form.append('prompt', cleanPrompt);
-    form.append('n', '1');
-    if (safeSize !== 'auto') {
-      form.append('size', safeSize);
-    }
-    form.append('response_format', 'b64_json');
-    form.append(
-      'image',
-      new Blob([new Uint8Array(parsedImage.buffer)], { type: parsedImage.mimeType }),
-      `source.${ext}`
-    );
-
-    if (parsedMask) {
-      form.append(
-        'mask',
-        new Blob([new Uint8Array(parsedMask.buffer)], { type: parsedMask.mimeType }),
-        'mask.png'
-      );
-    }
-
-    const upstream = await fetch(cfg.editEndpoint, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${cfg.apiKey}`,
-      },
-      body: form,
-      signal: AbortSignal.timeout(300000),
-    });
-
-    const contentType = upstream.headers.get('content-type') || '';
-    if (!upstream.ok) {
-      const errText = await upstream.text().catch(() => '');
-      let errMsg = `Bankai mengembalikan HTTP ${upstream.status}.`;
+  // Safe same-origin / configured APP_URL CORS check for /api/* (no wildcard on authenticated routes)
+  app.use('/api', (req, res, next) => {
+    const originHeader = req.headers.origin;
+    if (originHeader) {
+      const configuredAppUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+      const requestHost = String(req.get('host') || '').toLowerCase();
+      let allowed = false;
       try {
-        const parsedErr = JSON.parse(errText);
-        if (parsedErr?.error?.message) errMsg = String(parsedErr.error.message);
-        else if (parsedErr?.message) errMsg = String(parsedErr.message);
+        const originUrl = new URL(originHeader);
+        if (originUrl.host.toLowerCase() === requestHost) {
+          allowed = true;
+        } else if (configuredAppUrl) {
+          const appUrl = new URL(configuredAppUrl);
+          if (originUrl.origin === appUrl.origin) allowed = true;
+        }
       } catch {
-        if (errText) errMsg = errText.slice(0, 300);
+        allowed = false;
       }
-      return res.status(upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502).json({
-        error: errMsg,
-        status: upstream.status,
-      });
+      if (allowed) {
+        res.setHeader('Access-Control-Allow-Origin', originHeader);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      }
+      if (req.method === 'OPTIONS') {
+        res.status(allowed ? 204 : 403).end();
+        return;
+      }
     }
+    next();
+  });
 
-    if (contentType.startsWith('image/')) {
-      const imgBuf = Buffer.from(await upstream.arrayBuffer());
-      const outMime = contentType.split(';')[0].trim();
-      return res.json({
-        imageUrl: `data:${outMime};base64,${imgBuf.toString('base64')}`,
-        mimeType: outMime,
-        model: safeModel,
-        provider: 'bankai',
-      });
-    }
+  app.use(
+    express.json({
+      limit: '12mb',
+      verify: (req, _res, buf) => {
+        (req as express.Request & { rawBody?: Buffer }).rawBody = buf;
+      },
+    })
+  );
 
-    const data = await upstream.json();
-    const first = Array.isArray(data?.data) ? data.data[0] : data;
-    if (typeof first?.b64_json === 'string' && first.b64_json.length > 0) {
-      return res.json({
-        imageUrl: `data:image/png;base64,${first.b64_json}`,
-        mimeType: 'image/png',
-        model: safeModel,
-        provider: 'bankai',
-      });
-    }
+  const isBootstrapAdmin = (decoded: { email?: string; email_verified?: boolean }) =>
+    decoded.email_verified === true && decoded.email === 'ezzaheni@gmail.com';
 
-    if (typeof first?.url === 'string' && /^https?:\/\//i.test(first.url)) {
-      return res.json({
-        imageUrl: first.url,
-        mimeType: 'image/png',
-        model: safeModel,
-        provider: 'bankai',
-      });
-    }
-
-    return res.status(502).json({
-      error: 'Bankai tidak mengembalikan data gambar yang dikenali.',
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      uptimeSec: Math.round(process.uptime()),
+      env: isProduction ? 'production' : 'development',
     });
-  } catch (err: any) {
-    console.error('[Bankai Image Edit Error]:', err?.message || err);
-    if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
-      return res.status(504).json({
-        error: 'Permintaan edit foto ke Bankai melewati batas waktu (5 menit).',
+  });
+
+  // Expose AI specialist metadata (read-only, no secrets)
+  app.get('/api/orchestrator/specialists', (_req, res) => {
+    const specialists = Object.values(SPECIALIST_PROFILES).map((s) => ({
+      id: s.id,
+      name: s.name,
+      responsibility: s.responsibility,
+      fileScope: s.fileScope,
+    }));
+    res.json({ specialists, total: specialists.length });
+  });
+
+  // In-memory virtual React + TypeScript bundler for sandboxed live preview & publishing (never executes user code)
+  app.post('/api/preview/bundle', async (req, res) => {
+    const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
+    const rl = checkRateLimit(`bundle:${clientIp}`, 60);
+    if (!rl.allowed) {
+      res.status(429).json({
+        ok: false,
+        error: `Terlalu banyak kompilasi pratinjau. Tunggu ${rl.retryAfterSec} detik.`,
+        diagnostics: [],
+        warnings: [],
       });
+      return;
     }
-    return res.status(502).json({
-      error: err?.message || 'Gagal menghubungi gateway Bankai.',
+    const files = req.body?.files;
+    if (!files || typeof files !== 'object' || Array.isArray(files)) {
+      res.status(400).json({
+        ok: false,
+        error: 'Daftar file proyek tidak valid.',
+        diagnostics: ['Payload "files" harus berupa objek path -> konten.'],
+        warnings: [],
+      });
+      return;
+    }
+    const result = await bundleVirtualReactProject(files as Record<string, string>);
+    if (!result.ok) {
+      res.status(422).json({
+        ok: false,
+        error: result.diagnostics[0] || 'Kompilasi proyek gagal.',
+        diagnostics: result.diagnostics,
+        warnings: result.warnings,
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      html: result.html,
+      entryFile: result.entryFile,
+      externals: result.externals,
+      diagnostics: [],
+      warnings: result.warnings,
     });
-  }
-});
+  });
 
-// Admin 3D Asset Validation Endpoint
-app.post('/api/admin/3d-assets/validate', (req, res) => {
-  const { url, assetName, format } = req.body;
-  if (!url) {
-    return res.status(400).json({ status: 'failed', error: 'Asset URL is required' });
-  }
+  // --- NeetPay QRIS Payment Routes ---
+  app.get('/api/payments/public-status', (_req, res) => {
+    res.json(getPublicPaymentStatus());
+  });
 
-  // Quick structural and protocol validation
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      return res.status(400).json({ status: 'failed', error: 'Invalid URL protocol' });
+  app.get('/api/payments/admin/config', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!isBootstrapAdmin(decoded)) {
+      res.status(403).json({ error: 'Akses khusus Super Admin.' });
+      return;
+    }
+    const origin =
+      (process.env.APP_URL || '').trim() ||
+      `${req.headers['x-forwarded-proto'] || req.protocol}://${req.get('host')}`;
+    res.json(getAdminPaymentConfigStatus(origin));
+  });
+
+  app.post('/api/payments/admin/config', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!isBootstrapAdmin(decoded)) {
+      res.status(403).json({ error: 'Hanya Super Admin yang bisa mengubah API Key NeetPay.' });
+      return;
+    }
+    const result = updateRuntimeNeetPayConfig({
+      baseUrl: typeof req.body?.baseUrl === 'string' ? req.body.baseUrl : undefined,
+      apiKey: typeof req.body?.apiKey === 'string' ? req.body.apiKey : undefined,
+      webhookSecret: typeof req.body?.webhookSecret === 'string' ? req.body.webhookSecret : undefined,
+      merchantName: typeof req.body?.merchantName === 'string' ? req.body.merchantName : undefined,
+      qrExpiryMinutes:
+        typeof req.body?.qrExpiryMinutes === 'number' ? req.body.qrExpiryMinutes : undefined,
+      clearApiKey: req.body?.clearApiKey === true,
+      clearWebhookSecret: req.body?.clearWebhookSecret === true,
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    const origin =
+      (process.env.APP_URL || '').trim() ||
+      `${req.headers['x-forwarded-proto'] || req.protocol}://${req.get('host')}`;
+    res.json({ ok: true, config: getAdminPaymentConfigStatus(origin) });
+  });
+
+  app.post('/api/payments/admin/test', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!isBootstrapAdmin(decoded)) {
+      res.status(403).json({ error: 'Hanya Super Admin yang bisa menguji koneksi NeetPay.' });
+      return;
+    }
+    const rl = checkRateLimit(`neetpay-test:${decoded.uid}`, 10);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Terlalu banyak pengujian. Tunggu ${rl.retryAfterSec} detik.` });
+      return;
+    }
+    const result = await testNeetPayConnection();
+    res.json(result);
+  });
+
+  app.get('/api/payments/admin/verified', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!isBootstrapAdmin(decoded)) {
+      res.status(403).json({ error: 'Akses khusus Super Admin.' });
+      return;
+    }
+    res.json({ paidOrders: listVerifiedPaidOrders() });
+  });
+
+  app.post('/api/payments/create', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu untuk melakukan pembayaran QRIS.' });
+      return;
+    }
+    const rl = checkRateLimit(`pay-create:${decoded.uid}`, 10);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Terlalu banyak transaksi. Coba lagi dalam ${rl.retryAfterSec} detik.` });
+      return;
     }
 
-    const ext = path.extname(parsed.pathname).toLowerCase() || `.${format || 'glb'}`;
-    const allowed = ['.glb', '.gltf', '.fbx', '.obj', '.zip'];
-    if (!allowed.includes(ext)) {
-      return res.json({
-        status: 'warning',
-        format: ext,
-        message: `Format ${ext} memerlukan validasi konversi ke GLB`,
+    const orderId = String(req.body?.orderId || '').trim();
+    const amountIdr = Number(req.body?.amountIdr);
+    const customerName = String(req.body?.customerName || decoded.name || 'Pelanggan NgeeVibe').trim();
+    const customerPhone = String(req.body?.customerPhone || '080000000000').trim();
+    const description = String(req.body?.description || 'Pembayaran NgeeVibe QRIS').trim();
+
+    if (!/^[a-zA-Z0-9_-]{3,128}$/.test(orderId)) {
+      res.status(400).json({ error: 'Order ID tidak valid.' });
+      return;
+    }
+    const existingOwner = getTrackedOrderOwner(orderId);
+    if (existingOwner && existingOwner !== decoded.uid) {
+      res.status(403).json({ error: 'Order ID ini dimiliki oleh akun lain.' });
+      return;
+    }
+    if (!Number.isFinite(amountIdr) || amountIdr < 1000 || amountIdr > 50_000_000) {
+      res.status(400).json({ error: 'Nominal pembayaran harus antara Rp 1.000 dan Rp 50.000.000.' });
+      return;
+    }
+
+    const origin =
+      (process.env.APP_URL || '').trim() ||
+      `${req.headers['x-forwarded-proto'] || req.protocol}://${req.get('host')}`;
+    const callbackUrl = `${origin.replace(/\/+$/, '')}/api/payments/webhook/neetpay`;
+
+    try {
+      const result = await createNeetPayQrisTransaction({
+        orderId,
+        ownerId: decoded.uid,
+        amountIdr,
+        customerName,
+        customerEmail: decoded.email,
+        customerPhone,
+        description,
+        callbackUrl,
       });
+      res.json(result);
+    } catch (err) {
+      res.status(502).json({ error: sanitizeErrorMessage(err) });
+    }
+  });
+
+  app.get('/api/payments/status/:orderId', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const orderId = String(req.params.orderId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{3,128}$/.test(orderId)) {
+      res.status(400).json({ error: 'Order ID tidak valid.' });
+      return;
+    }
+    const ownerId = getTrackedOrderOwner(orderId);
+    if (ownerId && ownerId !== decoded.uid && !isBootstrapAdmin(decoded)) {
+      res.status(403).json({ error: 'Tidak memiliki akses ke transaksi ini.' });
+      return;
+    }
+    const providerTxId =
+      typeof req.query.providerTxId === 'string' ? req.query.providerTxId : undefined;
+    const status = await checkNeetPayOrderStatus(orderId, providerTxId);
+    res.json(status);
+  });
+
+  app.post('/api/payments/webhook/neetpay', (req, res) => {
+    const rawBody = (req as express.Request & { rawBody?: Buffer }).rawBody;
+    const sigHeader = String(
+      req.headers['x-neetpay-signature'] ||
+        req.headers['x-webhook-signature'] ||
+        req.headers['x-signature'] ||
+        ''
+    );
+    const tsHeader = String(req.headers['x-neetpay-timestamp'] || '');
+
+    if (!rawBody || !verifyNeetPayWebhookSignature(rawBody, sigHeader, tsHeader)) {
+      res.status(401).json({ error: 'Invalid or missing webhook signature.' });
+      return;
+    }
+
+    const result = recordWebhookPaidEvent(req.body);
+    if (!result.ok) {
+      res.status(400).json({ error: result.reason || 'Invalid webhook payload.' });
+      return;
+    }
+    res.status(200).json({ received: true, orderId: result.orderId, status: result.status });
+  });
+
+  // --- Custom Domain DNS Verification Route ---
+  app.post('/api/domains/verify', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu untuk memverifikasi domain.' });
+      return;
+    }
+    const rl = checkRateLimit(`domain-verify:${decoded.uid}`, 15);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Terlalu banyak pengecekan DNS. Coba lagi dalam ${rl.retryAfterSec} detik.` });
+      return;
+    }
+
+    const rawDomain = String(req.body?.domain || '')
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//, '')
+      .replace(/\/.*$/, '')
+      .replace(/\.$/, '');
+    const token = String(req.body?.verificationToken || '').trim();
+
+    const domainRegex =
+      /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/;
+    if (!rawDomain || rawDomain.length > 120 || !domainRegex.test(rawDomain)) {
+      res.status(400).json({ error: 'Format domain tidak valid (contoh: app.domainkamu.com).' });
+      return;
+    }
+    if (
+      rawDomain === 'localhost' ||
+      rawDomain.endsWith('.local') ||
+      rawDomain.endsWith('.internal') ||
+      /^\d+\.\d+\.\d+\.\d+$/.test(rawDomain)
+    ) {
+      res.status(400).json({ error: 'Domain lokal atau alamat IP tidak dapat diverifikasi.' });
+      return;
+    }
+    if (!token || !/^nv_[a-zA-Z0-9_-]{8,64}$/.test(token)) {
+      res.status(400).json({ error: 'Token verifikasi domain tidak valid.' });
+      return;
+    }
+
+    const appOrigin =
+      (process.env.APP_URL || '').trim() ||
+      `${req.headers['x-forwarded-proto'] || req.protocol}://${req.get('host')}`;
+    let targetHost = '';
+    try {
+      targetHost = new URL(appOrigin).hostname.toLowerCase();
+    } catch {
+      targetHost = String(req.get('host') || '').split(':')[0].toLowerCase();
+    }
+
+    const expectedTxt = `ngeevibe-verify=${token}`;
+    let foundCname: string[] = [];
+    let foundTxt: string[] = [];
+    let cnameMatched = false;
+    let txtMatched = false;
+
+    try {
+      foundCname = (await dns.resolveCname(rawDomain)).map((c) => c.toLowerCase().replace(/\.$/, ''));
+      cnameMatched = Boolean(targetHost) && foundCname.some((c) => c === targetHost);
+    } catch {
+      foundCname = [];
+    }
+
+    try {
+      const txtRecords = await dns.resolveTxt(`_ngeevibe.${rawDomain}`);
+      foundTxt = txtRecords.map((parts) => parts.join('').trim());
+      txtMatched = foundTxt.some((val) => val === expectedTxt);
+    } catch {
+      foundTxt = [];
+    }
+
+    const verified = txtMatched && cnameMatched;
+    let message = '';
+    if (verified) {
+      message = `Domain ${rawDomain} berhasil diverifikasi (CNAME & TXT cocok).`;
+    } else if (!txtMatched && !cnameMatched) {
+      message = 'Record CNAME dan TXT belum terdeteksi. Propagasi DNS biasanya butuh 5–60 menit.';
+    } else if (!txtMatched) {
+      message = `CNAME sudah mengarah dengan benar, tapi TXT _ngeevibe.${rawDomain} belum cocok.`;
+    } else {
+      message = `TXT kepemilikan sudah cocok, tapi CNAME ${rawDomain} belum mengarah ke ${targetHost}.`;
     }
 
     res.json({
-      status: 'valid',
-      format: ext.replace('.', ''),
-      inspectedAt: new Date().toISOString(),
-      validationReport: {
-        headerValid: true,
-        boundsCalculated: true,
-        pbrVerified: true,
-        licenseCheck: 'verified-safe',
-      },
+      domain: rawDomain,
+      targetHost,
+      expectedTxt,
+      cnameMatched,
+      txtMatched,
+      verified,
+      foundCname: foundCname.slice(0, 5),
+      foundTxt: foundTxt.slice(0, 5),
+      message,
     });
-  } catch (err) {
-    res.status(400).json({ status: 'failed', error: 'Invalid asset URL' });
-  }
-});
+  });
 
-// Production static file serving vs Vite Dev Server
-async function setupServer() {
-  if (process.env.NODE_ENV === 'production' && fs.existsSync(path.join(__dirname, 'dist'))) {
-    app.use(express.static(path.join(__dirname, 'dist')));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(__dirname, 'dist/index.html'));
+  // Safe gateway configuration status (NEVER returns secret keys)
+  app.get('/api/gateway/status', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    res.json(getGatewayStatus());
+  });
+
+  // Dynamic model discovery from BankAI / Gemini
+  app.post('/api/gateway/models', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const providerId = String(req.body?.providerId || 'bankai');
+    const baseUrl = typeof req.body?.baseUrl === 'string' ? req.body.baseUrl : undefined;
+    const result = await discoverModelsFromProvider(providerId, baseUrl);
+    res.json(result);
+  });
+
+  // Live provider connection probe
+  app.post('/api/gateway/test', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const rl = checkRateLimit(`test:${decoded.uid}`, 10);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Rate limit exceeded. Try again in ${rl.retryAfterSec}s.` });
+      return;
+    }
+    const providerId = String(req.body?.providerId || 'bankai');
+    const modelId = String(req.body?.modelId || (providerId === 'gemini' ? 'gemini-helium' : 'auto'));
+    const baseUrl = typeof req.body?.baseUrl === 'string' ? req.body.baseUrl : undefined;
+    const result = await testProviderConnection(providerId, modelId, baseUrl);
+    res.json(result);
+  });
+
+  // Unified AI Gateway build endpoint (supports BankAI & Gemini with SSE streaming + token tracking)
+  app.post('/api/build', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Please sign in before generating apps.' });
+      return;
+    }
+
+    const rl = checkRateLimit(`build:${decoded.uid}`, 20);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Too many requests. Please wait ${rl.retryAfterSec} seconds.` });
+      return;
+    }
+
+    const body = (req.body ?? {}) as BuildRequestBody;
+    const prompt = (body.prompt ?? '').trim();
+    const errorContext = (body.errorContext ?? '').trim();
+    const currentFiles =
+      body.currentFiles && typeof body.currentFiles === 'object' ? body.currentFiles : {};
+    const hasExistingFiles = Object.keys(currentFiles).length > 0;
+    const providerId = body.providerId === 'bankai' ? 'bankai' : 'gemini';
+    const modelId = (body.modelId || (providerId === 'bankai' ? 'auto' : 'gemini-helium')).trim();
+
+    if (!prompt && !errorContext && !body.attachment) {
+      res.status(400).json({ error: 'Please enter a prompt or describe a change.' });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    let clientClosed = false;
+    const upstreamAbort = new AbortController();
+    req.on('close', () => {
+      clientClosed = true;
+      upstreamAbort.abort();
     });
-  } else {
-    // Dynamic Vite Dev Server Middleware
+
+    const startedAt = Date.now();
+    try {
+      const plan = orchestrateBuildRequest({
+        prompt,
+        currentFiles,
+        errorContext: errorContext || undefined,
+        selectedElement: body.selectedElement ?? null,
+      });
+
+      const specialistBadges = plan.specialists.map((s) => ({
+        id: s.id,
+        name: s.name,
+      }));
+
+      writeSse(res, {
+        type: 'orchestration',
+        targetStack: plan.targetStack,
+        stackReason: plan.stackReason,
+        specialists: specialistBadges,
+        planSteps: plan.planSteps,
+        context: {
+          stack: plan.context.stack,
+          fileCount: plan.context.fileCount,
+          entryFile: plan.context.entryFile,
+        },
+      });
+
+      writeSse(res, {
+        type: 'status',
+        message: errorContext
+          ? `Debugging Specialist mendiagnosis error via ${providerId === 'bankai' ? 'BankAI' : 'Gemini'} (${modelId})...`
+          : hasExistingFiles
+            ? `Merencanakan pembaruan ${plan.targetStack === 'react-ts' ? 'React + TS' : 'HTML/JS'} (${specialistBadges.length} spesialis)...`
+            : `AI memilih ${plan.targetStack === 'react-ts' ? 'React + TS' : 'HTML/JS'} · Merancang aplikasi...`,
+      });
+
+      const runModelGeneration = async (
+        userPromptText: string,
+        systemInstruction: string,
+        includeAttachment: boolean,
+        streamDeltas: boolean
+      ) => {
+        let localLastOpen = 0;
+        let localLastClose = 0;
+        let localCurrentPath = '';
+
+        const trackFiles = (accumulated: string) => {
+          const openMatches = Array.from(accumulated.matchAll(/<file\s+path=["']([^"']+)["']\s*>/gi));
+          if (openMatches.length > localLastOpen) {
+            localLastOpen = openMatches.length;
+            localCurrentPath = openMatches[openMatches.length - 1][1].trim();
+            writeSse(res, {
+              type: 'file_start',
+              path: localCurrentPath,
+              message: `Menulis ${localCurrentPath}...`,
+            });
+          }
+          const closeMatches = accumulated.match(/<\/file>/gi) ?? [];
+          if (closeMatches.length > localLastClose) {
+            localLastClose = closeMatches.length;
+            writeSse(res, { type: 'file_end', path: localCurrentPath });
+          }
+        };
+
+        if (providerId === 'bankai') {
+          return streamBankAiChat({
+            baseUrl: body.baseUrl,
+            modelId,
+            systemInstruction,
+            userText: userPromptText,
+            attachmentDataUrl: includeAttachment ? (body.attachment?.dataUrl ?? null) : null,
+            retryAttempts: body.retryAttempts,
+            timeoutMs: body.timeoutMs,
+            signal: upstreamAbort.signal,
+            onDelta: (chunk, accumulated) => {
+              if (clientClosed) return;
+              trackFiles(accumulated);
+              if (streamDeltas) {
+                writeSse(res, { type: 'delta', text: chunk });
+              }
+            },
+          });
+        }
+
+        if (!isGeminiConfigured()) {
+          throw new Error('GEMINI_API_KEY is not configured in Settings > Secrets.');
+        }
+
+        const inputContent: Array<
+          | { type: 'text'; text: string }
+          | { type: 'image'; mime_type: string; data: string }
+        > = [];
+
+        if (
+          includeAttachment &&
+          body.attachment?.dataUrl &&
+          body.attachment.dataUrl.startsWith('data:image/')
+        ) {
+          const commaIdx = body.attachment.dataUrl.indexOf(',');
+          if (commaIdx > -1) {
+            inputContent.push({
+              type: 'image',
+              mime_type: body.attachment.mimeType || 'image/png',
+              data: body.attachment.dataUrl.slice(commaIdx + 1),
+            });
+          }
+        }
+        inputContent.push({ type: 'text', text: userPromptText });
+
+        const stream = await geminiClient.interactions.create({
+          model: modelId || 'gemini-helium',
+          system_instruction: systemInstruction,
+          input: inputContent.length === 1 ? userPromptText : inputContent,
+          stream: true,
+          store: false,
+        });
+
+        let accumulatedText = '';
+        for await (const event of stream) {
+          if (clientClosed) break;
+          if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
+            const chunk = event.delta.text;
+            accumulatedText += chunk;
+            trackFiles(accumulatedText);
+            if (streamDeltas) {
+              writeSse(res, { type: 'delta', text: chunk });
+            }
+          }
+        }
+
+        const pTok = estimateTokens(systemInstruction + userPromptText);
+        const cTok = estimateTokens(accumulatedText);
+        return {
+          fullText: accumulatedText,
+          promptTokens: pTok,
+          completionTokens: cTok,
+          totalTokens: pTok + cTok,
+          estimatedUsage: true,
+        };
+      };
+
+      const textPrompt = buildTextPrompt(body);
+      const initialResult = await runModelGeneration(textPrompt, plan.systemInstruction, true, true);
+      let fullText = initialResult.fullText;
+      let promptTokens = initialResult.promptTokens;
+      let completionTokens = initialResult.completionTokens;
+      let totalTokens = initialResult.totalTokens;
+      let estimatedUsage = initialResult.estimatedUsage;
+
+      if (clientClosed) {
+        res.end();
+        return;
+      }
+
+      const generatedFiles = parseGeneratedFiles(fullText);
+      let changedFiles = Object.keys(generatedFiles);
+
+      if (changedFiles.length === 0) {
+        const htmlMatch = fullText.match(/<!doctype html>[\s\S]*<\/html>/i);
+        if (htmlMatch) {
+          generatedFiles['index.html'] = htmlMatch[0].trim();
+          changedFiles = ['index.html'];
+        } else {
+          writeSse(res, {
+            type: 'error',
+            error: 'The model did not return valid project files. Please try rephrasing your prompt.',
+          });
+          res.end();
+          return;
+        }
+      }
+
+      let mergedFiles = { ...currentFiles, ...generatedFiles };
+      let entryAutoRepaired = false;
+      const initialEntryFix = repairReactEntryInFiles(mergedFiles);
+      if (initialEntryFix.repairedPath) {
+        mergedFiles = initialEntryFix.files;
+        if (!changedFiles.includes(initialEntryFix.repairedPath)) {
+          changedFiles.push(initialEntryFix.repairedPath);
+        }
+        entryAutoRepaired = true;
+      }
+
+      writeSse(res, {
+        type: 'status',
+        message:
+          plan.targetStack === 'react-ts'
+            ? 'Memvalidasi sintaks, import, dan bundle React + TS...'
+            : 'Memvalidasi struktur dan keamanan file...',
+      });
+
+      let validation = await validateGeneratedOutput({
+        mergedFiles,
+        changedFiles,
+        previousFiles: currentFiles,
+        targetStack: plan.targetStack,
+      });
+
+      // Automatic single self-repair pass with Debugging Specialist if compile/syntax/secret errors occur
+      let autoRepaired = false;
+      if (!validation.ok && !clientClosed) {
+        writeSse(res, {
+          type: 'status',
+          message: `Debugging Specialist memperbaiki ${validation.errors.length} error secara otomatis...`,
+        });
+
+        try {
+          const repairPrompt = buildTextPrompt({
+            ...body,
+            currentFiles: mergedFiles,
+            errorContext: buildAutoRepairPrompt(validation.errors),
+            prompt: 'Fix every validation and compile error reported above completely.',
+          });
+          const repairResult = await runModelGeneration(
+            repairPrompt,
+            plan.systemInstruction,
+            false,
+            false
+          );
+          promptTokens += repairResult.promptTokens;
+          completionTokens += repairResult.completionTokens;
+          totalTokens += repairResult.totalTokens;
+          estimatedUsage = estimatedUsage || repairResult.estimatedUsage;
+
+          const repairedFiles = parseGeneratedFiles(repairResult.fullText);
+          const repairedKeys = Object.keys(repairedFiles);
+          if (repairedKeys.length > 0) {
+            mergedFiles = { ...mergedFiles, ...repairedFiles };
+            const postRepairEntryFix = repairReactEntryInFiles(mergedFiles);
+            if (postRepairEntryFix.repairedPath) {
+              mergedFiles = postRepairEntryFix.files;
+              if (!repairedKeys.includes(postRepairEntryFix.repairedPath)) {
+                repairedKeys.push(postRepairEntryFix.repairedPath);
+              }
+              entryAutoRepaired = true;
+            }
+            changedFiles = Array.from(new Set([...changedFiles, ...repairedKeys]));
+            validation = await validateGeneratedOutput({
+              mergedFiles,
+              changedFiles,
+              previousFiles: currentFiles,
+              targetStack: plan.targetStack,
+            });
+            autoRepaired = true;
+          }
+        } catch (repairErr) {
+          console.warn('Auto-repair pass failed:', sanitizeErrorMessage(repairErr));
+        }
+      }
+
+      if (clientClosed) {
+        res.end();
+        return;
+      }
+
+      const title = extractTag(fullText, 'title') || undefined;
+      const summaryBase =
+        extractTag(fullText, 'summary') ||
+        (errorContext
+          ? `Error diperbaiki pada ${changedFiles.join(', ')}.`
+          : `Memperbarui ${changedFiles.join(', ')}.`);
+      const summary = (autoRepaired || entryAutoRepaired) && validation.ok
+        ? `${summaryBase} (Perbaikan otomatis sintaks/entry/bundle berhasil.)`
+        : summaryBase;
+
+      const suggestions = parseSuggestions(fullText, {
+        errorContext,
+        files: mergedFiles,
+      });
+
+      writeSse(res, {
+        type: 'done',
+        title,
+        summary,
+        files: mergedFiles,
+        changedFiles,
+        suggestions,
+        targetStack: plan.targetStack,
+        stackReason: plan.stackReason,
+        specialists: specialistBadges,
+        validation: {
+          ok: validation.ok,
+          errorCount: validation.errors.length,
+          warningCount: validation.warnings.length,
+          bundleVerified: validation.bundleVerified,
+          autoRepaired,
+          warnings: validation.warnings.slice(0, 5).map((w) => w.message),
+        },
+        providerId,
+        modelId,
+        latencyMs: Date.now() - startedAt,
+        usage: {
+          promptTokens,
+          completionTokens,
+          totalTokens,
+          estimatedUsage,
+        },
+      });
+      res.end();
+    } catch (err) {
+      if (!clientClosed) {
+        writeSse(res, {
+          type: 'error',
+          error: sanitizeErrorMessage(err),
+        });
+        res.end();
+      }
+    }
+  });
+
+  // Streaming AI Chat Playground endpoint (supports BankAI & Gemini)
+  app.post('/api/chat', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu untuk menggunakan Playground AI.' });
+      return;
+    }
+
+    const rl = checkRateLimit(`chat:${decoded.uid}`, 30);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Terlalu banyak permintaan. Coba lagi dalam ${rl.retryAfterSec} detik.` });
+      return;
+    }
+
+    const body = (req.body ?? {}) as {
+      prompt?: string;
+      systemInstruction?: string;
+      providerId?: 'bankai' | 'gemini';
+      modelId?: string;
+      baseUrl?: string;
+      temperature?: number;
+      attachment?: IncomingAttachment | null;
+      history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+    };
+
+    const prompt = (body.prompt ?? '').trim();
+    if (!prompt && !body.attachment) {
+      res.status(400).json({ error: 'Tulis pesan dulu atau lampirkan gambar.' });
+      return;
+    }
+
+    const providerId = body.providerId === 'bankai' ? 'bankai' : 'gemini';
+    const modelId = (body.modelId || (providerId === 'bankai' ? 'auto' : 'gemini-helium')).trim();
+    const defaultSystem =
+      'Kamu adalah NgeeVibe AI di dalam Playground chat. Jawab dalam Bahasa Indonesia yang jelas, ramah, natural, dan langsung ke inti. Gunakan format Markdown ringan (poin, tebal, blok kode) jika membantu. Untuk nominal uang gunakan format Rupiah (Rp) kecuali diminta lain.';
+    const systemInstruction = (body.systemInstruction || '').trim().slice(0, 2000) || defaultSystem;
+    const history = Array.isArray(body.history)
+      ? body.history
+          .filter((m) => m && typeof m.content === 'string' && (m.role === 'user' || m.role === 'assistant'))
+          .slice(-16)
+      : [];
+    const temperature =
+      typeof body.temperature === 'number' && Number.isFinite(body.temperature)
+        ? Math.min(1.5, Math.max(0, body.temperature))
+        : 0.7;
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    let clientClosed = false;
+    const upstreamAbort = new AbortController();
+    req.on('close', () => {
+      clientClosed = true;
+      upstreamAbort.abort();
+    });
+
+    const startedAt = Date.now();
+    try {
+      let fullText = '';
+      let promptTokens = 0;
+      let completionTokens = 0;
+      let totalTokens = 0;
+      let estimatedUsage = true;
+
+      if (providerId === 'bankai') {
+        const usageResult = await streamBankAiChat({
+          baseUrl: body.baseUrl,
+          modelId,
+          systemInstruction,
+          userText: prompt || 'Jelaskan gambar yang saya lampirkan.',
+          messages: history,
+          temperature,
+          attachmentDataUrl: body.attachment?.dataUrl ?? null,
+          retryAttempts: 1,
+          timeoutMs: 60_000,
+          signal: upstreamAbort.signal,
+          onDelta: (chunk) => {
+            if (clientClosed) return;
+            writeSse(res, { type: 'delta', text: chunk });
+          },
+        });
+        fullText = usageResult.fullText;
+        promptTokens = usageResult.promptTokens;
+        completionTokens = usageResult.completionTokens;
+        totalTokens = usageResult.totalTokens;
+        estimatedUsage = usageResult.estimatedUsage;
+      } else {
+        if (!isGeminiConfigured()) {
+          throw new Error('GEMINI_API_KEY belum dikonfigurasi di Settings > Secrets.');
+        }
+
+        const transcript =
+          history.length > 0
+            ? `Riwayat percakapan sebelumnya:\n${history
+                .map((m) => `${m.role === 'user' ? 'Pengguna' : 'Asisten'}: ${m.content}`)
+                .join('\n\n')}\n\nPesan terbaru pengguna:\n${prompt || 'Jelaskan gambar ini.'}`
+            : prompt || 'Jelaskan gambar ini.';
+
+        const inputContent: Array<
+          | { type: 'text'; text: string }
+          | { type: 'image'; mime_type: string; data: string }
+        > = [];
+
+        if (body.attachment?.dataUrl && body.attachment.dataUrl.startsWith('data:image/')) {
+          const commaIdx = body.attachment.dataUrl.indexOf(',');
+          if (commaIdx > -1) {
+            inputContent.push({
+              type: 'image',
+              mime_type: body.attachment.mimeType || 'image/png',
+              data: body.attachment.dataUrl.slice(commaIdx + 1),
+            });
+          }
+        }
+        inputContent.push({ type: 'text', text: transcript });
+
+        const stream = await geminiClient.interactions.create({
+          model: modelId || 'gemini-helium',
+          system_instruction: systemInstruction,
+          input: inputContent.length === 1 ? transcript : inputContent,
+          stream: true,
+          store: false,
+        });
+
+        for await (const event of stream) {
+          if (clientClosed) break;
+          if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
+            const chunk = event.delta.text;
+            fullText += chunk;
+            writeSse(res, { type: 'delta', text: chunk });
+          }
+        }
+
+        promptTokens = estimateTokens(systemInstruction + transcript);
+        completionTokens = estimateTokens(fullText);
+        totalTokens = promptTokens + completionTokens;
+        estimatedUsage = true;
+      }
+
+      if (clientClosed) {
+        res.end();
+        return;
+      }
+
+      writeSse(res, {
+        type: 'done',
+        text: fullText,
+        providerId,
+        modelId,
+        latencyMs: Date.now() - startedAt,
+        usage: {
+          promptTokens,
+          completionTokens,
+          totalTokens,
+          estimatedUsage,
+        },
+      });
+      res.end();
+    } catch (err) {
+      if (!clientClosed) {
+        writeSse(res, {
+          type: 'error',
+          error: sanitizeErrorMessage(err),
+        });
+        res.end();
+      }
+    }
+  });
+
+  // On-demand AI suggestions endpoint for existing/older builds or refreshing ideas
+  app.post('/api/suggestions', async (req, res) => {
+    const decoded = await verifyBearerToken(req.headers.authorization);
+    if (!decoded) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+    const rl = checkRateLimit(`suggestions:${decoded.uid}`, 20);
+    if (!rl.allowed) {
+      res.status(429).json({ error: `Terlalu banyak permintaan. Coba lagi dalam ${rl.retryAfterSec} detik.` });
+      return;
+    }
+
+    const body = (req.body ?? {}) as {
+      projectName?: string;
+      summary?: string;
+      providerId?: 'bankai' | 'gemini';
+      modelId?: string;
+      currentFiles?: Record<string, string>;
+      previousSuggestions?: string[];
+    };
+
+    const currentFiles =
+      body.currentFiles && typeof body.currentFiles === 'object' ? body.currentFiles : {};
+    const fileEntries = Object.entries(currentFiles).slice(0, 6);
+    if (fileEntries.length === 0) {
+      res.json({ suggestions: buildServerFallbackSuggestions({}) });
+      return;
+    }
+
+    const providerId = body.providerId === 'bankai' ? 'bankai' : 'gemini';
+    const modelId = (body.modelId || (providerId === 'bankai' ? 'auto' : 'gemini-helium')).trim();
+    const compactFiles = fileEntries
+      .map(([p, c]) => `<file path="${p}">\n${String(c).slice(0, 2600)}\n</file>`)
+      .join('\n\n');
+    const prevBlock =
+      Array.isArray(body.previousSuggestions) && body.previousSuggestions.length > 0
+        ? `\nHindari mengulang saran sebelumnya ini:\n${body.previousSuggestions.map((s) => `- ${s}`).join('\n')}`
+        : '';
+
+    const systemInstruction =
+      'Kamu adalah product engineer senior di NgeeVibe. Analisis file proyek web yang diberikan, lalu berikan tepat 3 saran fitur atau peningkatan spesifik untuk pengembangan selanjutnya dalam Bahasa Indonesia. Format wajib:\n<suggestions>\n- Saran singkat 1 (maks 12 kata)\n- Saran singkat 2 (maks 12 kata)\n- Saran singkat 3 (maks 12 kata)\n</suggestions>\nJangan tulis teks lain di luar tag tersebut.';
+
+    const userText = [
+      `Nama proyek: ${String(body.projectName || 'Aplikasi Web').slice(0, 120)}`,
+      body.summary ? `Ringkasan perubahan terakhir: ${String(body.summary).slice(0, 400)}` : '',
+      prevBlock,
+      `Cuplikan kode proyek saat ini:\n${compactFiles}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    try {
+      let fullText = '';
+      if (providerId === 'bankai') {
+        const result = await streamBankAiChat({
+          modelId,
+          systemInstruction,
+          userText,
+          temperature: 0.7,
+          retryAttempts: 1,
+          timeoutMs: 25_000,
+          onDelta: () => {},
+        });
+        fullText = result.fullText;
+      } else {
+        if (!isGeminiConfigured()) {
+          res.json({
+            suggestions: buildServerFallbackSuggestions(currentFiles),
+            source: 'fallback',
+          });
+          return;
+        }
+        const interaction = await geminiClient.interactions.create({
+          model: modelId || 'gemini-helium',
+          system_instruction: systemInstruction,
+          input: userText,
+          store: false,
+        });
+        fullText = interaction.output_text || '';
+      }
+
+      const suggestions = parseSuggestions(fullText, { files: currentFiles }).slice(0, 3);
+      res.json({ suggestions, source: 'ai' });
+    } catch {
+      res.json({
+        suggestions: buildServerFallbackSuggestions(currentFiles),
+        source: 'fallback',
+      });
+    }
+  });
+
+  if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      const indexHtml = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexHtml)) {
+        res.sendFile(indexHtml);
+      } else {
+        res.status(404).send('Build output not found. Run npm run build first.');
+      }
+    });
   }
 
-  const server = app.listen(PORT, HOST, () => {
-    console.log(`[NgeeBuild Server] Running at http://${HOST}:${PORT}`);
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    console.log(`NgeeVibe SaaS server listening on http://localhost:${PORT}`);
   });
-  // Configure HTTP server timeouts for long-running AI SSE streaming builds (10+ minutes)
-  server.timeout = 600000;
-  server.requestTimeout = 600000;
-  server.keepAliveTimeout = 605000;
-  server.headersTimeout = 610000;
+
+  const shutdown = (signal: string) => {
+    console.log(`Received ${signal}, shutting down server gracefully...`);
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(1), 5000).unref();
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
-setupServer().catch((err) => {
-  console.error('[NgeeBuild Server] Failed to start:', err);
-  process.exit(1);
-});
+startServer();

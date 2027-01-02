@@ -1,144 +1,37 @@
-export type UserRole = 'super_admin' | 'admin' | 'premium' | 'pro' | 'free';
-
-export interface UserProfile {
-  uid: string;
-  displayName: string;
-  email: string;
-  photoUrl?: string;
-  role: UserRole;
-  status: 'active' | 'inactive' | 'suspended';
-  planId: string;
-  credits: number;
-}
-
-export type BuildMode = 'threejs-3d' | 'arcade-2d' | 'react-web' | 'landing-page' | 'photo-edit';
-
-export interface ChatMessage {
-  id: string;
-  role: 'user' | 'assistant' | 'system';
-  content: string;
-  timestamp: string;
-  codeSnippet?: string;
-  codeLanguage?: string;
-  imageUrl?: string;
-}
-
-export type CropRatio = 'original' | '1:1' | '16:9' | '9:16' | '4:3' | '3:4';
-
-export type PhotoPresetId =
-  | 'normal'
-  | 'cinematic'
-  | 'vintage'
-  | 'cyberpunk'
-  | 'bw'
-  | 'tropical'
-  | 'cool-neon'
-  | 'faded'
-  | 'hdr';
-
-export interface PhotoTextOverlay {
-  id: string;
-  text: string;
-  x: number; // 0..100 percent
-  y: number; // 0..100 percent
-  size: number; // px relative to 1000px base width
-  color: string;
-  bold: boolean;
-  shadow: boolean;
-}
-
-export interface PhotoStroke {
-  id: string;
-  color: string;
-  size: number;
-  points: Array<{ x: number; y: number }>; // normalized 0..1 on cropped/rotated canvas
-}
-
-export interface PhotoEditState {
-  preset: PhotoPresetId;
-  brightness: number; // 0..200 (100 default)
-  contrast: number; // 0..200 (100 default)
-  saturation: number; // 0..200 (100 default)
-  temperature: number; // -100..100 (0 default)
-  hueRotate: number; // -180..180 (0 default)
-  sepia: number; // 0..100
-  grayscale: number; // 0..100
-  blur: number; // 0..20
-  invert: number; // 0..100
-  vignette: number; // 0..100
-  rotation: number; // 0, 90, 180, 270
-  flipH: boolean;
-  flipV: boolean;
-  cropRatio: CropRatio;
-  texts: PhotoTextOverlay[];
-  strokes: PhotoStroke[];
-}
-
-export interface SandboxRecord {
-  id: string;
-  dirId: string;
-  subId: string;
-  title: string;
-  type: '3d' | '2d' | 'web' | 'godot' | 'unity';
-  hasIndexHtml: boolean;
-  hasAppTsx: boolean;
-}
-
-export interface Model3DItem {
-  slug: string;
-  name: string;
-  category: string;
-  categoryName?: string;
-  style?: string;
-  glbUrl?: string;
-  glbBytes?: number;
-  triangles?: number;
-  meshes?: number;
-  materials?: number;
-  textures?: number;
-  dimensionsMeters?: [number, number, number];
-  description?: string;
-  url?: string;
-  imageUrl?: string;
-  license?: string;
-  source?: string;
-}
-
-export type GameRenderingStyle = 'pbr' | 'anime' | 'toon' | 'stylized';
-export type AnimeShaderPresetId = 'genshin' | 'wuthering' | 'original' | 'custom';
-
 export type ProjectFileMap = Record<string, string>;
+export type TargetStack = 'react-ts' | 'static-web';
 
-export interface ProjectVersion {
-  id: string;
-  number?: number;
-  label: string;
-  prompt?: string;
-  files: ProjectFileMap;
-  changedFiles?: string[];
-  timestamp?: number;
-  createdAt?: number;
-}
-
-export interface BuilderProject {
+export interface SpecialistBadge {
   id: string;
   name: string;
-  description?: string;
-  files: ProjectFileMap;
-  versions: ProjectVersion[];
-  activeVersionId?: string;
-  messages?: Array<{
-    id: string;
-    role: 'user' | 'assistant' | 'system';
-    content: string;
-    timestamp: number | string;
-    changedFiles?: string[];
-    suggestions?: string[];
-    versionId?: string;
-    status?: string;
-  }>;
-  createdAt: number;
-  updatedAt: number;
+}
+
+export interface BuildValidationSummary {
+  ok: boolean;
+  errorCount: number;
+  warningCount: number;
+  bundleVerified: boolean;
+  autoRepaired?: boolean;
+  warnings?: string[];
+}
+
+export interface SelectedElement {
+  selector: string;
+  tagName: string;
+  id?: string;
+  className?: string;
+  textSnippet: string;
+  outerHtmlSnippet: string;
+}
+
+export interface RuntimeLogEntry {
+  id: string;
+  level: 'log' | 'warn' | 'error' | 'info';
+  message: string;
+  source?: string;
+  line?: number;
+  column?: number;
+  timestamp: number;
 }
 
 export interface ChatAttachment {
@@ -147,44 +40,457 @@ export interface ChatAttachment {
   dataUrl: string;
 }
 
+export interface PendingBuildReview {
+  prompt: string;
+  attachment?: ChatAttachment | null;
+  elementContext?: SelectedElement | null;
+  planText: string;
+  status: 'streaming' | 'ready' | 'approved' | 'cancelled' | 'error';
+  revisionNote?: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  timestamp: number;
+  attachment?: ChatAttachment;
+  elementContext?: SelectedElement;
+  errorContext?: string;
+  changedFiles?: string[];
+  suggestions?: string[];
+  versionId?: string;
+  durationMs?: number;
+  providerId?: string;
+  modelId?: string;
+  creditsUsed?: number;
+  totalTokens?: number;
+  status?: 'streaming' | 'done' | 'error';
+  kind?: 'default' | 'plan_review';
+  review?: PendingBuildReview;
+  targetStack?: TargetStack;
+  stackReason?: string;
+  specialists?: SpecialistBadge[];
+  validation?: BuildValidationSummary;
+}
+
+export interface ProjectVersion {
+  id: string;
+  number: number;
+  label: string;
+  timestamp: number;
+  files: ProjectFileMap;
+  changedFiles: string[];
+}
+
+export interface BuilderProject {
+  id: string;
+  ownerId?: string;
+  name: string;
+  description: string;
+  createdAt: number;
+  updatedAt: number;
+  files: ProjectFileMap;
+  messages: ChatMessage[];
+  versions: ProjectVersion[];
+  activeVersionId: string;
+  lastModelId?: string;
+  publishedSlug?: string;
+  customDomain?: string;
+  stack?: TargetStack;
+}
+
+export type ViewportMode = 'desktop' | 'tablet' | 'mobile';
+export type WorkspaceTab = 'preview' | 'code';
+
+export interface StreamUsageStats {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  estimatedUsage: boolean;
+}
+
+export interface StreamBuildEvent {
+  type: 'orchestration' | 'status' | 'delta' | 'file_start' | 'file_end' | 'done' | 'error';
+  message?: string;
+  text?: string;
+  path?: string;
+  summary?: string;
+  title?: string;
+  files?: ProjectFileMap;
+  changedFiles?: string[];
+  suggestions?: string[];
+  targetStack?: TargetStack;
+  stackReason?: string;
+  specialists?: SpecialistBadge[];
+  planSteps?: string[];
+  validation?: BuildValidationSummary;
+  providerId?: 'bankai' | 'gemini';
+  modelId?: string;
+  latencyMs?: number;
+  usage?: StreamUsageStats;
+  error?: string;
+}
+
+// --- SaaS Platform Entities ---
+export type UserRole = 'super_admin' | 'admin' | 'premium' | 'pro' | 'free';
+export type UserStatus = 'active' | 'inactive' | 'suspended';
+export type PlanTier = 'free' | 'pro' | 'premium';
+
+export interface UserProfile {
+  uid: string;
+  displayName: string;
+  photoUrl?: string;
+  email?: string;
+  phone?: string;
+  role: UserRole;
+  status: UserStatus;
+  planId: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface RoleDefinition {
+  id: string;
+  name: string;
+  description: string;
+  permissions: string[];
+  updatedAt: number;
+}
+
+export interface SubscriptionPlan {
+  id: string;
+  name: string;
+  description?: string;
+  priceMonthlyUsd: number;
+  monthlyCredits: number;
+  maxProjects: number;
+  minRole: PlanTier;
+  active: boolean;
+  updatedAt: number;
+}
+
+export interface AiProvider {
+  id: string;
+  name: string;
+  baseUrl: string;
+  enabled: boolean;
+  isPrimary: boolean;
+  updatedAt: number;
+}
+
+export interface AiModel {
+  id: string;
+  modelId: string;
+  providerId: string;
+  displayName: string;
+  description?: string;
+  enabled: boolean;
+  isDefault: boolean;
+  creditCostPerRequest: number;
+  creditPer1kTokens: number;
+  minTier: PlanTier;
+  maxTokens: number;
+  updatedAt: number;
+}
+
+export interface ApiConfiguration {
+  id: string;
+  providerId: string;
+  baseUrl: string;
+  defaultModelId: string;
+  streamingEnabled: boolean;
+  retryAttempts: number;
+  timeoutMs: number;
+  lastTestStatus: 'untested' | 'ok' | 'error';
+  lastTestMessage?: string;
+  lastTestLatencyMs?: number;
+  updatedAt: number;
+}
+
 export interface CreditBalance {
-  userId?: string;
+  userId: string;
   balance: number;
-  totalGranted?: number;
-  totalUsed?: number;
-  updatedAt?: number;
+  totalGranted: number;
+  totalSpent: number;
+  updatedAt: number;
+}
+
+export interface CreditTransaction {
+  id: string;
+  userId: string;
+  type: 'grant' | 'deduct' | 'usage' | 'refund' | 'plan_bonus' | 'topup';
+  amount: number;
+  balanceAfter: number;
+  requestId?: string;
+  modelId?: string;
+  note: string;
+  actorId: string;
+  createdAt: number;
+}
+
+export interface AiUsageLog {
+  id: string;
+  userId: string;
+  projectId?: string;
+  providerId: string;
+  modelId: string;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  creditsCharged: number;
+  latencyMs: number;
+  status: 'success' | 'error';
+  errorMessage?: string;
+  createdAt: number;
+}
+
+export interface ActivityLog {
+  id: string;
+  actorId: string;
+  actorEmail?: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  details: string;
+  createdAt: number;
+}
+
+export interface SystemSettings {
+  platformName: string;
+  allowRegistration: boolean;
+  maintenanceMode: boolean;
+  defaultPlanId: string;
+  welcomeCredits: number;
+  rateLimitPerMinute: number;
+  supportWhatsapp?: string;
+  supportHours?: string;
+  updatedAt: number;
+}
+
+export interface GatewayStatusResponse {
+  bankaiKeyConfigured: boolean;
+  bankaiBaseUrl: string;
+  geminiKeyConfigured: boolean;
+  supportedProviders: Array<{
+    id: string;
+    name: string;
+    configured: boolean;
+    baseUrl: string;
+  }>;
+}
+
+export interface PublishedSite {
+  slug: string;
+  projectId: string;
+  ownerId: string;
+  title: string;
+  html: string;
+  versionNumber: number;
+  customDomain?: string;
+  publishedAt: number;
+  updatedAt: number;
+}
+
+export interface CustomDomainRecord {
+  domain: string;
+  slug: string;
+  projectId: string;
+  ownerId: string;
+  verificationToken: string;
+  status: 'pending' | 'verified';
+  verifiedAt?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DomainVerifyResponse {
+  domain: string;
+  targetHost: string;
+  expectedTxt: string;
+  cnameMatched: boolean;
+  txtMatched: boolean;
+  verified: boolean;
+  foundCname: string[];
+  foundTxt: string[];
+  message: string;
+}
+
+export interface CreditPackage {
+  id: string;
+  name: string;
+  description?: string;
+  credits: number;
+  bonusCredits: number;
+  priceIdr: number;
+  popular: boolean;
+  active: boolean;
+  sortOrder: number;
+  updatedAt: number;
+}
+
+export interface PaymentConfiguration {
+  id: string;
+  provider: string;
+  baseUrl: string;
+  merchantName: string;
+  enabled: boolean;
+  qrExpiryMinutes: number;
+  defaultMode: string;
+  lastTestStatus: 'untested' | 'ok' | 'error';
+  lastTestMessage?: string;
+  updatedAt: number;
+}
+
+export interface PaymentOrder {
+  id: string;
+  userId: string;
+  userName: string;
+  orderType: 'subscription' | 'credit_topup';
+  targetId: string;
+  targetName: string;
+  amountIdr: number;
+  creditsToGrant: number;
+  targetRole?: PlanTier;
+  paymentMethod: 'qris';
+  provider: string;
+  providerTxId?: string;
+  qrString?: string;
+  qrImageUrl?: string;
+  checkoutUrl?: string;
+  status: 'pending' | 'paid' | 'expired' | 'failed';
+  fulfilled: boolean;
+  expiresAt: number;
+  paidAt?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AdminPaymentConfigStatus {
+  provider: string;
+  baseUrl: string;
+  merchantName: string;
+  qrExpiryMinutes: number;
+  apiKeyConfigured: boolean;
+  apiKeyMasked: string;
+  apiKeySource: 'runtime' | 'env' | 'none';
+  webhookSecretConfigured: boolean;
+  webhookSecretMasked: string;
+  webhookSecretSource: 'runtime' | 'env' | 'none';
+  webhookUrl: string;
+  updatedAt: number;
+}
+
+export type PlaygroundPresetId = 'santai' | 'coding' | 'konten' | 'riset';
+
+export interface PlaygroundMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  timestamp: number;
+  attachment?: ChatAttachment;
+  providerId?: string;
+  modelId?: string;
+  latencyMs?: number;
+  totalTokens?: number;
+  creditsUsed?: number;
+  status?: 'streaming' | 'done' | 'error';
+}
+
+export interface PlaygroundThread {
+  id: string;
+  title: string;
+  preset: PlaygroundPresetId;
+  systemPrompt: string;
+  temperature: number;
+  messages: PlaygroundMessage[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface StreamChatEvent {
+  type: 'delta' | 'done' | 'error';
+  text?: string;
+  providerId?: 'bankai' | 'gemini';
+  modelId?: string;
+  latencyMs?: number;
+  usage?: StreamUsageStats;
+  error?: string;
 }
 
 export type LegalSection = 'terms' | 'privacy' | 'refund' | 'security';
 
+export type AppView =
+  | 'home'
+  | 'builder'
+  | 'playground'
+  | 'user_dashboard'
+  | 'admin_dashboard'
+  | 'legal';
+
+export const TIER_RANK: Record<string, number> = {
+  free: 0,
+  pro: 1,
+  premium: 2,
+  admin: 3,
+  super_admin: 4,
+};
+
+export function canUserAccessModel(userRole: UserRole, minTier: PlanTier): boolean {
+  return (TIER_RANK[userRole] ?? 0) >= (TIER_RANK[minTier] ?? 0);
+}
+
+export function calculateCreditCost(model: AiModel, totalTokens: number): number {
+  const tokenCost = (Math.max(0, totalTokens) / 1000) * Math.max(0, model.creditPer1kTokens);
+  const raw = Math.max(0, model.creditCostPerRequest) + tokenCost;
+  return Math.max(0.1, Math.round(raw * 100) / 100);
+}
+
+export function getPlanPriceIdr(plan: Pick<SubscriptionPlan, 'id' | 'priceMonthlyUsd'>): number {
+  const raw = Number(plan.priceMonthlyUsd ?? 0);
+  if (raw <= 0) return 0;
+  // Convert legacy bootstrap USD values (19 / 49) into IDR display if not yet updated by admin
+  if (plan.id === 'pro' && raw === 19) return 299000;
+  if (plan.id === 'premium' && raw === 49) return 799000;
+  return raw;
+}
+
+export function formatRupiah(amount: number): string {
+  return new Intl.NumberFormat('id-ID', {
+    style: 'currency',
+    currency: 'IDR',
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0,
+  }).format(Math.max(0, Number(amount) || 0));
+}
+
 export const DEFAULT_SUPPORT_WHATSAPP = '08212465484';
-export const DEFAULT_SUPPORT_HOURS = 'Senin – Minggu, 09.00 – 21.00 WIB';
+export const DEFAULT_SUPPORT_HOURS = 'Senin–Minggu, 09.00–21.00 WIB';
 
-export function normalizeWhatsappNumber(raw: string): string {
-  const digits = (raw || '').replace(/\D+/g, '');
+export function normalizeWhatsappNumber(raw?: string): string {
+  const digits = String(raw || '').replace(/[^\d]/g, '');
   if (!digits) return '';
-  if (digits.startsWith('62')) return digits;
   if (digits.startsWith('0')) return `62${digits.slice(1)}`;
-  return `62${digits}`;
+  if (digits.startsWith('8')) return `62${digits}`;
+  return digits;
 }
 
-export function formatWhatsappDisplay(raw: string): string {
+export function formatWhatsappDisplay(raw?: string): string {
   const normalized = normalizeWhatsappNumber(raw);
-  if (!normalized || normalized.length < 9) return '';
-  const local = normalized.startsWith('62') ? normalized.slice(2) : normalized;
-  const p1 = local.slice(0, 3);
-  const p2 = local.slice(3, 7);
-  const p3 = local.slice(7);
-  return `+62 ${[p1, p2, p3].filter(Boolean).join('-')}`;
-}
-
-export function buildWhatsappUrl(raw: string, message?: string): string | null {
-  const normalized = normalizeWhatsappNumber(raw);
-  if (!normalized || normalized.length < 9) return null;
-  const base = `https://wa.me/${normalized}`;
-  if (message && message.trim()) {
-    return `${base}?text=${encodeURIComponent(message.trim())}`;
+  if (!normalized) return '';
+  if (normalized.startsWith('62') && normalized.length >= 10) {
+    const rest = normalized.slice(2);
+    const p1 = rest.slice(0, 3);
+    const p2 = rest.slice(3, 7);
+    const p3 = rest.slice(7);
+    return `+62 ${[p1, p2, p3].filter(Boolean).join('-')}`;
   }
-  return base;
+  return `+${normalized}`;
 }
 
+export function buildWhatsappUrl(raw?: string, message?: string): string | null {
+  const normalized = normalizeWhatsappNumber(raw);
+  if (normalized.length < 9 || normalized.length > 16) return null;
+  const text = (message || 'Halo CS NgeeVibe, saya butuh bantuan.').trim();
+  return `https://wa.me/${normalized}?text=${encodeURIComponent(text)}`;
+}

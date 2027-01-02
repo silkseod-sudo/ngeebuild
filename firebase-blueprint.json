@@ -76,7 +76,7 @@
       "properties": {
         "id": { "type": "string", "maxLength": 64 },
         "name": { "type": "string", "maxLength": 80 },
-        "baseUrl": { "type": "string", "maxLength": 2048 },
+        "baseUrl": { "type": "string", "maxLength": 240 },
         "enabled": { "type": "boolean" },
         "isPrimary": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -92,7 +92,7 @@
         "modelId": { "type": "string", "maxLength": 128 },
         "providerId": { "type": "string", "maxLength": 64 },
         "displayName": { "type": "string", "maxLength": 100 },
-        "description": { "type": "string", "maxLength": 1024 },
+        "description": { "type": "string", "maxLength": 300 },
         "enabled": { "type": "boolean" },
         "isDefault": { "type": "boolean" },
         "creditCostPerRequest": { "type": "number" },
@@ -110,7 +110,7 @@
       "properties": {
         "id": { "type": "string", "maxLength": 64 },
         "providerId": { "type": "string", "maxLength": 64 },
-        "baseUrl": { "type": "string", "maxLength": 2048 },
+        "baseUrl": { "type": "string", "maxLength": 240 },
         "defaultModelId": { "type": "string", "maxLength": 128 },
         "streamingEnabled": { "type": "boolean" },
         "retryAttempts": { "type": "number" },
@@ -299,7 +299,7 @@
       "properties": {
         "id": { "type": "string", "maxLength": 64 },
         "name": { "type": "string", "maxLength": 64 },
-        "description": { "type": "string", "maxLength": 1024 },
+        "description": { "type": "string", "maxLength": 240 },
         "credits": { "type": "number" },
         "bonusCredits": { "type": "number" },
         "priceIdr": { "type": "number" },
@@ -317,7 +317,7 @@
       "properties": {
         "id": { "type": "string", "maxLength": 64 },
         "provider": { "type": "string", "maxLength": 32 },
-        "baseUrl": { "type": "string", "maxLength": 2048 },
+        "baseUrl": { "type": "string", "maxLength": 240 },
         "merchantName": { "type": "string", "maxLength": 100 },
         "enabled": { "type": "boolean" },
         "qrExpiryMinutes": { "type": "number" },
@@ -356,85 +356,6 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "userId", "userName", "orderType", "targetId", "targetName", "amountIdr", "creditsToGrant", "paymentMethod", "provider", "status", "fulfilled", "expiresAt", "createdAt", "updatedAt"]
-    },
-    "Admin3DAsset": {
-      "title": "Admin3DAsset",
-      "description": "Admin managed 3D asset record.",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "maxLength": 128 },
-        "name": { "type": "string", "maxLength": 120 },
-        "description": { "type": "string", "maxLength": 500 },
-        "category": { "type": "string", "enum": ["character", "vehicle", "environment", "prop", "weapon", "architecture"] },
-        "source": { "type": "string", "maxLength": 120 },
-        "license": { "type": "string", "maxLength": 80 },
-        "attribution": { "type": "string", "maxLength": 200 },
-        "format": { "type": "string", "enum": ["glb", "gltf", "fbx", "obj", "zip"] },
-        "fileSize": { "type": "number" },
-        "fileUrl": { "type": "string", "maxLength": 500 },
-        "thumbnailUrl": { "type": "string", "maxLength": 500 },
-        "tags": { "type": "array" },
-        "validationStatus": { "type": "string", "enum": ["pending", "processing", "valid", "warning", "failed", "validated"] },
-        "validationMessage": { "type": "string", "maxLength": 500 },
-        "validationSummary": { "type": "object" },
-        "extractedFilesCount": { "type": "number" },
-        "sha256": { "type": "string", "maxLength": 64 },
-        "importId": { "type": "string", "maxLength": 128 },
-        "relativePath": { "type": "string", "maxLength": 300 },
-        "assetKind": { "type": "string", "enum": ["model", "character", "animation", "vehicle", "architecture", "environment", "weapon", "prop", "texture", "material"] },
-        "animationOnly": { "type": "boolean" },
-        "linkedTextureUrls": { "type": "array" },
-        "linkedMaterialUrls": { "type": "array" },
-        "skeletonStandard": { "type": "string", "maxLength": 64 },
-        "licenseApproved": { "type": "boolean" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "name", "category", "format", "fileSize", "fileUrl", "validationStatus", "createdAt", "updatedAt"]
-    },
-    "AssetImportHistory": {
-      "title": "AssetImportHistory",
-      "description": "Audit log for bulk GitHub and ZIP 3D asset imports.",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "maxLength": 128 },
-        "sourceType": { "type": "string", "enum": ["github", "zip"] },
-        "sourceUrl": { "type": "string", "maxLength": 500 },
-        "repositoryName": { "type": "string", "maxLength": 160 },
-        "branch": { "type": "string", "maxLength": 80 },
-        "commitSha": { "type": "string", "maxLength": 64 },
-        "license": { "type": "string", "maxLength": 80 },
-        "attribution": { "type": "string", "maxLength": 200 },
-        "status": { "type": "string", "enum": ["completed", "partial", "failed"] },
-        "actorId": { "type": "string", "maxLength": 128 },
-        "registeredModels": { "type": "number" },
-        "registeredTextures": { "type": "number" },
-        "skippedDuplicates": { "type": "number" },
-        "failedFiles": { "type": "number" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "sourceType", "sourceUrl", "repositoryName", "status", "actorId", "createdAt", "updatedAt"]
-    },
-    "AssetTextureRecord": {
-      "title": "AssetTextureRecord",
-      "description": "Indexed texture metadata linked to imported 3D models.",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "maxLength": 128 },
-        "importId": { "type": "string", "maxLength": 128 },
-        "name": { "type": "string", "maxLength": 120 },
-        "relativePath": { "type": "string", "maxLength": 300 },
-        "fileUrl": { "type": "string", "maxLength": 500 },
-        "format": { "type": "string", "maxLength": 16 },
-        "fileSize": { "type": "number" },
-        "sha256": { "type": "string", "maxLength": 64 },
-        "textureRole": { "type": "string", "maxLength": 32 },
-        "license": { "type": "string", "maxLength": 80 },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "importId", "name", "fileUrl", "format", "fileSize", "sha256", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -459,9 +380,6 @@
     "/system_settings/{settingId}": { "schema": { "$ref": "#/entities/SystemSettings" }, "description": "Global system settings." },
     "/credit_packages/{packageId}": { "schema": { "$ref": "#/entities/CreditPackage" }, "description": "Credit top-up packages priced in IDR." },
     "/payment_configurations/{configId}": { "schema": { "$ref": "#/entities/PaymentConfiguration" }, "description": "Non-secret QRIS payment gateway settings." },
-    "/payment_orders/{orderId}": { "schema": { "$ref": "#/entities/PaymentOrder" }, "description": "QRIS payment invoices for subscriptions and top-ups." },
-    "/admin_3d_assets/{assetId}": { "schema": { "$ref": "#/entities/Admin3DAsset" }, "description": "Admin managed 3D assets." },
-    "/asset_imports/{importId}": { "schema": { "$ref": "#/entities/AssetImportHistory" }, "description": "Bulk 3D asset import history." },
-    "/asset_textures/{textureId}": { "schema": { "$ref": "#/entities/AssetTextureRecord" }, "description": "Indexed texture library records." }
+    "/payment_orders/{orderId}": { "schema": { "$ref": "#/entities/PaymentOrder" }, "description": "QRIS payment invoices for subscriptions and top-ups." }
   }
 }

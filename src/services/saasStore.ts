@@ -6,7 +6,6 @@ import {
   getDoc,
   getDocs,
   limit,
-  orderBy,
   query,
   runTransaction,
   serverTimestamp,
@@ -18,13 +17,10 @@ import {
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import type {
   ActivityLog,
-  Admin3DAsset,
   AiModel,
   AiProvider,
   AiUsageLog,
   ApiConfiguration,
-  BulkImportHistoryRecord,
-  BulkTextureRecord,
   BuilderProject,
   CreditBalance,
   CreditPackage,
@@ -47,25 +43,6 @@ import {
   DEFAULT_SUPPORT_HOURS,
   DEFAULT_SUPPORT_WHATSAPP,
 } from '../types';
-import {
-  formatFirestoreActionError,
-  getUtf8ByteLength,
-  isValidCustomDomain,
-  isValidPublishSlug,
-  MAX_PUBLISH_BYTES,
-  normalizeCustomDomain,
-  slugifyProjectName,
-} from '../utils/publishUtils';
-
-export {
-  formatFirestoreActionError,
-  getUtf8ByteLength,
-  isValidCustomDomain,
-  isValidPublishSlug,
-  MAX_PUBLISH_BYTES,
-  normalizeCustomDomain,
-  slugifyProjectName,
-};
 
 export const BOOTSTRAP_SUPER_ADMIN_EMAIL = 'ezzaheni@gmail.com';
 
@@ -681,6 +658,20 @@ export async function syncProjectToFirestore(
 }
 
 // --- Published Live Sites ---
+export function slugifyProjectName(name: string): string {
+  const cleaned = name
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  if (cleaned.length >= 3) return cleaned;
+  return `${cleaned || 'app'}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+export function isValidPublishSlug(slug: string): boolean {
+  return slug.length >= 3 && slug.length <= 64 && /^[a-z0-9][a-z0-9-]*[a-z0-9]$/.test(slug);
+}
 
 export async function fetchPublishedSite(slug: string): Promise<PublishedSite | null> {
   const clean = slug.trim().toLowerCase();
@@ -719,39 +710,21 @@ export async function publishProjectSite(params: {
   if (!params.html.trim()) {
     throw new Error('Tidak ada HTML yang dapat dipublikasikan.');
   }
-  if (getUtf8ByteLength(params.html) > MAX_PUBLISH_BYTES) {
+  if (params.html.length > 395_000) {
     throw new Error('Ukuran hasil build melebihi batas publikasi (395 KB).');
   }
 
   const siteRef = doc(db, 'published_sites', cleanSlug);
-  const title = (params.project.name || '').trim().slice(0, 120) || 'Published App';
+  const existing = await getDoc(siteRef);
+
+  if (existing.exists() && existing.data().ownerId !== params.ownerId) {
+    throw new Error(`URL "/sites/${cleanSlug}" sudah dipakai pengguna lain. Silakan pilih slug lain.`);
+  }
+
+  const title = (params.project.name || 'Published App').trim().slice(0, 120);
   const versionNumber = Math.max(1, params.project.versions.length);
-  const prevSlug = params.previousSlug?.trim().toLowerCase();
 
   try {
-    const existing = await getDoc(siteRef);
-
-    if (existing.exists() && existing.data().ownerId !== params.ownerId) {
-      throw new Error(`URL "/sites/${cleanSlug}" sudah dipakai pengguna lain. Silakan pilih slug lain.`);
-    }
-
-    let carriedCustomDomain: string | undefined =
-      existing.exists() && typeof existing.data().customDomain === 'string' && existing.data().customDomain
-        ? String(existing.data().customDomain)
-        : undefined;
-
-    if (!carriedCustomDomain && prevSlug && prevSlug !== cleanSlug && isValidPublishSlug(prevSlug)) {
-      const prevSnap = await getDoc(doc(db, 'published_sites', prevSlug)).catch(() => null);
-      if (
-        prevSnap?.exists() &&
-        prevSnap.data().ownerId === params.ownerId &&
-        typeof prevSnap.data().customDomain === 'string' &&
-        prevSnap.data().customDomain
-      ) {
-        carriedCustomDomain = String(prevSnap.data().customDomain);
-      }
-    }
-
     // Ensure project record exists in Firestore before updating publishedSlug
     await syncProjectToFirestore(params.ownerId, {
       ...params.project,
@@ -764,7 +737,6 @@ export async function publishProjectSite(params: {
         html: params.html,
         projectId: params.project.id,
         versionNumber,
-        ...(carriedCustomDomain ? { customDomain: carriedCustomDomain } : {}),
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -775,27 +747,15 @@ export async function publishProjectSite(params: {
         title,
         html: params.html,
         versionNumber,
-        ...(carriedCustomDomain ? { customDomain: carriedCustomDomain } : {}),
         publishedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     }
 
-    // Migrate custom domain pointer and clean up old published record if user renamed slug
-    if (prevSlug && prevSlug !== cleanSlug && isValidPublishSlug(prevSlug)) {
+    // If user renamed their slug, remove the old published record if they own it
+    if (params.previousSlug && params.previousSlug !== cleanSlug && isValidPublishSlug(params.previousSlug)) {
       try {
-        if (carriedCustomDomain && isValidCustomDomain(carriedCustomDomain)) {
-          const domRef = doc(db, 'custom_domains', normalizeCustomDomain(carriedCustomDomain));
-          const domSnap = await getDoc(domRef);
-          if (domSnap.exists() && domSnap.data().ownerId === params.ownerId) {
-            await updateDoc(domRef, {
-              slug: cleanSlug,
-              projectId: params.project.id,
-              updatedAt: serverTimestamp(),
-            });
-          }
-        }
-        const oldRef = doc(db, 'published_sites', prevSlug);
+        const oldRef = doc(db, 'published_sites', params.previousSlug);
         const oldSnap = await getDoc(oldRef);
         if (oldSnap.exists() && oldSnap.data().ownerId === params.ownerId) {
           await deleteDoc(oldRef);
@@ -812,14 +772,10 @@ export async function publishProjectSite(params: {
       title,
       html: params.html,
       versionNumber,
-      customDomain: carriedCustomDomain,
       publishedAt: existing.exists() ? toMillis(existing.data().publishedAt) : Date.now(),
       updatedAt: Date.now(),
     };
   } catch (err) {
-    if (err instanceof Error && err.message.startsWith('URL "/sites/')) {
-      throw err;
-    }
     handleFirestoreError(err, OperationType.WRITE, `published_sites/${cleanSlug}`);
   }
 }
@@ -843,6 +799,24 @@ export async function unpublishProjectSite(projectId: string, slug: string): Pro
 }
 
 // --- Custom Domains ---
+export function normalizeCustomDomain(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/\/.*$/, '')
+    .replace(/:\d+$/, '')
+    .replace(/\.$/, '');
+}
+
+export function isValidCustomDomain(domain: string): boolean {
+  const clean = normalizeCustomDomain(domain);
+  if (clean.length < 4 || clean.length > 120) return false;
+  if (clean === 'localhost' || clean.endsWith('.local') || /^\d+\.\d+\.\d+\.\d+$/.test(clean)) {
+    return false;
+  }
+  return /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/.test(clean);
+}
 
 function generateVerificationToken(): string {
   const bytes = new Uint8Array(12);
@@ -919,18 +893,17 @@ export async function saveCustomDomain(params: {
   }
 
   const domainRef = doc(db, 'custom_domains', cleanDomain);
+  const existing = await getDoc(domainRef);
+  if (existing.exists() && existing.data().ownerId !== params.ownerId) {
+    throw new Error(`Domain "${cleanDomain}" sudah terhubung ke akun lain.`);
+  }
+
+  const verificationToken =
+    existing.exists() && typeof existing.data().verificationToken === 'string'
+      ? existing.data().verificationToken
+      : generateVerificationToken();
 
   try {
-    const existing = await getDoc(domainRef);
-    if (existing.exists() && existing.data().ownerId !== params.ownerId) {
-      throw new Error(`Domain "${cleanDomain}" sudah terhubung ke akun lain.`);
-    }
-
-    const verificationToken =
-      existing.exists() && typeof existing.data().verificationToken === 'string'
-        ? existing.data().verificationToken
-        : generateVerificationToken();
-
     if (existing.exists()) {
       await updateDoc(domainRef, {
         slug: cleanSlug,
@@ -989,9 +962,6 @@ export async function saveCustomDomain(params: {
       updatedAt: Date.now(),
     };
   } catch (err) {
-    if (err instanceof Error && err.message.startsWith('Domain "')) {
-      throw err;
-    }
     handleFirestoreError(err, OperationType.WRITE, `custom_domains/${cleanDomain}`);
   }
 }
@@ -1757,315 +1727,5 @@ export async function adminFulfillPaymentOrder(
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `payment_orders/${order.id}`);
     return { alreadyFulfilled: false };
-  }
-}
-
-// --- Admin 3D Asset Library Store ---
-export async function fetchAdmin3DAssets(): Promise<Admin3DAsset[]> {
-  try {
-    const q = query(collection(db, 'admin_3d_assets'), orderBy('createdAt', 'desc'), limit(200));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: data.id || d.id,
-        name: data.name || '',
-        description: data.description || '',
-        category: data.category || 'prop',
-        source: data.source || '',
-        license: data.license || '',
-        attribution: data.attribution || '',
-        format: data.format || 'glb',
-        fileSize: Number(data.fileSize) || 0,
-        fileUrl: data.fileUrl || '',
-        thumbnailUrl: data.thumbnailUrl || '',
-        tags: Array.isArray(data.tags) ? data.tags : [],
-        validationStatus: data.validationStatus || 'pending',
-        validationMessage: data.validationMessage || '',
-        ...(data.validationSummary && typeof data.validationSummary === 'object'
-          ? { validationSummary: data.validationSummary }
-          : {}),
-        extractedFilesCount: Number(data.extractedFilesCount) || 1,
-        ...(typeof data.sha256 === 'string' && data.sha256 ? { sha256: data.sha256 } : {}),
-        ...(typeof data.importId === 'string' && data.importId ? { importId: data.importId } : {}),
-        ...(typeof data.relativePath === 'string' && data.relativePath ? { relativePath: data.relativePath } : {}),
-        ...(typeof data.assetKind === 'string' && data.assetKind
-          ? { assetKind: data.assetKind as Admin3DAsset['assetKind'] }
-          : {}),
-        ...(typeof data.animationOnly === 'boolean' ? { animationOnly: data.animationOnly } : {}),
-        ...(Array.isArray(data.linkedTextureUrls) ? { linkedTextureUrls: data.linkedTextureUrls } : {}),
-        ...(Array.isArray(data.linkedMaterialUrls) ? { linkedMaterialUrls: data.linkedMaterialUrls } : {}),
-        ...(typeof data.skeletonStandard === 'string' && data.skeletonStandard
-          ? { skeletonStandard: data.skeletonStandard }
-          : {}),
-        ...(typeof data.licenseApproved === 'boolean' ? { licenseApproved: data.licenseApproved } : {}),
-        createdAt: toMillis(data.createdAt),
-        updatedAt: toMillis(data.updatedAt),
-      };
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'admin_3d_assets');
-    return [];
-  }
-}
-
-export async function adminSave3DAsset(
-  actor: UserProfile,
-  asset: Partial<Pick<Admin3DAsset, 'id'>> & Omit<Admin3DAsset, 'id' | 'createdAt' | 'updatedAt'>
-): Promise<string> {
-  try {
-    const assetId = asset.id || `asset_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    const ref = doc(db, 'admin_3d_assets', assetId);
-    const now = serverTimestamp();
-    const summarySrc = asset.validationSummary;
-    const validationSummary = summarySrc
-      ? {
-          meshCount: Math.max(0, Number(summarySrc.meshCount) || 0),
-          vertexCount: Math.max(0, Number(summarySrc.vertexCount) || 0),
-          polygonCount: Math.max(0, Number(summarySrc.polygonCount) || 0),
-          materialCount: Math.max(0, Number(summarySrc.materialCount) || 0),
-          textureCount: Math.max(0, Number(summarySrc.textureCount) || 0),
-          hasSkeleton: Boolean(summarySrc.hasSkeleton),
-          jointCount: Math.max(0, Number(summarySrc.jointCount) || 0),
-          animationClips: Array.isArray(summarySrc.animationClips)
-            ? summarySrc.animationClips.slice(0, 50).map((c) => String(c).slice(0, 80))
-            : [],
-          boundingBoxSize: Array.isArray(summarySrc.boundingBoxSize) && summarySrc.boundingBoxSize.length === 3
-            ? summarySrc.boundingBoxSize.map((n) => Number(n) || 0)
-            : null,
-          warningsCount: Math.max(0, Number(summarySrc.warningsCount) || 0),
-          errorsCount: Math.max(0, Number(summarySrc.errorsCount) || 0),
-          missingDependenciesCount: Math.max(0, Number(summarySrc.missingDependenciesCount) || 0),
-          validatedAt: Math.max(0, Number(summarySrc.validatedAt) || Date.now()),
-        }
-      : undefined;
-
-    const payload: Record<string, unknown> = {
-      id: assetId,
-      name: asset.name.trim().slice(0, 120),
-      description: (asset.description || '').trim().slice(0, 500),
-      category: asset.category,
-      source: (asset.source || '').trim().slice(0, 120),
-      license: (asset.license || 'CC0 / Public Domain').trim().slice(0, 80),
-      attribution: (asset.attribution || '').trim().slice(0, 200),
-      format: asset.format,
-      fileSize: Math.max(0, Number(asset.fileSize) || 0),
-      fileUrl: asset.fileUrl.trim().slice(0, 500),
-      thumbnailUrl: (asset.thumbnailUrl || '').trim().slice(0, 500),
-      tags: Array.isArray(asset.tags)
-        ? asset.tags.map((t) => t.trim()).filter(Boolean).slice(0, 20)
-        : [],
-      // Default to 'pending' (never mark 'valid' blindly on save!)
-      validationStatus: asset.validationStatus || 'pending',
-      validationMessage: (asset.validationMessage || 'Menunggu proses validasi model 3D.').trim().slice(0, 500),
-      extractedFilesCount: Math.max(1, Number(asset.extractedFilesCount) || 1),
-      updatedAt: now,
-    };
-    if (validationSummary) {
-      payload.validationSummary = validationSummary;
-    }
-    if (typeof asset.sha256 === 'string' && asset.sha256.trim()) {
-      payload.sha256 = asset.sha256.trim().slice(0, 64);
-    }
-    if (typeof asset.importId === 'string' && asset.importId.trim()) {
-      payload.importId = asset.importId.trim().slice(0, 128);
-    }
-    if (typeof asset.relativePath === 'string' && asset.relativePath.trim()) {
-      payload.relativePath = asset.relativePath.trim().slice(0, 300);
-    }
-    const allowedAssetKinds = new Set([
-      'model', 'character', 'animation', 'vehicle', 'architecture',
-      'environment', 'weapon', 'prop', 'texture', 'material',
-    ]);
-    if (asset.assetKind && allowedAssetKinds.has(asset.assetKind)) {
-      payload.assetKind = asset.assetKind;
-    }
-    if (typeof asset.animationOnly === 'boolean') {
-      payload.animationOnly = asset.animationOnly;
-    }
-    if (Array.isArray(asset.linkedTextureUrls)) {
-      payload.linkedTextureUrls = asset.linkedTextureUrls
-        .map((u) => String(u).trim().slice(0, 500))
-        .filter(Boolean)
-        .slice(0, 30);
-    }
-    if (Array.isArray(asset.linkedMaterialUrls)) {
-      payload.linkedMaterialUrls = asset.linkedMaterialUrls
-        .map((u) => String(u).trim().slice(0, 500))
-        .filter(Boolean)
-        .slice(0, 10);
-    }
-    if (typeof asset.skeletonStandard === 'string' && asset.skeletonStandard.trim()) {
-      payload.skeletonStandard = asset.skeletonStandard.trim().slice(0, 64);
-    }
-    if (typeof asset.licenseApproved === 'boolean') {
-      payload.licenseApproved = asset.licenseApproved;
-    }
-
-    const snap = await getDoc(ref);
-    if (!snap.exists()) {
-      await setDoc(ref, { ...payload, createdAt: now });
-      await logAdminActivity(actor, '3d_asset.create', 'admin_3d_assets', assetId, `Menambah asset 3D "${asset.name}" (${asset.category})`);
-    } else {
-      await updateDoc(ref, payload);
-      await logAdminActivity(actor, '3d_asset.update', 'admin_3d_assets', assetId, `Memperbarui asset 3D "${asset.name}"`);
-    }
-    return assetId;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'admin_3d_assets');
-    throw err;
-  }
-}
-
-export async function adminDelete3DAsset(actor: UserProfile, assetId: string): Promise<void> {
-  try {
-    const ref = doc(db, 'admin_3d_assets', assetId);
-    await deleteDoc(ref);
-    await logAdminActivity(actor, '3d_asset.delete', 'admin_3d_assets', assetId, `Menghapus asset 3D ${assetId}`);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, `admin_3d_assets/${assetId}`);
-    throw err;
-  }
-}
-
-export async function fetchAssetImportHistory(): Promise<BulkImportHistoryRecord[]> {
-  try {
-    const q = query(collection(db, 'asset_imports'), orderBy('createdAt', 'desc'), limit(50));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => {
-      const data = d.data();
-      const registeredModels = Math.max(0, Number(data.registeredModels) || 0);
-      const registeredTextures = Math.max(0, Number(data.registeredTextures) || 0);
-      const skippedDuplicates = Math.max(0, Number(data.skippedDuplicates) || 0);
-      const failedFiles = Math.max(0, Number(data.failedFiles) || 0);
-      return {
-        id: data.id || d.id,
-        sourceType: data.sourceType === 'zip' ? 'zip' : 'github',
-        sourceUrl: String(data.sourceUrl || ''),
-        repositoryName: String(data.repositoryName || ''),
-        branch: String(data.branch || ''),
-        commitSha: String(data.commitSha || ''),
-        license: String(data.license || ''),
-        attribution: String(data.attribution || ''),
-        status: data.status === 'partial' || data.status === 'failed' ? data.status : 'completed',
-        actorId: String(data.actorId || ''),
-        actorEmail: '',
-        stats: {
-          totalFilesInArchive: 0,
-          scannedSupportedFiles: registeredModels + registeredTextures + skippedDuplicates + failedFiles,
-          registeredModels,
-          registeredCharacters: 0,
-          registeredAnimations: 0,
-          registeredVehicles: 0,
-          registeredEnvironments: 0,
-          registeredProps: 0,
-          registeredTextures,
-          registeredMaterials: 0,
-          skippedDuplicates,
-          failedFiles,
-          linkedTexturePairs: 0,
-          totalBytesStored: 0,
-        },
-        warnings: [],
-        errors: [],
-        failedFileDetails: [],
-        durationMs: 0,
-        createdAt: toMillis(data.createdAt),
-        updatedAt: toMillis(data.updatedAt),
-      };
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'asset_imports');
-    return [];
-  }
-}
-
-export async function saveAssetImportHistory(
-  actor: UserProfile,
-  record: BulkImportHistoryRecord
-): Promise<void> {
-  try {
-    const id = record.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
-    const ref = doc(db, 'asset_imports', id);
-    const now = serverTimestamp();
-    const payload = {
-      id,
-      sourceType: record.sourceType === 'zip' ? 'zip' : 'github',
-      sourceUrl: (record.sourceUrl || 'upload://zip').trim().slice(0, 500),
-      repositoryName: (record.repositoryName || 'unknown').trim().slice(0, 160),
-      branch: (record.branch || '').trim().slice(0, 80),
-      commitSha: (record.commitSha || '').trim().slice(0, 64),
-      license: (record.license || '').trim().slice(0, 80),
-      attribution: (record.attribution || '').trim().slice(0, 200),
-      status: record.status === 'partial' || record.status === 'failed' ? record.status : 'completed',
-      actorId: actor.uid.slice(0, 128),
-      registeredModels: Math.max(0, Number(record.stats?.registeredModels) || 0),
-      registeredTextures: Math.max(0, Number(record.stats?.registeredTextures) || 0),
-      skippedDuplicates: Math.max(0, Number(record.stats?.skippedDuplicates) || 0),
-      failedFiles: Math.max(0, Number(record.stats?.failedFiles) || 0),
-      createdAt: now,
-      updatedAt: now,
-    };
-    await setDoc(ref, payload, { merge: false });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `asset_imports/${record.id}`);
-    throw err;
-  }
-}
-
-export async function fetchAssetTextures(): Promise<BulkTextureRecord[]> {
-  try {
-    const q = query(collection(db, 'asset_textures'), orderBy('createdAt', 'desc'), limit(200));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: data.id || d.id,
-        importId: String(data.importId || ''),
-        name: String(data.name || ''),
-        relativePath: String(data.relativePath || ''),
-        fileUrl: String(data.fileUrl || ''),
-        format: String(data.format || 'png'),
-        fileSize: Math.max(0, Number(data.fileSize) || 0),
-        sha256: String(data.sha256 || ''),
-        textureRole: (data.textureRole || 'unknown') as BulkTextureRecord['textureRole'],
-        source: '',
-        license: String(data.license || ''),
-        attribution: '',
-        linkedModelIds: [],
-        createdAt: toMillis(data.createdAt),
-        updatedAt: toMillis(data.updatedAt),
-      };
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'asset_textures');
-    return [];
-  }
-}
-
-export async function saveAssetTextureRecord(tex: BulkTextureRecord): Promise<void> {
-  try {
-    const id = tex.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
-    const importId = (tex.importId || 'bulk').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
-    const ref = doc(db, 'asset_textures', id);
-    const now = serverTimestamp();
-    const payload = {
-      id,
-      importId,
-      name: (tex.name || 'texture').trim().slice(0, 120),
-      relativePath: (tex.relativePath || '').trim().slice(0, 300),
-      fileUrl: (tex.fileUrl || '').trim().slice(0, 500),
-      format: (tex.format || 'png').trim().slice(0, 16),
-      fileSize: Math.max(0, Number(tex.fileSize) || 0),
-      sha256: (tex.sha256 || 'unknown').trim().slice(0, 64),
-      textureRole: (tex.textureRole || 'unknown').trim().slice(0, 32),
-      license: (tex.license || '').trim().slice(0, 80),
-      createdAt: now,
-      updatedAt: now,
-    };
-    await setDoc(ref, payload, { merge: false });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `asset_textures/${tex.id}`);
-    throw err;
   }
 }

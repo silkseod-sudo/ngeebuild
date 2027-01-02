@@ -132,7 +132,7 @@ service cloud.firestore {
         data.keys().hasOnly(['id', 'name', 'baseUrl', 'enabled', 'isPrimary', 'updatedAt']) &&
         isValidId(data.id) &&
         isBoundedString(data.name, 1, 80) &&
-        isBoundedString(data.baseUrl, 8, 2048) &&
+        isBoundedString(data.baseUrl, 8, 240) &&
         data.enabled is bool &&
         data.isPrimary is bool &&
         data.updatedAt is timestamp;
@@ -145,7 +145,7 @@ service cloud.firestore {
         isBoundedString(data.modelId, 1, 128) &&
         isValidId(data.providerId) &&
         isBoundedString(data.displayName, 1, 100) &&
-        isOptionalBoundedString(data, 'description', 1024) &&
+        isOptionalBoundedString(data, 'description', 300) &&
         data.enabled is bool &&
         data.isDefault is bool &&
         isNonNegativeNumber(data.creditCostPerRequest) &&
@@ -160,13 +160,13 @@ service cloud.firestore {
         data.keys().hasOnly(['id', 'providerId', 'baseUrl', 'defaultModelId', 'streamingEnabled', 'retryAttempts', 'timeoutMs', 'lastTestStatus', 'lastTestMessage', 'lastTestLatencyMs', 'updatedAt']) &&
         isValidId(data.id) &&
         isValidId(data.providerId) &&
-        isBoundedString(data.baseUrl, 8, 2048) &&
+        isBoundedString(data.baseUrl, 8, 240) &&
         isBoundedString(data.defaultModelId, 1, 128) &&
         data.streamingEnabled is bool &&
         isNonNegativeNumber(data.retryAttempts) &&
         data.retryAttempts <= 5 &&
         isNonNegativeNumber(data.timeoutMs) &&
-        data.timeoutMs <= 600000 &&
+        data.timeoutMs <= 120000 &&
         data.lastTestStatus in ['untested', 'ok', 'error'] &&
         isOptionalBoundedString(data, 'lastTestMessage', 300) &&
         (!('lastTestLatencyMs' in data) || isNonNegativeNumber(data.lastTestLatencyMs)) &&
@@ -330,7 +330,7 @@ service cloud.firestore {
         data.keys().hasOnly(['id', 'name', 'description', 'credits', 'bonusCredits', 'priceIdr', 'popular', 'active', 'sortOrder', 'updatedAt']) &&
         isValidId(data.id) &&
         isBoundedString(data.name, 1, 64) &&
-        isOptionalBoundedString(data, 'description', 1024) &&
+        isOptionalBoundedString(data, 'description', 240) &&
         isNonNegativeNumber(data.credits) &&
         data.credits > 0 &&
         isNonNegativeNumber(data.bonusCredits) &&
@@ -347,7 +347,7 @@ service cloud.firestore {
         data.keys().hasOnly(['id', 'provider', 'baseUrl', 'merchantName', 'enabled', 'qrExpiryMinutes', 'defaultMode', 'lastTestStatus', 'lastTestMessage', 'updatedAt']) &&
         isValidId(data.id) &&
         isBoundedString(data.provider, 1, 32) &&
-        isBoundedString(data.baseUrl, 8, 2048) &&
+        isBoundedString(data.baseUrl, 8, 240) &&
         isBoundedString(data.merchantName, 1, 100) &&
         data.enabled is bool &&
         isNonNegativeNumber(data.qrExpiryMinutes) &&
@@ -612,112 +612,6 @@ service cloud.firestore {
       allow delete: if isValidId(configId) && isSuperAdmin();
     }
 
-    function isValidAdmin3DAssetSummary(s) {
-      return s is map &&
-        s.keys().hasOnly([
-          'meshCount', 'vertexCount', 'polygonCount', 'materialCount', 'textureCount',
-          'hasSkeleton', 'jointCount', 'animationClips', 'boundingBoxSize',
-          'warningsCount', 'errorsCount', 'missingDependenciesCount', 'validatedAt'
-        ]) &&
-        (!('meshCount' in s) || isNonNegativeNumber(s.meshCount)) &&
-        (!('vertexCount' in s) || isNonNegativeNumber(s.vertexCount)) &&
-        (!('polygonCount' in s) || isNonNegativeNumber(s.polygonCount)) &&
-        (!('materialCount' in s) || isNonNegativeNumber(s.materialCount)) &&
-        (!('textureCount' in s) || isNonNegativeNumber(s.textureCount)) &&
-        (!('hasSkeleton' in s) || s.hasSkeleton is bool) &&
-        (!('jointCount' in s) || isNonNegativeNumber(s.jointCount)) &&
-        (!('animationClips' in s) || (s.animationClips is list && s.animationClips.size() <= 50)) &&
-        (!('boundingBoxSize' in s) || s.boundingBoxSize == null || (s.boundingBoxSize is list && s.boundingBoxSize.size() == 3)) &&
-        (!('warningsCount' in s) || isNonNegativeNumber(s.warningsCount)) &&
-        (!('errorsCount' in s) || isNonNegativeNumber(s.errorsCount)) &&
-        (!('missingDependenciesCount' in s) || isNonNegativeNumber(s.missingDependenciesCount)) &&
-        (!('validatedAt' in s) || isNonNegativeNumber(s.validatedAt));
-    }
-
-    function isValidAdmin3DAsset(data) {
-      return data.keys().hasAll(['id', 'name', 'category', 'format', 'fileSize', 'fileUrl', 'validationStatus', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly([
-          'id', 'name', 'description', 'category', 'source', 'license', 'attribution', 'format',
-          'fileSize', 'fileUrl', 'thumbnailUrl', 'tags', 'validationStatus', 'validationMessage',
-          'validationSummary', 'extractedFilesCount', 'sha256', 'importId', 'relativePath',
-          'assetKind', 'animationOnly', 'linkedTextureUrls', 'linkedMaterialUrls',
-          'skeletonStandard', 'licenseApproved', 'createdAt', 'updatedAt'
-        ]) &&
-        isValidId(data.id) &&
-        isBoundedString(data.name, 1, 120) &&
-        isOptionalBoundedString(data, 'description', 500) &&
-        data.category in ['character', 'vehicle', 'environment', 'prop', 'weapon', 'architecture'] &&
-        isOptionalBoundedString(data, 'source', 120) &&
-        isOptionalBoundedString(data, 'license', 80) &&
-        isOptionalBoundedString(data, 'attribution', 200) &&
-        data.format in ['glb', 'gltf', 'fbx', 'obj', 'zip'] &&
-        isNonNegativeNumber(data.fileSize) &&
-        isBoundedString(data.fileUrl, 1, 500) &&
-        isOptionalBoundedString(data, 'thumbnailUrl', 500) &&
-        data.tags is list &&
-        data.tags.size() <= 20 &&
-        data.validationStatus in ['pending', 'processing', 'valid', 'warning', 'failed', 'validated'] &&
-        isOptionalBoundedString(data, 'validationMessage', 500) &&
-        (!('validationSummary' in data) || isValidAdmin3DAssetSummary(data.validationSummary)) &&
-        (!('extractedFilesCount' in data) || isNonNegativeNumber(data.extractedFilesCount)) &&
-        isOptionalBoundedString(data, 'sha256', 64) &&
-        isOptionalBoundedString(data, 'importId', 128) &&
-        isOptionalBoundedString(data, 'relativePath', 300) &&
-        (!('assetKind' in data) || data.assetKind in ['model', 'character', 'animation', 'vehicle', 'architecture', 'environment', 'weapon', 'prop', 'texture', 'material']) &&
-        (!('animationOnly' in data) || data.animationOnly is bool) &&
-        (!('linkedTextureUrls' in data) || (data.linkedTextureUrls is list && data.linkedTextureUrls.size() <= 30)) &&
-        (!('linkedMaterialUrls' in data) || (data.linkedMaterialUrls is list && data.linkedMaterialUrls.size() <= 10)) &&
-        isOptionalBoundedString(data, 'skeletonStandard', 64) &&
-        (!('licenseApproved' in data) || data.licenseApproved is bool) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidAssetImportHistory(data) {
-      return data.keys().hasAll(['id', 'sourceType', 'sourceUrl', 'repositoryName', 'status', 'actorId', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly([
-          'id', 'sourceType', 'sourceUrl', 'repositoryName', 'branch', 'commitSha',
-          'license', 'attribution', 'status', 'actorId', 'registeredModels',
-          'registeredTextures', 'skippedDuplicates', 'failedFiles', 'createdAt', 'updatedAt'
-        ]) &&
-        isValidId(data.id) &&
-        data.sourceType in ['github', 'zip'] &&
-        isBoundedString(data.sourceUrl, 1, 500) &&
-        isBoundedString(data.repositoryName, 1, 160) &&
-        isOptionalBoundedString(data, 'branch', 80) &&
-        isOptionalBoundedString(data, 'commitSha', 64) &&
-        isOptionalBoundedString(data, 'license', 80) &&
-        isOptionalBoundedString(data, 'attribution', 200) &&
-        data.status in ['completed', 'partial', 'failed'] &&
-        isValidId(data.actorId) &&
-        (!('registeredModels' in data) || isNonNegativeNumber(data.registeredModels)) &&
-        (!('registeredTextures' in data) || isNonNegativeNumber(data.registeredTextures)) &&
-        (!('skippedDuplicates' in data) || isNonNegativeNumber(data.skippedDuplicates)) &&
-        (!('failedFiles' in data) || isNonNegativeNumber(data.failedFiles)) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidAssetTextureRecord(data) {
-      return data.keys().hasAll(['id', 'importId', 'name', 'fileUrl', 'format', 'fileSize', 'sha256', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly([
-          'id', 'importId', 'name', 'relativePath', 'fileUrl', 'format',
-          'fileSize', 'sha256', 'textureRole', 'license', 'createdAt', 'updatedAt'
-        ]) &&
-        isValidId(data.id) &&
-        isValidId(data.importId) &&
-        isBoundedString(data.name, 1, 120) &&
-        isOptionalBoundedString(data, 'relativePath', 300) &&
-        isBoundedString(data.fileUrl, 1, 500) &&
-        isBoundedString(data.format, 1, 16) &&
-        isNonNegativeNumber(data.fileSize) &&
-        isBoundedString(data.sha256, 1, 64) &&
-        isOptionalBoundedString(data, 'textureRole', 32) &&
-        isOptionalBoundedString(data, 'license', 80) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
     // QRIS Payment Orders (users can ONLY create pending/unfulfilled orders; only Admin can mark paid/fulfilled)
     match /payment_orders/{orderId} {
       allow get: if isValidId(orderId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
@@ -731,27 +625,6 @@ service cloud.firestore {
         (existing().userId == request.auth.uid && existing().status == 'pending' && incoming().status == 'expired' && incoming().fulfilled == false && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
       );
       allow delete: if isValidId(orderId) && isSuperAdmin();
-    }
-
-    // Admin 3D Asset Library (Admin only management, signed-in read)
-    match /admin_3d_assets/{assetId} {
-      allow get, list: if isSignedIn();
-      allow create, update: if isValidId(assetId) && isAdmin() && isValidAdmin3DAsset(incoming());
-      allow delete: if isValidId(assetId) && isAdmin();
-    }
-
-    // Bulk 3D Asset Import History (Admin only)
-    match /asset_imports/{importId} {
-      allow get, list: if isAdmin();
-      allow create, update: if isValidId(importId) && isAdmin() && isValidAssetImportHistory(incoming());
-      allow delete: if isValidId(importId) && isSuperAdmin();
-    }
-
-    // Bulk 3D Texture Library (Admin only management, signed-in read)
-    match /asset_textures/{textureId} {
-      allow get, list: if isSignedIn();
-      allow create, update: if isValidId(textureId) && isAdmin() && isValidAssetTextureRecord(incoming());
-      allow delete: if isValidId(textureId) && isAdmin();
     }
   }
 }

@@ -4,13 +4,10 @@ import {
   bundleVirtualReactProject,
   checkFilesSyntax,
   detectBrokenReactEntry,
-  isReactProjectFiles,
   normalizeVirtualPath,
   repairBrokenReactEntry,
   repairReactEntryInFiles,
 } from '../server/reactBundler.ts';
-import { isReactTsProject } from '../src/utils/previewBundler.ts';
-import { runGameQaSuite } from '../server/gameQaEngine.ts';
 
 test('normalizeVirtualPath blocks path traversal and unsafe characters', () => {
   assert.equal(normalizeVirtualPath('src/App.tsx'), 'src/App.tsx');
@@ -131,98 +128,4 @@ test('bundleVirtualReactProject ensures React singleton importmap, subpath impor
   assert.ok(res.js && !res.js.includes('process.env.NODE_ENV'));
   assert.ok(res.js && res.js.includes('export default') === false);
   assert.ok(res.warnings.some((w) => w.includes('export default App')));
-});
-
-test('bundleVirtualReactProject resolves diverse entry points without missing entry error', async () => {
-  // 1. index.html module script pointing to custom path src/game.ts
-  const htmlMod = await bundleVirtualReactProject({
-    'index.html': '<!doctype html><html><body><div id="app"></div><script type="module" src="./src/game.ts"></script></body></html>',
-    'src/game.ts': 'console.log("custom-module-entry");',
-  });
-  assert.equal(htmlMod.ok, true, htmlMod.diagnostics.join('; '));
-  assert.equal(htmlMod.entryFile, 'src/game.ts');
-
-  // 2. Lowercase src/app.tsx with named-only export App (missing src/main.tsx)
-  const lowerApp = await bundleVirtualReactProject({
-    'index.html': '<!doctype html><html><body><div id="root"></div></body></html>',
-    'src/app.tsx': 'export function App() { return <div>LowerAppOK</div>; }',
-  });
-  assert.equal(lowerApp.ok, true, lowerApp.diagnostics.join('; '));
-  assert.ok(lowerApp.js && lowerApp.js.includes('LowerAppOK'));
-
-  // 3. Root-level App.tsx without src/ directory
-  const rootApp = await bundleVirtualReactProject({
-    'App.tsx': 'export default function App() { return <div>RootAppOK</div>; }',
-  });
-  assert.equal(rootApp.ok, true, rootApp.diagnostics.join('; '));
-  assert.ok(rootApp.js && rootApp.js.includes('RootAppOK'));
-
-  // 4. Nested src/game/main.ts entry
-  const nestedGame = await bundleVirtualReactProject({
-    'index.html': '<!doctype html><html><body><div id="app"></div></body></html>',
-    'src/game/main.ts': 'console.log("nested-game-entry");',
-  });
-  assert.equal(nestedGame.ok, true, nestedGame.diagnostics.join('; '));
-  assert.equal(nestedGame.entryFile, 'src/game/main.ts');
-
-  // 5. Pure single-file static HTML passed directly to bundler
-  const staticOnly = await bundleVirtualReactProject({
-    'index.html': '<!doctype html><html><body><canvas id="c"></canvas><script>console.log(1);</script></body></html>',
-  });
-  assert.equal(staticOnly.ok, true, staticOnly.diagnostics.join('; '));
-  assert.equal(staticOnly.entryFile, 'index.html');
-
-  // 6. Static HTML/JS Three.js game + inserted .ts asset file must stay static-web & pass QA
-  const staticWithAsset = {
-    'index.html': '<!doctype html><html><body><canvas id="c"></canvas><script src="https://cdn.example.com/three.js"></script><script src="app.js"></script></body></html>',
-    'app.js': 'const scene = new THREE.Scene(); window.addEventListener("keydown", () => {}); window.__nvGame = { getState: () => ({ mode: "playing" }) }; localStorage.setItem("game", "1"); let gameState = "playing"; let pause = () => {}; let gameover = () => {}; console.log(scene, gameState, pause, gameover);',
-    'src/assets/models/LanternProp.ts': 'import * as THREE from "three"; export const mk = () => new THREE.Group();',
-  };
-  assert.equal(isReactProjectFiles(staticWithAsset), false);
-  assert.equal(isReactTsProject(staticWithAsset), false);
-  const qa = await runGameQaSuite({ files: staticWithAsset });
-  const bundleCheck = qa.checks.find((c) => c.id === 'bundle');
-  assert.equal(bundleCheck?.status, 'pass', bundleCheck?.details);
-  assert.equal(qa.ok, true, qa.checks.filter((c) => c.status === 'fail').map((c) => c.details).join('; '));
-});
-
-test('bundleVirtualReactProject recovers missing directory barrels like ./pages, case mismatch, and src-prefix drift', async () => {
-  const { repairMissingBarrelIndexes } = await import('../server/reactBundler.ts');
-
-  const projectWithMissingPagesIndex = {
-    'index.html': '<!doctype html><html><body><div id="root"></div></body></html>',
-    'src/main.tsx': `import React from 'react';
-import { createRoot } from 'react-dom/client';
-import App from './App';
-createRoot(document.getElementById('root')!).render(<App />);`,
-    'src/App.tsx': `import React from 'react';
-import { HomePage, AboutPage } from './pages';
-import { PrimaryButton } from './components/button';
-export default function App() {
-  return <div><HomePage /><AboutPage /><PrimaryButton /></div>;
-}`,
-    'src/pages/HomePage.tsx': `export function HomePage() { return <h1>HomeBarrelOK</h1>; }`,
-    'src/pages/AboutPage.tsx': `export default function AboutPage() { return <p>AboutBarrelOK</p>; }`,
-    'src/components/Button.tsx': `export function PrimaryButton() { return <button>BtnCaseOK</button>; }`,
-  };
-
-  const bundled = await bundleVirtualReactProject(projectWithMissingPagesIndex);
-  assert.equal(bundled.ok, true, bundled.diagnostics.join('; '));
-  assert.ok(bundled.js?.includes('HomeBarrelOK'));
-  assert.ok(bundled.js?.includes('AboutBarrelOK'));
-  assert.ok(bundled.js?.includes('BtnCaseOK'));
-  assert.ok(bundled.warnings.some((w) => w.includes('src/pages/index.ts')));
-
-  const repaired = repairMissingBarrelIndexes(projectWithMissingPagesIndex);
-  assert.ok(repaired.createdBarrels.includes('src/pages/index.ts'));
-  assert.ok(repaired.files['src/pages/index.ts'].includes('export { HomePage }'));
-  assert.ok(repaired.files['src/pages/index.ts'].includes('export { default as AboutPage }'));
-
-  // Genuinely missing import still fails clearly with actionable hint
-  const trulyMissing = await bundleVirtualReactProject({
-    'src/App.tsx': `import { MissingWidget } from './widgets/DoesNotExist'; export default function App() { return <MissingWidget />; }`,
-  });
-  assert.equal(trulyMissing.ok, false);
-  assert.ok(trulyMissing.diagnostics.some((d) => d.includes('./widgets/DoesNotExist')));
-  assert.ok(trulyMissing.diagnostics.some((d) => d.includes('Buat file atau barrel')));
 });

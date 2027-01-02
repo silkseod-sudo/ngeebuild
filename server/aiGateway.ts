@@ -27,21 +27,6 @@ const adminApp = getApps().length
   : initializeApp(firebaseProjectId ? { projectId: firebaseProjectId } : {});
 const adminAuth = getAuth(adminApp);
 
-let cachedGeminiKey = '';
-let cachedGeminiInstance: GoogleGenAI | null = null;
-
-export function getGeminiClient(): GoogleGenAI {
-  const currentKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (!cachedGeminiInstance || currentKey !== cachedGeminiKey) {
-    cachedGeminiKey = currentKey;
-    cachedGeminiInstance = new GoogleGenAI({
-      apiKey: currentKey || undefined,
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-    });
-  }
-  return cachedGeminiInstance;
-}
-
 export const geminiClient = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
   httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
@@ -62,34 +47,14 @@ export function isGeminiConfigured(): boolean {
   return key.length > 0 && key !== 'MY_GEMINI_API_KEY';
 }
 
-export function isTripoConfigured(): boolean {
-  const key = (process.env.TRIPO_API_KEY || '').trim();
-  return key.length > 0 && !/^MY_|^MASUKKAN_|^YOUR_/.test(key);
-}
-
-export function isElevenLabsConfigured(): boolean {
-  const key = (process.env.ELEVENLABS_API_KEY || '').trim();
-  return key.length > 0 && !/^MY_|^MASUKKAN_|^YOUR_/.test(key);
-}
-
 export async function verifyBearerToken(authHeader?: string): Promise<DecodedIdToken | null> {
-  const defaultDevUser = {
-    uid: 'dev-local-user',
-    email: 'user@ngeevibe.local',
-    name: 'NgeeVibe User',
-  } as unknown as DecodedIdToken;
-
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return defaultDevUser;
-  }
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
   const token = authHeader.slice(7).trim();
-  if (!token || token === 'null' || token === 'undefined') {
-    return defaultDevUser;
-  }
+  if (!token) return null;
   try {
     return await adminAuth.verifyIdToken(token);
   } catch {
-    return defaultDevUser;
+    return null;
   }
 }
 
@@ -220,8 +185,6 @@ export interface GatewayStatusPayload {
   bankaiKeyConfigured: boolean;
   bankaiBaseUrl: string;
   geminiKeyConfigured: boolean;
-  tripoKeyConfigured: boolean;
-  elevenLabsKeyConfigured: boolean;
   supportedProviders: Array<{
     id: string;
     name: string;
@@ -234,14 +197,10 @@ export function getGatewayStatus(): GatewayStatusPayload {
   const bankaiBaseUrl = getDefaultBankAiBaseUrl();
   const bankaiOk = isBankAiConfigured();
   const geminiOk = isGeminiConfigured();
-  const tripoOk = isTripoConfigured();
-  const elevenLabsOk = isElevenLabsConfigured();
   return {
     bankaiKeyConfigured: bankaiOk,
     bankaiBaseUrl,
     geminiKeyConfigured: geminiOk,
-    tripoKeyConfigured: tripoOk,
-    elevenLabsKeyConfigured: elevenLabsOk,
     supportedProviders: [
       {
         id: 'bankai',
@@ -259,140 +218,34 @@ export function getGatewayStatus(): GatewayStatusPayload {
   };
 }
 
-// Track per-provider adaptive cooldown when upstream BankAI returns 429 / Retry-After
-let bankaiRateLimitCooldownUntil = 0;
-
-export function parseRetryAfterHeaderMs(rawHeader: string | null): number | null {
-  if (!rawHeader) return null;
-  const trimmed = rawHeader.trim();
-  if (!trimmed) return null;
-  const seconds = Number(trimmed);
-  if (Number.isFinite(seconds) && seconds >= 0) {
-    return Math.min(60_000, Math.max(500, Math.round(seconds * 1000)));
-  }
-  const dateMs = Date.parse(trimmed);
-  if (Number.isFinite(dateMs)) {
-    const delta = dateMs - Date.now();
-    if (delta > 0) return Math.min(60_000, Math.max(500, delta));
-  }
-  return null;
-}
-
-export function getBankAiCooldownRemainingMs(): number {
-  return Math.max(0, bankaiRateLimitCooldownUntil - Date.now());
-}
-
-export function setBankAiRateLimitCooldown(delayMs: number): void {
-  const clamped = Math.min(45_000, Math.max(500, Math.round(delayMs)));
-  const target = Date.now() + clamped;
-  if (target > bankaiRateLimitCooldownUntil) {
-    bankaiRateLimitCooldownUntil = target;
-  }
-}
-
-async function sleepWithAbortSignal(ms: number, signal?: AbortSignal): Promise<void> {
-  if (ms <= 0) return;
-  if (signal?.aborted) {
-    throw signal.reason ?? new DOMException('Aborted', 'AbortError');
-  }
-  await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
-    };
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
-}
-
-export interface FetchRetryInfo {
-  attempt: number;
-  maxAttempts: number;
-  delayMs: number;
-  status?: number;
-  reason: string;
-}
-
 export async function fetchWithRetry(
   url: string,
   init: RequestInit,
-  retryAttempts = 3,
-  timeoutMs = 60_000,
-  onRetry?: (info: FetchRetryInfo) => void
+  retryAttempts = 2,
+  timeoutMs = 60_000
 ): Promise<Response> {
   let attempt = 0;
   let lastError: unknown = null;
-  const maxAttempts = Math.min(Math.max(0, retryAttempts), 6) + 1;
+  const maxAttempts = Math.min(Math.max(0, retryAttempts), 3) + 1;
 
   while (attempt < maxAttempts) {
-    if (init.signal?.aborted) {
-      throw init.signal.reason ?? new DOMException('Aborted', 'AbortError');
-    }
-
-    // Respect active BankAI cooldown before firing next attempt
-    if (url.includes('/chat/completions')) {
-      const cooldownMs = getBankAiCooldownRemainingMs();
-      if (cooldownMs > 250) {
-        await sleepWithAbortSignal(Math.min(cooldownMs, 35_000), init.signal ?? undefined);
-      }
-    }
-
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
-    const combinedSignal = init.signal
-      ? AbortSignal.any([init.signal, controller.signal])
-      : controller.signal;
     try {
-      const response = await fetch(url, { ...init, signal: combinedSignal });
+      const response = await fetch(url, { ...init, signal: controller.signal });
       clearTimeout(timeout);
-      if ([429, 500, 502, 503, 504].includes(response.status) && attempt < maxAttempts - 1) {
+      if ([429, 502, 503, 504].includes(response.status) && attempt < maxAttempts - 1) {
         attempt += 1;
-        const retryAfterMs = parseRetryAfterHeaderMs(response.headers.get('Retry-After'));
-        const isRateLimit = response.status === 429;
-        const expDelay = isRateLimit
-          ? Math.min(28_000, 1_500 * Math.pow(2, attempt - 1))
-          : Math.min(12_000, 600 * Math.pow(2, attempt - 1));
-        const jitter = Math.floor(Math.random() * (isRateLimit ? 900 : 400));
-        const delayMs = Math.min(45_000, Math.max(retryAfterMs ?? 0, expDelay + jitter));
-        if (isRateLimit) {
-          setBankAiRateLimitCooldown(delayMs);
-        }
-        // Drain body quietly so socket can be reused
-        await response.text().catch(() => '');
-        onRetry?.({
-          attempt,
-          maxAttempts: maxAttempts - 1,
-          delayMs,
-          status: response.status,
-          reason: isRateLimit ? 'Rate limit BankAI (HTTP 429)' : `Upstream HTTP ${response.status}`,
-        });
-        await sleepWithAbortSignal(delayMs, init.signal ?? undefined);
+        await new Promise((r) => setTimeout(r, 450 * Math.pow(2, attempt)));
         continue;
-      }
-      if (response.status === 429) {
-        const retryAfterMs = parseRetryAfterHeaderMs(response.headers.get('Retry-After'));
-        setBankAiRateLimitCooldown(retryAfterMs ?? 4_500);
       }
       return response;
     } catch (err) {
       clearTimeout(timeout);
-      if (init.signal?.aborted) {
-        throw err;
-      }
       lastError = err;
       if (attempt < maxAttempts - 1) {
         attempt += 1;
-        const delayMs = Math.min(14_000, 700 * Math.pow(2, attempt - 1)) + Math.floor(Math.random() * 450);
-        onRetry?.({
-          attempt,
-          maxAttempts: maxAttempts - 1,
-          delayMs,
-          reason: sanitizeErrorMessage(err) || 'Gangguan koneksi BankAI',
-        });
-        await sleepWithAbortSignal(delayMs, init.signal ?? undefined);
+        await new Promise((r) => setTimeout(r, 450 * Math.pow(2, attempt)));
         continue;
       }
       throw err;
@@ -512,8 +365,8 @@ export async function testProviderConnection(
           message: 'GEMINI_API_KEY is not configured in Settings > Secrets.',
         };
       }
-      const interaction = await getGeminiClient().interactions.create({
-        model: modelId && modelId !== 'auto' ? modelId : 'gemini-helium',
+      const interaction = await geminiClient.interactions.create({
+        model: modelId || 'gemini-helium',
         input: 'Reply with exactly: OK',
         store: false,
       });
@@ -591,8 +444,6 @@ export interface StreamUsageResult {
   completionTokens: number;
   totalTokens: number;
   estimatedUsage: boolean;
-  finishReason?: string;
-  hitTokenLimit?: boolean;
 }
 
 export async function streamBankAiChat(params: {
@@ -606,7 +457,6 @@ export async function streamBankAiChat(params: {
   retryAttempts?: number;
   timeoutMs?: number;
   signal?: AbortSignal;
-  onRetry?: (info: FetchRetryInfo) => void;
   onDelta: (chunk: string, fullText: string) => void;
 }): Promise<StreamUsageResult> {
   if (!isBankAiConfigured()) {
@@ -620,13 +470,10 @@ export async function streamBankAiChat(params: {
     throw new Error(checkUrl.error || 'Base URL BankAI tidak valid.');
   }
 
-  const isImageAttachment =
-    typeof params.attachmentDataUrl === 'string' &&
-    params.attachmentDataUrl.startsWith('data:image/');
-  const userContent = isImageAttachment
+  const userContent = params.attachmentDataUrl
     ? [
         { type: 'text', text: params.userText },
-        { type: 'image_url', image_url: { url: params.attachmentDataUrl! } },
+        { type: 'image_url', image_url: { url: params.attachmentDataUrl } },
       ]
     : params.userText;
 
@@ -652,71 +499,37 @@ export async function streamBankAiChat(params: {
     bodyPayload.temperature = Math.min(2, Math.max(0, params.temperature));
   }
 
-  const connectTimeoutMs = Math.min(Math.max(15_000, params.timeoutMs ?? 60_000), 150_000);
-  const idleTimeoutMs = 55_000;
-  const maxStreamMs = Math.max(connectTimeoutMs, 280_000);
-  const effectiveRetries = Math.min(6, Math.max(3, Number.isFinite(Number(params.retryAttempts)) ? Number(params.retryAttempts) : 4));
-
-  const streamAbort = new AbortController();
-  const combinedSignal = params.signal
-    ? AbortSignal.any([params.signal, streamAbort.signal])
-    : streamAbort.signal;
-  const maxTimer = setTimeout(() => streamAbort.abort(new Error('Stream exceeded maximum duration (280s).')), maxStreamMs);
-
-  let response: Response;
-  try {
-    response = await fetchWithRetry(
-      `${checkUrl.normalized}/chat/completions`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${process.env.BANKAI_API_KEY}`,
-        },
-        signal: combinedSignal,
-        body: JSON.stringify(bodyPayload),
+  const response = await fetchWithRetry(
+    `${checkUrl.normalized}/chat/completions`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${process.env.BANKAI_API_KEY}`,
       },
-      effectiveRetries,
-      connectTimeoutMs,
-      params.onRetry
-    );
-  } catch (err) {
-    clearTimeout(maxTimer);
-    throw err;
-  }
+      signal: params.signal,
+      body: JSON.stringify(bodyPayload),
+    },
+    params.retryAttempts ?? 2,
+    params.timeoutMs ?? 90_000
+  );
 
   if (!response.ok) {
-    clearTimeout(maxTimer);
     const errText = await response.text().catch(() => '');
     if (response.status === 401 || response.status === 403) {
       throw new Error('BankAI authentication failed. Verify BANKAI_API_KEY in Settings > Secrets.');
-    }
-    if (response.status === 429) {
-      const retryAfterMs = parseRetryAfterHeaderMs(response.headers.get('Retry-After')) ?? 6_000;
-      setBankAiRateLimitCooldown(retryAfterMs);
-      throw new Error(
-        `BankAI error (429): Rate limit tercapai (${Math.ceil(retryAfterMs / 1000)}d cooldown). ${sanitizeErrorMessage(errText || response.statusText)}`
-      );
     }
     throw new Error(`BankAI error (${response.status}): ${sanitizeErrorMessage(errText || response.statusText)}`);
   }
 
   const contentType = response.headers.get('content-type') || '';
   if (!contentType.includes('text/event-stream') || !response.body) {
-    clearTimeout(maxTimer);
     // Non-streaming JSON response fallback
     const json = (await response.json()) as {
-      error?: { message?: string; code?: string | number };
-      choices?: Array<{ message?: { content?: string }; finish_reason?: string }>;
+      choices?: Array<{ message?: { content?: string } }>;
       usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
     };
-    if (json.error?.message) {
-      const isRl = /429|rate\s*limit|too\s+many/i.test(`${json.error.code || ''} ${json.error.message}`);
-      if (isRl) setBankAiRateLimitCooldown(6_000);
-      throw new Error(`BankAI error (${isRl ? 429 : json.error.code || 502}): ${sanitizeErrorMessage(json.error.message)}`);
-    }
     const text = json.choices?.[0]?.message?.content ?? '';
-    const nonStreamFinish = json.choices?.[0]?.finish_reason;
     if (text) params.onDelta(text, text);
     const promptTokens = json.usage?.prompt_tokens ?? estimateTokens(params.systemInstruction + params.userText);
     const completionTokens = json.usage?.completion_tokens ?? estimateTokens(text);
@@ -727,8 +540,6 @@ export async function streamBankAiChat(params: {
       completionTokens,
       totalTokens,
       estimatedUsage: !json.usage,
-      finishReason: nonStreamFinish,
-      hitTokenLimit: nonStreamFinish === 'length' || nonStreamFinish === 'max_tokens',
     };
   }
 
@@ -740,97 +551,39 @@ export async function streamBankAiChat(params: {
   let completionTokens = 0;
   let totalTokens = 0;
   let hasRealUsage = false;
-  let finishReason: string | undefined;
-  let streamErrorMsg: string | null = null;
 
-  const parseSseLine = (rawLine: string) => {
-    const line = rawLine.trim();
-    if (!line.startsWith('data:')) return;
-    const payload = line.slice(5).trim();
-    if (!payload || payload === '[DONE]') return;
-    try {
-      const parsed = JSON.parse(payload) as {
-        error?: { message?: string; code?: string | number; type?: string };
-        choices?: Array<{
-          delta?: { content?: string | Array<{ text?: string }> };
-          message?: { content?: string };
-          finish_reason?: string;
-        }>;
-        usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
-      };
-      if (parsed.error?.message) {
-        const errCode = parsed.error.code || parsed.error.type || 'upstream';
-        const isRl = /429|rate\s*limit|too\s+many/i.test(`${errCode} ${parsed.error.message}`);
-        if (isRl) setBankAiRateLimitCooldown(6_000);
-        streamErrorMsg = `BankAI error (${isRl ? 429 : errCode}): ${sanitizeErrorMessage(parsed.error.message)}`;
-        return;
-      }
-      const choice = parsed.choices?.[0];
-      if (choice?.finish_reason) {
-        finishReason = choice.finish_reason;
-      }
-      const rawDelta = choice?.delta?.content ?? choice?.message?.content;
-      const deltaText =
-        typeof rawDelta === 'string'
-          ? rawDelta
-          : Array.isArray(rawDelta)
-            ? rawDelta.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('')
-            : '';
-      if (deltaText.length > 0) {
-        fullText += deltaText;
-        params.onDelta(deltaText, fullText);
-      }
-      if (parsed.usage) {
-        hasRealUsage = true;
-        promptTokens = parsed.usage.prompt_tokens ?? promptTokens;
-        completionTokens = parsed.usage.completion_tokens ?? completionTokens;
-        totalTokens = parsed.usage.total_tokens ?? promptTokens + completionTokens;
-      }
-    } catch {
-      // Ignore malformed keepalive chunks
-    }
-  };
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop() ?? '';
 
-  let idleTimer: ReturnType<typeof setTimeout> | null = null;
-  const resetIdleTimer = () => {
-    if (idleTimer) clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => {
-      streamAbort.abort(new Error(`Stream idle timeout (${Math.round(idleTimeoutMs / 1000)}s without data).`));
-    }, idleTimeoutMs);
-  };
-
-  try {
-    resetIdleTimer();
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      resetIdleTimer();
-      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
-      const lines = buffer.split('\n');
-      buffer = lines.pop() ?? '';
-      for (const rawLine of lines) {
-        parseSseLine(rawLine);
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line.startsWith('data:')) continue;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === '[DONE]') continue;
+      try {
+        const parsed = JSON.parse(payload) as {
+          choices?: Array<{ delta?: { content?: string } }>;
+          usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+        };
+        const deltaText = parsed.choices?.[0]?.delta?.content;
+        if (typeof deltaText === 'string' && deltaText.length > 0) {
+          fullText += deltaText;
+          params.onDelta(deltaText, fullText);
+        }
+        if (parsed.usage) {
+          hasRealUsage = true;
+          promptTokens = parsed.usage.prompt_tokens ?? promptTokens;
+          completionTokens = parsed.usage.completion_tokens ?? completionTokens;
+          totalTokens = parsed.usage.total_tokens ?? promptTokens + completionTokens;
+        }
+      } catch {
+        // Ignore malformed keepalive chunks
       }
     }
-    if (buffer.trim()) {
-      parseSseLine(buffer);
-    }
-  } finally {
-    if (idleTimer) clearTimeout(idleTimer);
-    clearTimeout(maxTimer);
-    try {
-      await reader.cancel();
-    } catch {
-      // Reader may already be closed
-    }
-  }
-
-  if (streamErrorMsg && !fullText.trim()) {
-    throw new Error(streamErrorMsg);
-  }
-  if (streamErrorMsg) {
-    // Mid-stream interruption after partial output: mark truncated so continuation recovers cleanly
-    finishReason = finishReason || 'error_midstream';
   }
 
   if (!hasRealUsage) {
@@ -845,10 +598,5 @@ export async function streamBankAiChat(params: {
     completionTokens,
     totalTokens,
     estimatedUsage: !hasRealUsage,
-    finishReason,
-    hitTokenLimit:
-      finishReason === 'length' ||
-      finishReason === 'max_tokens' ||
-      finishReason === 'error_midstream',
   };
 }

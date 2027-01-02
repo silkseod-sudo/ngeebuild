@@ -1,69 +1,317 @@
-import React, { useState, useEffect } from 'react';
-import Navbar from './components/Navbar';
-import { HomeView } from './components/HomeView';
-import { LegalPage } from './components/LegalPage';
-import PlaygroundChat from './components/PlaygroundChat';
-import SandboxesView from './components/SandboxesView';
-import AssetLibraryView from './components/AssetLibraryView';
-import AdminDashboard from './components/AdminDashboard';
-import AuthModal from './components/AuthModal';
-import { subscribeAuth, syncUserProfile, logoutUser } from './services/firebase';
-import { loadProjects, saveProjects, loadTheme, saveTheme } from './utils/storage';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
+import {
+  ArrowLeft,
+  ChevronDown,
+  Code2,
+  Crosshair,
+  Download,
+  Eye,
+  FileCode2,
+  Globe,
+  History,
+  LayoutDashboard,
+  Monitor,
+  Moon,
+  Shield,
+  Smartphone,
+  Sun,
+  Tablet,
+} from 'lucide-react';
+import { auth, googleProvider, testFirestoreConnection } from './firebase';
+import {
+  bootstrapPlatformDefaultsIfNeeded,
+  ensureUserAccount,
+  fetchAiCatalog,
+  fetchCustomDomain,
+  fetchProjectFiles,
+  fetchPublicSupportSettings,
+  recordAiUsageAndDeductCredits,
+  safeIdToken,
+  syncProjectToFirestore,
+} from './services/saasStore';
 import type {
-  UserProfile,
-  Model3DItem,
-  BuildMode,
+  AiModel,
+  AppView,
   BuilderProject,
   ChatAttachment,
+  ChatMessage,
+  CreditBalance,
   LegalSection,
+  RuntimeLogEntry,
+  SelectedElement,
+  SpecialistBadge,
+  StreamBuildEvent,
+  SubscriptionPlan,
+  TargetStack,
+  UserProfile,
+  ViewportMode,
+  WorkspaceTab,
+} from './types';
+import {
+  buildWhatsappUrl,
+  calculateCreditCost,
+  canUserAccessModel,
+  DEFAULT_SUPPORT_HOURS,
+  DEFAULT_SUPPORT_WHATSAPP,
 } from './types';
 import type { StarterTemplate } from './templates';
-import type { GameStarterTemplate } from './gameTemplates';
+import { HomeView } from './components/HomeView';
+import { ChatPanel } from './components/ChatPanel';
+import { PreviewPane } from './components/PreviewPane';
+import { CodeEditorPane } from './components/CodeEditorPane';
+import { VersionDrawer } from './components/VersionDrawer';
+import { CustomerSupportWidget } from './components/CustomerSupportWidget';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import {
+  buildFallbackSuggestions,
+  createEmptyProject,
+  createId,
+  createProjectFromTemplate,
+  createVersionSnapshot,
+  loadProjects,
+  loadTheme,
+  saveProjects,
+  saveTheme,
+} from './utils/storage';
+import {
+  exportProjectAsStandaloneHtml,
+  exportProjectAsZip,
+} from './utils/exportProject';
+import { isReactTsProject } from './utils/previewBundler';
 
-// Default initial user state is Super Admin (ezzaheni@gmail.com) matching firestore.rules bootstrap rule
-const DEFAULT_USER: UserProfile = {
-  uid: 'superadmin_bootstrap',
-  displayName: 'Ezza Heni',
-  email: 'ezzaheni@gmail.com',
-  role: 'super_admin',
-  status: 'active',
-  planId: 'plan_unlimited',
-  credits: 999999,
-};
+const PublishModal = lazy(() =>
+  import('./components/PublishModal').then((m) => ({ default: m.PublishModal }))
+);
+const PublishedSiteView = lazy(() =>
+  import('./components/PublishedSiteView').then((m) => ({ default: m.PublishedSiteView }))
+);
+const UserDashboard = lazy(() =>
+  import('./components/UserDashboard').then((m) => ({ default: m.UserDashboard }))
+);
+const AdminDashboard = lazy(() =>
+  import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
+const PlaygroundView = lazy(() =>
+  import('./components/PlaygroundView').then((m) => ({ default: m.PlaygroundView }))
+);
+const LegalPage = lazy(() =>
+  import('./components/LegalPage').then((m) => ({ default: m.LegalPage }))
+);
 
-type AppTab = 'home' | 'studio' | 'sandboxes' | 'assets' | 'admin';
-const TAB_ORDER: AppTab[] = ['home', 'studio', 'sandboxes', 'assets', 'admin'];
+function ViewLoadingFallback({ label = 'Memuat tampilan...' }: { label?: string }) {
+  return (
+    <div className="min-h-screen w-screen flex items-center justify-center bg-[#fafafb] dark:bg-[#0b0d11] text-xs font-medium text-slate-500 dark:text-slate-400">
+      {label}
+    </div>
+  );
+}
 
-function inferBuildModeFromPrompt(prompt: string): BuildMode {
-  const lower = (prompt || '').toLowerCase();
-  if (/3d|three\.?js|webgl|balap|racing|mansion|horror|open world|karakter|mobil|motor/.test(lower)) {
-    return 'threejs-3d';
+function getPublishedSlugFromPath(): string | null {
+  if (typeof window === 'undefined') return null;
+  const match = window.location.pathname.match(/^\/sites\/([a-z0-9][a-z0-9-]*[a-z0-9])\/?$/i);
+  return match ? match[1].toLowerCase() : null;
+}
+
+function isCustomHostCandidate(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase();
+  if (!host || host === 'localhost' || host === '127.0.0.1' || /^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+    return false;
   }
-  if (/game|arcade|2d|phaser|pixi|platformer|snake|flappy|shooter/.test(lower)) {
-    return 'arcade-2d';
+  if (host.endsWith('.run.app') || host.endsWith('.web.app') || host.endsWith('.firebaseapp.com') || host.endsWith('.local')) {
+    return false;
   }
-  if (/landing|portofolio|portfolio|profil|company/.test(lower)) {
-    return 'landing-page';
-  }
-  return 'react-web';
+  return host.includes('.');
 }
 
 export default function App() {
-  const [activeTab, setActiveTabState] = useState<AppTab>('home');
-  const [tabDirection, setTabDirection] = useState<'right' | 'left' | 'up'>('up');
-  const [legalSection, setLegalSection] = useState<LegalSection | null>(null);
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    try {
-      return loadTheme();
-    } catch {
-      return 'dark';
-    }
+  const publishedRouteSlug = getPublishedSlugFromPath();
+  const [resolvedCustomSlug, setResolvedCustomSlug] = useState<string | null>(null);
+  const [checkingCustomHost, setCheckingCustomHost] = useState(() => {
+    if (publishedRouteSlug || typeof window === 'undefined') return false;
+    return isCustomHostCandidate(window.location.hostname);
   });
-  const [projects, setProjects] = useState<BuilderProject[]>(() => loadProjects());
-  const [currentUser, setCurrentUser] = useState<UserProfile>(DEFAULT_USER);
-  const [showAuthModal, setShowAuthModal] = useState(false);
 
-  // Sync theme class with <html> element for Tailwind class-based dark mode
+  useEffect(() => {
+    if (!checkingCustomHost) return;
+    let active = true;
+    fetchCustomDomain(window.location.hostname)
+      .then((rec) => {
+        if (!active) return;
+        if (rec?.slug) {
+          setResolvedCustomSlug(rec.slug);
+        }
+      })
+      .finally(() => {
+        if (active) setCheckingCustomHost(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [checkingCustomHost]);
+
+  if (publishedRouteSlug) {
+    return (
+      <ErrorBoundary scope="published-site">
+        <Suspense fallback={<ViewLoadingFallback label="Memuat situs..." />}>
+          <PublishedSiteView slug={publishedRouteSlug} />
+        </Suspense>
+      </ErrorBoundary>
+    );
+  }
+  if (checkingCustomHost) {
+    return (
+      <div className="min-h-screen w-screen flex items-center justify-center bg-[#07090d] text-slate-300 text-xs font-mono">
+        Menghubungkan domain...
+      </div>
+    );
+  }
+  if (resolvedCustomSlug) {
+    return (
+      <ErrorBoundary scope="custom-domain">
+        <Suspense fallback={<ViewLoadingFallback label="Menghubungkan domain..." />}>
+          <PublishedSiteView slug={resolvedCustomSlug} />
+        </Suspense>
+      </ErrorBoundary>
+    );
+  }
+
+  return <BuilderApp />;
+}
+
+function BuilderApp() {
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => loadTheme());
+  const [projects, setProjects] = useState<BuilderProject[]>(() => loadProjects());
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [appView, setAppView] = useState<AppView>('home');
+
+  // Firebase Auth & SaaS state
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [creditBalance, setCreditBalance] = useState<CreditBalance | null>(null);
+  const [models, setModels] = useState<AiModel[]>([]);
+  const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
+  const [selectedModelDocId, setSelectedModelDocId] = useState<string>('');
+  const [supportWhatsapp, setSupportWhatsapp] = useState<string>(DEFAULT_SUPPORT_WHATSAPP);
+  const [supportHours, setSupportHours] = useState<string>(DEFAULT_SUPPORT_HOURS);
+
+  // Workspace UI state
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('preview');
+  const [mobilePane, setMobilePane] = useState<'chat' | 'preview' | 'code'>('chat');
+  const [viewport, setViewport] = useState<ViewportMode>('desktop');
+  const [inspectEnabled, setInspectEnabled] = useState(false);
+  const [selectedElement, setSelectedElement] = useState<SelectedElement | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [publishOpen, setPublishOpen] = useState(false);
+  const [playgroundInitialPrompt, setPlaygroundInitialPrompt] = useState<string>('');
+  const [legalSection, setLegalSection] = useState<LegalSection>('terms');
+  const [toast, setToast] = useState<string | null>(null);
+
+  const [logs, setLogs] = useState<RuntimeLogEntry[]>([]);
+  const [dismissedErrorId, setDismissedErrorId] = useState<string | null>(null);
+
+  // Generation state
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [statusMessage, setStatusMessage] = useState('');
+  const [activeStreamFile, setActiveStreamFile] = useState('');
+  const [streamCharCount, setStreamCharCount] = useState(0);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [reviewBeforeBuild, setReviewBeforeBuild] = useState(true);
+  const [activeAutoStack, setActiveAutoStack] = useState<TargetStack | null>(null);
+  const [activeStackReason, setActiveStackReason] = useState('');
+  const [activeSpecialists, setActiveSpecialists] = useState<SpecialistBadge[]>([]);
+  const [isRefreshingSuggestions, setIsRefreshingSuggestions] = useState(false);
+  const [projectSuggestionsMap, setProjectSuggestionsMap] = useState<Record<string, string[]>>({});
+
+  const abortRef = useRef<AbortController | null>(null);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
+
+  const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
+
+  const activeModel = useMemo(() => {
+    const enabled = models.filter((m) => m.enabled);
+    if (selectedModelDocId) {
+      const picked = enabled.find((m) => m.id === selectedModelDocId);
+      if (picked) return picked;
+    }
+    return enabled.find((m) => m.isDefault) || enabled[0] || null;
+  }, [models, selectedModelDocId]);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => {
+      setToast((prev) => (prev === msg ? null : prev));
+    }, 3200);
+  }, []);
+
+  const refreshCatalog = useCallback(async () => {
+    try {
+      const catalog = await fetchAiCatalog();
+      setModels(catalog.models);
+      setPlans(catalog.plans);
+      if (catalog.settings) {
+        const rawWa = (catalog.settings.supportWhatsapp || '').trim();
+        setSupportWhatsapp(buildWhatsappUrl(rawWa) ? rawWa : DEFAULT_SUPPORT_WHATSAPP);
+        setSupportHours((catalog.settings.supportHours || '').trim() || DEFAULT_SUPPORT_HOURS);
+      }
+      const def = catalog.models.find((m) => m.enabled && m.isDefault) || catalog.models.find((m) => m.enabled);
+      if (def) {
+        setSelectedModelDocId((cur) => (cur && catalog.models.some((m) => m.id === cur && m.enabled) ? cur : def.id));
+      }
+    } catch (err) {
+      console.warn('Could not load AI catalog:', err);
+    }
+  }, []);
+
+  // Boot Firestore connection check, public CS settings & Auth listener
+  useEffect(() => {
+    void testFirestoreConnection();
+    void fetchPublicSupportSettings().then((cfg) => {
+      if (cfg.supportWhatsapp) setSupportWhatsapp(cfg.supportWhatsapp);
+      if (cfg.supportHours) setSupportHours(cfg.supportHours);
+    });
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      if (user) {
+        try {
+          const { profile, balance } = await ensureUserAccount(user);
+          setUserProfile(profile);
+          setCreditBalance(balance);
+          if (profile.role === 'super_admin') {
+            await bootstrapPlatformDefaultsIfNeeded(profile);
+          }
+          await refreshCatalog();
+          const wantsAdmin =
+            window.location.hash === '#admin' ||
+            window.location.pathname.replace(/\/+$/, '') === '/admin';
+          const wantsPlayground =
+            window.location.hash === '#playground' ||
+            window.location.pathname.replace(/\/+$/, '') === '/playground';
+          if (wantsAdmin && (profile.role === 'super_admin' || profile.role === 'admin')) {
+            setAppView('admin_dashboard');
+          } else if (wantsPlayground) {
+            setAppView('playground');
+          }
+        } catch (err) {
+          console.error('Failed to initialize SaaS account:', err);
+        }
+      } else {
+        setUserProfile(null);
+        setCreditBalance(null);
+      }
+      setAuthReady(true);
+    });
+    return unsub;
+  }, [refreshCatalog]);
+
+  // Apply Tailwind v4 .dark class on <html>
   useEffect(() => {
     const root = document.documentElement;
     if (theme === 'dark') {
@@ -71,228 +319,1557 @@ export default function App() {
     } else {
       root.classList.remove('dark');
     }
-    try {
-      saveTheme(theme);
-    } catch {
-      // Ignore storage errors in restricted contexts
-    }
+    saveTheme(theme);
   }, [theme]);
 
-  const handleToggleTheme = () => {
-    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
-  };
-
-  const setActiveTab = (nextTab: AppTab) => {
-    setLegalSection(null);
-    if (activeTab === nextTab) return;
-    const prevIdx = TAB_ORDER.indexOf(activeTab);
-    const nextIdx = TAB_ORDER.indexOf(nextTab);
-    setTabDirection(nextIdx > prevIdx ? 'right' : 'left');
-    setActiveTabState(nextTab);
-  };
-
-  // Studio launch state when transitioning from landing page / sandboxes to dual-pane studio
-  const [studioPrompt, setStudioPrompt] = useState<string>('');
-  const [studioMode, setStudioMode] = useState<BuildMode>('threejs-3d');
-  const [studioCode, setStudioCode] = useState<string>('');
-
-  // Sync with Firebase Auth state
+  // Debounced persistence for local project drafts (avoids blocking keystrokes/streaming)
   useEffect(() => {
-    const unsub = subscribeAuth(async (user) => {
-      if (user) {
-        const profile = await syncUserProfile(user);
-        setCurrentUser(profile);
+    const timer = window.setTimeout(() => {
+      saveProjects(projects);
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [projects]);
+
+  useEffect(() => {
+    if (!exportOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportOpen(false);
       }
-    });
-    return () => unsub();
-  }, []);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [exportOpen]);
 
-  const handleLogout = async () => {
-    await logoutUser();
-    setCurrentUser({
-      uid: 'guest_' + Date.now(),
-      displayName: 'Guest User',
-      email: 'guest@ngeevibe.dev',
-      role: 'free',
-      status: 'active',
-      planId: 'plan_free',
-      credits: 500,
-    });
-  };
-
-  const handleDeductCredits = (amount: number) => {
-    setCurrentUser((prev) => ({
-      ...prev,
-      credits: Math.max(0, prev.credits - amount),
-    }));
-  };
-
-  const handleOpenStudioWithPrompt = (prompt: string, mode: BuildMode) => {
-    setStudioCode('');
-    setStudioPrompt(prompt);
-    setStudioMode(mode);
-    setActiveTab('studio');
-  };
-
-  const handleStartFromPrompt = (prompt: string, _attachment: ChatAttachment | null) => {
-    handleOpenStudioWithPrompt(prompt, inferBuildModeFromPrompt(prompt));
-  };
-
-  const handleOpenPlayground = (initialPrompt?: string) => {
-    setStudioCode('');
-    setStudioPrompt(initialPrompt || '');
-    if (initialPrompt) {
-      setStudioMode(inferBuildModeFromPrompt(initialPrompt));
+  useEffect(() => {
+    if (!isGenerating) {
+      setElapsedSeconds(0);
+      return;
     }
-    setActiveTab('studio');
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      setElapsedSeconds(Math.floor((Date.now() - started) / 1000));
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [isGenerating]);
+
+  const handleSignIn = useCallback(async () => {
+    try {
+      await signInWithPopup(auth, googleProvider);
+      showToast('Berhasil masuk');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Masuk dibatalkan.';
+      showToast(message);
+    }
+  }, [showToast]);
+
+  const handleSignOut = useCallback(async () => {
+    await signOut(auth);
+    setAppView('home');
+    setActiveProjectId(null);
+    showToast('Berhasil keluar');
+  }, [showToast]);
+
+  const updateProjectById = useCallback(
+    (projectId: string, updater: (project: BuilderProject) => BuilderProject) => {
+      setProjects((prev) => prev.map((p) => (p.id === projectId ? updater(p) : p)));
+    },
+    []
+  );
+
+  const runBuildRequest = useCallback(
+    async (
+      targetProject: BuilderProject,
+      prompt: string,
+      options?: {
+        attachment?: ChatAttachment | null;
+        elementContext?: SelectedElement | null;
+        errorContext?: string | null;
+        approvedPlan?: string;
+        skipUserMessage?: boolean;
+      }
+    ) => {
+      if (!firebaseUser || !userProfile) {
+        showToast('Silakan masuk terlebih dahulu untuk menjalankan generator AI.');
+        await handleSignIn();
+        return;
+      }
+
+      if (userProfile.status === 'suspended') {
+        showToast('Akun Anda sedang ditangguhkan. Hubungi administrator.');
+        return;
+      }
+
+      const providerId: 'bankai' | 'gemini' =
+        activeModel?.providerId === 'bankai' ? 'bankai' : 'gemini';
+      const modelId = activeModel?.modelId || (providerId === 'bankai' ? 'auto' : 'gemini-helium');
+      const minRequiredCredits = activeModel ? Math.max(0.1, activeModel.creditCostPerRequest) : 1;
+
+      if (activeModel && !canUserAccessModel(userProfile.role, activeModel.minTier)) {
+        showToast(`Model ini memerlukan paket ${activeModel.minTier}.`);
+        return;
+      }
+
+      if (creditBalance && creditBalance.balance < minRequiredCredits) {
+        showToast('Saldo kredit tidak mencukupi. Hubungi admin untuk menambah kredit.');
+        updateProjectById(targetProject.id, (proj) => ({
+          ...proj,
+          messages: [
+            ...proj.messages,
+            {
+              id: createId('msg'),
+              role: 'assistant',
+              content: `Saldo kredit tidak mencukupi (tersedia ${creditBalance.balance.toFixed(1)}, minimum ${minRequiredCredits} diperlukan untuk ${modelId}). Hubungi administrator atau pilih model dengan biaya lebih rendah.`,
+              timestamp: Date.now(),
+              status: 'error',
+            },
+          ],
+        }));
+        return;
+      }
+
+      const attachment = options?.attachment ?? null;
+      const elementContext = options?.elementContext ?? null;
+      const errorContext = options?.errorContext ?? null;
+      const approvedPlan = options?.approvedPlan?.trim() || '';
+      const requestId = createId('req');
+
+      const userMessage: ChatMessage = {
+        id: createId('msg'),
+        role: 'user',
+        content:
+          prompt ||
+          (errorContext
+            ? 'Perbaiki error runtime pada pratinjau langsung.'
+            : 'Buat aplikasi dari gambar ini.'),
+        timestamp: Date.now(),
+        attachment: attachment ?? undefined,
+        elementContext: elementContext ?? undefined,
+        errorContext: errorContext ?? undefined,
+      };
+
+      const baseHistory = targetProject.messages
+        .filter((m) => m.status !== 'error' && m.kind !== 'plan_review')
+        .slice(-6)
+        .map((m) => ({ role: m.role, content: m.content }));
+      const history = approvedPlan
+        ? [
+            ...baseHistory,
+            {
+              role: 'assistant' as const,
+              content: `Rencana build yang sudah disetujui pengguna:\n${approvedPlan}`,
+            },
+          ]
+        : baseHistory;
+
+      if (!options?.skipUserMessage) {
+        updateProjectById(targetProject.id, (proj) => ({
+          ...proj,
+          updatedAt: Date.now(),
+          messages: [...proj.messages, userMessage],
+        }));
+      }
+
+      setSelectedElement(null);
+      setInspectEnabled(false);
+      setIsGenerating(true);
+      setStatusMessage(
+        errorContext ? 'Mendiagnosis error runtime...' : `Menghubungkan ke ${providerId} (${modelId})...`
+      );
+      setActiveStreamFile('');
+      setStreamCharCount(0);
+
+      const startedAt = Date.now();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      try {
+        const token = await safeIdToken(firebaseUser);
+        if (!token) throw new Error('Token sesi tidak dapat diverifikasi. Silakan masuk kembali.');
+
+        const response = await fetch('/api/build', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          signal: controller.signal,
+          body: JSON.stringify({
+            prompt,
+            providerId,
+            modelId,
+            currentFiles: targetProject.files,
+            selectedElement: elementContext,
+            errorContext,
+            attachment,
+            history,
+          }),
+        });
+
+        if (!response.ok || !response.body) {
+          let errText = 'Gagal terhubung ke AI Gateway.';
+          try {
+            const data = await response.json();
+            if (data?.error) errText = data.error;
+          } catch {
+            // Keep default
+          }
+          throw new Error(errText);
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let receivedDone = false;
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          const events = buffer.split('\n\n');
+          buffer = events.pop() ?? '';
+
+          for (const rawEvent of events) {
+            const line = rawEvent.trim();
+            if (!line.startsWith('data:')) continue;
+            const jsonStr = line.slice(5).trim();
+            if (!jsonStr) continue;
+
+            const event = JSON.parse(jsonStr) as StreamBuildEvent;
+
+            if (event.type === 'orchestration') {
+              if (event.targetStack) setActiveAutoStack(event.targetStack);
+              if (event.stackReason) setActiveStackReason(event.stackReason);
+              if (Array.isArray(event.specialists)) setActiveSpecialists(event.specialists);
+            } else if (event.type === 'status' && event.message) {
+              setStatusMessage(event.message);
+            } else if (event.type === 'file_start' && event.path) {
+              setActiveStreamFile(event.path);
+              setStatusMessage(`Menulis ${event.path}...`);
+            } else if (event.type === 'delta' && event.text) {
+              setStreamCharCount((c) => c + event.text!.length);
+            } else if (event.type === 'error') {
+              throw new Error(event.error || 'Pembuatan aplikasi gagal.');
+            } else if (event.type === 'done' && event.files) {
+              receivedDone = true;
+              const nextFiles = event.files;
+              const changed = event.changedFiles ?? Object.keys(nextFiles);
+              const resolvedStack: TargetStack =
+                event.targetStack || (isReactTsProject(nextFiles) ? 'react-ts' : 'static-web');
+              const label =
+                (errorContext ? 'Perbaikan error runtime' : prompt.slice(0, 64)) || 'Pembaruan aplikasi';
+              const usedModelId = event.modelId || modelId;
+              const usedProviderId = event.providerId || providerId;
+              const totalTokens = event.usage?.totalTokens ?? 0;
+              const creditsCharged = activeModel
+                ? calculateCreditCost(activeModel, totalTokens)
+                : 2;
+
+              // Atomic credit deduction + immutable usage log
+              try {
+                const updatedBalance = await recordAiUsageAndDeductCredits({
+                  userId: userProfile.uid,
+                  projectId: targetProject.id,
+                  providerId: usedProviderId,
+                  modelId: usedModelId,
+                  promptTokens: event.usage?.promptTokens ?? 0,
+                  completionTokens: event.usage?.completionTokens ?? 0,
+                  totalTokens,
+                  creditsCharged,
+                  latencyMs: event.latencyMs ?? Date.now() - startedAt,
+                  status: 'success',
+                  requestId,
+                });
+                setCreditBalance(updatedBalance);
+              } catch (creditErr) {
+                console.warn('Credit deduction warning:', creditErr);
+              }
+
+              let syncedProject: BuilderProject | null = null;
+              const resolvedSuggestions =
+                Array.isArray(event.suggestions) && event.suggestions.length > 0
+                  ? event.suggestions
+                  : buildFallbackSuggestions(
+                      nextFiles,
+                      targetProject.versions.length === 0 && event.title
+                        ? event.title
+                        : targetProject.name
+                    );
+              updateProjectById(targetProject.id, (proj) => {
+                const nextVersionNumber = proj.versions.length + 1;
+                const snapshot = createVersionSnapshot(nextVersionNumber, label, nextFiles, changed);
+                const assistantMsg: ChatMessage = {
+                  id: createId('msg'),
+                  role: 'assistant',
+                  content: event.summary || `Updated ${changed.join(', ')}.`,
+                  timestamp: Date.now(),
+                  changedFiles: changed,
+                  suggestions: resolvedSuggestions,
+                  versionId: snapshot.id,
+                  durationMs: Date.now() - startedAt,
+                  providerId: usedProviderId,
+                  modelId: usedModelId,
+                  creditsUsed: creditsCharged,
+                  totalTokens,
+                  status: 'done',
+                  targetStack: resolvedStack,
+                  stackReason: event.stackReason,
+                  specialists: event.specialists,
+                  validation: event.validation,
+                };
+                const updated: BuilderProject = {
+                  ...proj,
+                  ownerId: userProfile.uid,
+                  name: proj.versions.length === 0 && event.title ? event.title : proj.name,
+                  updatedAt: Date.now(),
+                  files: nextFiles,
+                  stack: resolvedStack,
+                  lastModelId: usedModelId,
+                  versions: [...proj.versions, snapshot],
+                  activeVersionId: snapshot.id,
+                  messages: [...proj.messages, assistantMsg],
+                };
+                syncedProject = updated;
+                return updated;
+              });
+
+              setProjectSuggestionsMap((prev) => ({
+                ...prev,
+                [targetProject.id]: resolvedSuggestions,
+              }));
+
+              if (syncedProject) {
+                void syncProjectToFirestore(userProfile.uid, syncedProject);
+              }
+
+              setLogs([]);
+              setDismissedErrorId(null);
+              setWorkspaceTab('preview');
+            }
+          }
+        }
+
+        if (!receivedDone && !controller.signal.aborted) {
+          throw new Error('Aliran respons terputus sebelum selesai. Silakan coba lagi.');
+        }
+      } catch (err) {
+        if ((err as Error).name === 'AbortError') {
+          updateProjectById(targetProject.id, (proj) => ({
+            ...proj,
+            messages: [
+              ...proj.messages,
+              {
+                id: createId('msg'),
+                role: 'assistant',
+                content: 'Proses dihentikan. Tidak ada kredit yang dipotong.',
+                timestamp: Date.now(),
+                status: 'done',
+              },
+            ],
+          }));
+        } else {
+          const message = err instanceof Error ? err.message : 'Terjadi kesalahan.';
+          // Log error telemetry without charging credits
+          void recordAiUsageAndDeductCredits({
+            userId: userProfile.uid,
+            projectId: targetProject.id,
+            providerId,
+            modelId,
+            promptTokens: 0,
+            completionTokens: 0,
+            totalTokens: 0,
+            creditsCharged: 0,
+            latencyMs: Date.now() - startedAt,
+            status: 'error',
+            errorMessage: message,
+            requestId,
+          }).catch(() => {});
+
+          updateProjectById(targetProject.id, (proj) => ({
+            ...proj,
+            messages: [
+              ...proj.messages,
+              {
+                id: createId('msg'),
+                role: 'assistant',
+                content: message,
+                timestamp: Date.now(),
+                status: 'error',
+              },
+            ],
+          }));
+        }
+      } finally {
+        abortRef.current = null;
+        setIsGenerating(false);
+        setStatusMessage('');
+        setActiveStreamFile('');
+        setStreamCharCount(0);
+        setActiveSpecialists([]);
+        setActiveAutoStack(null);
+        setActiveStackReason('');
+      }
+    },
+    [activeModel, creditBalance, firebaseUser, handleSignIn, showToast, updateProjectById, userProfile]
+  );
+
+  const runReviewBeforeBuild = useCallback(
+    async (
+      targetProject: BuilderProject,
+      prompt: string,
+      options?: {
+        attachment?: ChatAttachment | null;
+        elementContext?: SelectedElement | null;
+        revisionNote?: string;
+        skipUserMessage?: boolean;
+      }
+    ) => {
+      if (!firebaseUser || !userProfile) {
+        showToast('Silakan masuk terlebih dahulu untuk melihat review rencana AI.');
+        await handleSignIn();
+        return;
+      }
+      if (userProfile.status === 'suspended') {
+        showToast('Akun Anda sedang ditangguhkan. Hubungi administrator.');
+        return;
+      }
+      const providerId: 'bankai' | 'gemini' =
+        activeModel?.providerId === 'bankai' ? 'bankai' : 'gemini';
+      const modelId = activeModel?.modelId || (providerId === 'bankai' ? 'auto' : 'gemini-helium');
+      if (activeModel && !canUserAccessModel(userProfile.role, activeModel.minTier)) {
+        showToast(`Model ini memerlukan paket ${activeModel.minTier}.`);
+        return;
+      }
+
+      const attachment = options?.attachment ?? null;
+      const elementContext = options?.elementContext ?? null;
+      const revisionNote = options?.revisionNote?.trim() || '';
+      const reviewMsgId = createId('msg');
+
+      const userMessage: ChatMessage = {
+        id: createId('msg'),
+        role: 'user',
+        content: prompt || 'Buat aplikasi dari gambar ini.',
+        timestamp: Date.now(),
+        attachment: attachment ?? undefined,
+        elementContext: elementContext ?? undefined,
+      };
+
+      const reviewMessage: ChatMessage = {
+        id: reviewMsgId,
+        role: 'assistant',
+        kind: 'plan_review',
+        content: '',
+        timestamp: Date.now(),
+        providerId,
+        modelId,
+        status: 'streaming',
+        review: {
+          prompt,
+          attachment,
+          elementContext,
+          planText: '',
+          status: 'streaming',
+          ...(revisionNote ? { revisionNote } : {}),
+        },
+      };
+
+      updateProjectById(targetProject.id, (proj) => ({
+        ...proj,
+        updatedAt: Date.now(),
+        messages: [
+          ...proj.messages,
+          ...(options?.skipUserMessage ? [] : [userMessage]),
+          reviewMessage,
+        ],
+      }));
+
+      setSelectedElement(null);
+      setInspectEnabled(false);
+      setIsGenerating(true);
+      setStatusMessage('Menyusun review rencana sebelum build...');
+      setActiveStreamFile('');
+      setStreamCharCount(0);
+
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      const existingFiles = Object.keys(targetProject.files);
+      const reviewSystem =
+        'Kamu adalah arsitek produk NgeeVibe. Sebelum kode dibangun, buat ringkasan rencana singkat, padat, dan jelas dalam Bahasa Indonesia agar pengguna bisa meninjau dulu. Jangan menulis kode penuh. Gunakan format Markdown ringan dengan 4 bagian singkat:\n### Ringkasan\n(1-2 kalimat tujuan)\n### Fitur & Struktur\n(3-5 poin singkat)\n### Tampilan & Responsif\n(1-2 kalimat warna, tipografi, mobile)\n### File yang Disiapkan\n(daftar singkat nama file seperti `index.html`, `styles.css`, `app.js`).';
+
+      const reviewPrompt = [
+        `Permintaan pengguna: ${prompt || 'Buat aplikasi berdasarkan gambar terlampir.'}`,
+        existingFiles.length > 0
+          ? `File proyek saat ini: ${existingFiles.join(', ')}`
+          : 'Proyek baru (belum ada file).',
+        elementContext ? `Elemen terpilih untuk diubah: ${elementContext.selector}` : '',
+        revisionNote ? `Catatan revisi tambahan dari pengguna: ${revisionNote}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      try {
+        const token = await safeIdToken(firebaseUser);
+        if (!token) throw new Error('Token sesi tidak dapat diverifikasi. Silakan masuk kembali.');
+
+        const res = await fetch('/api/chat', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          signal: controller.signal,
+          body: JSON.stringify({
+            prompt: reviewPrompt,
+            systemInstruction: reviewSystem,
+            providerId,
+            modelId,
+            attachment,
+            temperature: 0.4,
+            history: [],
+          }),
+        });
+
+        if (!res.ok || !res.body) {
+          let errText = 'Gagal membuat review rencana AI.';
+          try {
+            const data = await res.json();
+            if (data?.error) errText = data.error;
+          } catch {
+            // Keep default
+          }
+          throw new Error(errText);
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let accumulated = '';
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const events = buffer.split('\n\n');
+          buffer = events.pop() ?? '';
+
+          for (const rawEvent of events) {
+            const line = rawEvent.trim();
+            if (!line.startsWith('data:')) continue;
+            const jsonStr = line.slice(5).trim();
+            if (!jsonStr) continue;
+            const evt = JSON.parse(jsonStr) as {
+              type: 'delta' | 'done' | 'error';
+              text?: string;
+              error?: string;
+            };
+            if (evt.type === 'delta' && evt.text) {
+              accumulated += evt.text;
+              setStreamCharCount(accumulated.length);
+              const snapshot = accumulated;
+              updateProjectById(targetProject.id, (proj) => ({
+                ...proj,
+                messages: proj.messages.map((m) =>
+                  m.id === reviewMsgId && m.review
+                    ? {
+                        ...m,
+                        content: snapshot,
+                        review: { ...m.review, planText: snapshot },
+                      }
+                    : m
+                ),
+              }));
+            } else if (evt.type === 'error') {
+              throw new Error(evt.error || 'Review rencana AI gagal.');
+            }
+          }
+        }
+
+        updateProjectById(targetProject.id, (proj) => ({
+          ...proj,
+          messages: proj.messages.map((m) =>
+            m.id === reviewMsgId && m.review
+              ? {
+                  ...m,
+                  content: accumulated,
+                  status: 'done',
+                  review: { ...m.review, planText: accumulated, status: 'ready' },
+                }
+              : m
+          ),
+        }));
+      } catch (err) {
+        const isAbort = (err as Error).name === 'AbortError';
+        const message = isAbort
+          ? 'Review rencana dibatalkan.'
+          : err instanceof Error
+            ? err.message
+            : 'Gagal memuat review rencana.';
+        updateProjectById(targetProject.id, (proj) => ({
+          ...proj,
+          messages: proj.messages.map((m) =>
+            m.id === reviewMsgId && m.review
+              ? {
+                  ...m,
+                  content: message,
+                  status: isAbort ? 'done' : 'error',
+                  review: {
+                    ...m.review,
+                    status: isAbort ? 'cancelled' : 'error',
+                  },
+                }
+              : m
+          ),
+        }));
+      } finally {
+        abortRef.current = null;
+        setIsGenerating(false);
+        setStatusMessage('');
+        setStreamCharCount(0);
+      }
+    },
+    [activeModel, firebaseUser, handleSignIn, showToast, updateProjectById, userProfile]
+  );
+
+  const handleStartFromPrompt = (prompt: string, attachment: ChatAttachment | null) => {
+    const newProject = createEmptyProject(prompt || 'App from image');
+    if (userProfile) newProject.ownerId = userProfile.uid;
+    setProjects((prev) => [newProject, ...prev]);
+    setActiveProjectId(newProject.id);
+    setAppView('builder');
+    setWorkspaceTab('preview');
+    setMobilePane('chat');
+    setLogs([]);
+    setDismissedErrorId(null);
+    setSelectedElement(null);
+    setInspectEnabled(false);
+    if (reviewBeforeBuild) {
+      void runReviewBeforeBuild(newProject, prompt, { attachment });
+    } else {
+      void runBuildRequest(newProject, prompt, { attachment });
+    }
   };
 
   const handleOpenTemplate = (template: StarterTemplate) => {
-    handleOpenStudioWithPrompt(template.prompt, 'react-web');
-  };
-
-  const handleOpenGameTemplate = (template: GameStarterTemplate) => {
-    const mode: BuildMode = template.runtime === 'threejs-3d' ? 'threejs-3d' : 'arcade-2d';
-    handleOpenStudioWithPrompt(template.prompt, mode);
-  };
-
-  const handleOpenProject = (project: BuilderProject) => {
-    handleOpenStudioWithPrompt(
-      project.description || `Lanjutkan pengembangan proyek "${project.name}".`,
-      inferBuildModeFromPrompt(`${project.name} ${project.description || ''}`)
+    const proj = createProjectFromTemplate(
+      template.name,
+      template.summary,
+      template.files,
+      template.prompt
     );
+    if (userProfile) {
+      proj.ownerId = userProfile.uid;
+      void syncProjectToFirestore(userProfile.uid, proj);
+    }
+    setProjects((prev) => [proj, ...prev]);
+    setActiveProjectId(proj.id);
+    setAppView('builder');
+    setWorkspaceTab('preview');
+    setLogs([]);
+    setDismissedErrorId(null);
+    setSelectedElement(null);
+    setInspectEnabled(false);
+  };
+
+  const handleOpenProject = (proj: BuilderProject) => {
+    setActiveProjectId(proj.id);
+    setAppView('builder');
+    setWorkspaceTab('preview');
+    setLogs([]);
+    setDismissedErrorId(null);
+    setSelectedElement(null);
+    setInspectEnabled(false);
+  };
+
+  const handleOpenCloudProject = async (
+    projectId: string,
+    name: string,
+    description: string,
+    publishedSlug?: string
+  ) => {
+    const localMatch = projects.find((p) => p.id === projectId);
+    if (localMatch) {
+      if (publishedSlug && localMatch.publishedSlug !== publishedSlug) {
+        updateProjectById(projectId, (p) => ({ ...p, publishedSlug }));
+      }
+      handleOpenProject(localMatch);
+      return;
+    }
+    try {
+      const files = await fetchProjectFiles(projectId);
+      const hydrated: BuilderProject = {
+        id: projectId,
+        ownerId: userProfile?.uid,
+        name,
+        description,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        files,
+        messages: [],
+        versions: [createVersionSnapshot(1, 'Cloud snapshot', files, Object.keys(files))],
+        activeVersionId: '',
+        publishedSlug,
+      };
+      setProjects((prev) => [hydrated, ...prev]);
+      setActiveProjectId(projectId);
+      setAppView('builder');
+    } catch {
+      showToast('Gagal memuat file proyek dari cloud.');
+    }
   };
 
   const handleDeleteProject = (projectId: string) => {
-    setProjects((prev) => {
-      const next = prev.filter((p) => p.id !== projectId);
-      saveProjects(next);
-      return next;
+    setProjects((prev) => prev.filter((p) => p.id !== projectId));
+    if (activeProjectId === projectId) {
+      setActiveProjectId(null);
+      setAppView('home');
+    }
+  };
+
+  const handleSendMessage = (text: string, attachment: ChatAttachment | null) => {
+    if (!activeProject || isGenerating) return;
+    if (reviewBeforeBuild) {
+      void runReviewBeforeBuild(activeProject, text, {
+        attachment,
+        elementContext: selectedElement,
+      });
+    } else {
+      void runBuildRequest(activeProject, text, {
+        attachment,
+        elementContext: selectedElement,
+      });
+    }
+  };
+
+  const handleApproveReview = (msgId: string) => {
+    if (!activeProject || isGenerating) return;
+    const targetMsg = activeProject.messages.find((m) => m.id === msgId);
+    if (!targetMsg?.review) return;
+    const rv = targetMsg.review;
+
+    updateProjectById(activeProject.id, (proj) => ({
+      ...proj,
+      messages: proj.messages.map((m) =>
+        m.id === msgId && m.review
+          ? { ...m, review: { ...m.review, status: 'approved' } }
+          : m
+      ),
+    }));
+
+    const buildPrompt = rv.revisionNote
+      ? `${rv.prompt}\n\nPenyesuaian yang disetujui: ${rv.revisionNote}`
+      : rv.prompt;
+    void runBuildRequest(activeProject, buildPrompt, {
+      attachment: rv.attachment ?? null,
+      elementContext: rv.elementContext ?? null,
+      approvedPlan: rv.planText,
+      skipUserMessage: true,
     });
   };
 
-  const handleSelectAssetForPrompt = (model: Model3DItem) => {
-    setStudioCode('');
-    setStudioPrompt(
-      `Integrasikan model 3D "${model.name}" (${model.category}) dari catalog CC0 Free 3D Models ke dalam Three.js scene.`
-    );
-    setActiveTab('studio');
+  const handleReviseReview = (msgId: string, revisionNote: string) => {
+    if (!activeProject || isGenerating) return;
+    const targetMsg = activeProject.messages.find((m) => m.id === msgId);
+    if (!targetMsg?.review) return;
+    const rv = targetMsg.review;
+
+    updateProjectById(activeProject.id, (proj) => ({
+      ...proj,
+      messages: proj.messages.map((m) =>
+        m.id === msgId && m.review
+          ? { ...m, review: { ...m.review, status: 'cancelled' } }
+          : m
+      ),
+    }));
+
+    void runReviewBeforeBuild(activeProject, rv.prompt, {
+      attachment: rv.attachment ?? null,
+      elementContext: rv.elementContext ?? null,
+      revisionNote: revisionNote || rv.revisionNote,
+      skipUserMessage: true,
+    });
   };
 
-  const isGuest = currentUser.uid.startsWith('guest_');
-  const showStudioNavbar = activeTab !== 'home' && !legalSection;
-  const viewKey = legalSection ? `legal_${legalSection}` : activeTab;
-  const transitionClass =
-    tabDirection === 'right'
-      ? 'tab-transition-right'
-      : tabDirection === 'left'
-      ? 'tab-transition-left'
-      : 'tab-transition-up';
+  const handleCancelReview = (msgId: string) => {
+    if (!activeProject) return;
+    updateProjectById(activeProject.id, (proj) => ({
+      ...proj,
+      messages: proj.messages.map((m) =>
+        m.id === msgId && m.review
+          ? { ...m, review: { ...m.review, status: 'cancelled' } }
+          : m
+      ),
+    }));
+    showToast('Rencana build dibatalkan.');
+  };
+
+  const handleFixError = (errorEntry: RuntimeLogEntry) => {
+    if (!activeProject || isGenerating) return;
+    const details = `${errorEntry.message}${
+      errorEntry.source
+        ? ` (${errorEntry.source}${errorEntry.line ? `:${errorEntry.line}` : ''})`
+        : ''
+    }`;
+    void runBuildRequest(
+      activeProject,
+      'Perbaiki error runtime ini dan pastikan seluruh interaksi DOM berjalan lancar.',
+      { errorContext: details }
+    );
+  };
+
+  const handleStopGeneration = () => abortRef.current?.abort();
+
+  const handleRefreshSuggestions = useCallback(async () => {
+    if (!activeProject || isRefreshingSuggestions) return;
+    if (Object.keys(activeProject.files).length === 0) return;
+    const latestBuildMsg = [...activeProject.messages]
+      .reverse()
+      .find((m) => m.role === 'assistant' && m.status !== 'error' && (m.changedFiles?.length ?? 0) > 0);
+    const prevSuggestions =
+      projectSuggestionsMap[activeProject.id] ||
+      latestBuildMsg?.suggestions ||
+      buildFallbackSuggestions(activeProject.files, activeProject.name);
+
+    if (!firebaseUser) {
+      showToast('Silakan masuk terlebih dahulu untuk meminta saran AI terbaru.');
+      return;
+    }
+
+    setIsRefreshingSuggestions(true);
+    try {
+      const token = await safeIdToken(firebaseUser);
+      if (!token) throw new Error('Token sesi tidak valid.');
+      const providerId: 'bankai' | 'gemini' =
+        activeModel?.providerId === 'bankai' ? 'bankai' : 'gemini';
+      const modelId = activeModel?.modelId || (providerId === 'bankai' ? 'auto' : 'gemini-helium');
+
+      const res = await fetch('/api/suggestions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          projectName: activeProject.name,
+          summary: latestBuildMsg?.content || activeProject.description,
+          providerId,
+          modelId,
+          currentFiles: activeProject.files,
+          previousSuggestions: prevSuggestions,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { suggestions?: string[]; error?: string };
+      if (!res.ok) throw new Error(data.error || 'Gagal memuat saran AI.');
+
+      const nextList =
+        Array.isArray(data.suggestions) && data.suggestions.length > 0
+          ? data.suggestions
+          : buildFallbackSuggestions(activeProject.files, activeProject.name);
+
+      setProjectSuggestionsMap((prev) => ({ ...prev, [activeProject.id]: nextList }));
+      if (latestBuildMsg) {
+        updateProjectById(activeProject.id, (proj) => ({
+          ...proj,
+          messages: proj.messages.map((m) =>
+            m.id === latestBuildMsg.id ? { ...m, suggestions: nextList } : m
+          ),
+        }));
+      }
+      showToast('Saran pengembangan AI diperbarui');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal memuat saran AI.');
+    } finally {
+      setIsRefreshingSuggestions(false);
+    }
+  }, [activeModel, activeProject, firebaseUser, isRefreshingSuggestions, projectSuggestionsMap, showToast, updateProjectById]);
+
+  const handleRestoreVersion = (versionId: string) => {
+    if (!activeProject) return;
+    const targetVersion = activeProject.versions.find((v) => v.id === versionId);
+    if (!targetVersion) return;
+
+    updateProjectById(activeProject.id, (proj) => ({
+      ...proj,
+      updatedAt: Date.now(),
+      files: { ...targetVersion.files },
+      activeVersionId: targetVersion.id,
+    }));
+    setLogs([]);
+    setDismissedErrorId(null);
+    setHistoryOpen(false);
+    setWorkspaceTab('preview');
+    showToast(`Versi v${targetVersion.number} dipulihkan`);
+  };
+
+  const handleUpdateFile = (filePath: string, content: string) => {
+    if (!activeProject) return;
+    updateProjectById(activeProject.id, (proj) => ({
+      ...proj,
+      updatedAt: Date.now(),
+      files: { ...proj.files, [filePath]: content },
+    }));
+  };
+
+  const handleCreateFile = (filePath: string) => {
+    if (!activeProject) return;
+    const starterContent = filePath.endsWith('.css')
+      ? '/* Gaya */\n'
+      : filePath.endsWith('.js')
+        ? '// Skrip\n'
+        : '';
+    updateProjectById(activeProject.id, (proj) => ({
+      ...proj,
+      updatedAt: Date.now(),
+      files: { ...proj.files, [filePath]: starterContent },
+    }));
+  };
+
+  const handleDeleteFile = (filePath: string) => {
+    if (
+      !activeProject ||
+      ['index.html', 'src/main.tsx', 'src/App.tsx', 'package.json'].includes(filePath)
+    ) {
+      return;
+    }
+    let nextProject: BuilderProject | null = null;
+    updateProjectById(activeProject.id, (proj) => {
+      const nextFiles = { ...proj.files };
+      delete nextFiles[filePath];
+      const updated = { ...proj, updatedAt: Date.now(), files: nextFiles };
+      nextProject = updated;
+      return updated;
+    });
+    if (userProfile && nextProject) {
+      void syncProjectToFirestore(userProfile.uid, nextProject, [filePath]);
+    }
+  };
+
+  const handleLog = useCallback((entry: RuntimeLogEntry) => {
+    setLogs((prev) => [...prev.slice(-149), entry]);
+  }, []);
+
+  const handleExportZip = async () => {
+    if (!activeProject || Object.keys(activeProject.files).length === 0) return;
+    setExportOpen(false);
+    await exportProjectAsZip(activeProject);
+    showToast('Arsip ZIP berhasil diunduh');
+  };
+
+  const handleExportHtml = async () => {
+    if (!activeProject || Object.keys(activeProject.files).length === 0) return;
+    setExportOpen(false);
+    if (isReactTsProject(activeProject.files)) {
+      try {
+        const res = await fetch('/api/preview/bundle', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ files: activeProject.files }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { html?: string; error?: string };
+        if (!res.ok || !data.html) {
+          throw new Error(data.error || 'Gagal mengompilasi HTML tunggal React + TS.');
+        }
+        exportProjectAsStandaloneHtml(activeProject, data.html);
+        showToast('File HTML tunggal React + TS berhasil diunduh');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Gagal mengekspor HTML tunggal.');
+      }
+      return;
+    }
+    exportProjectAsStandaloneHtml(activeProject);
+    showToast('File HTML tunggal berhasil diunduh');
+  };
+
+  const latestError =
+    [...logs]
+      .reverse()
+      .find((entry) => entry.level === 'error' && entry.id !== dismissedErrorId) ?? null;
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#fafafb] dark:bg-[#0b0d11] text-sm text-slate-500">
+        Memuat ruang kerja...
+      </div>
+    );
+  }
+
+  // SUPER ADMIN DASHBOARD
+  if (appView === 'admin_dashboard' && firebaseUser && userProfile) {
+    return (
+      <ErrorBoundary scope="admin">
+        <Suspense fallback={<ViewLoadingFallback label="Memuat panel admin..." />}>
+          <AdminDashboard
+            firebaseUser={firebaseUser}
+            profile={userProfile}
+            onBackHome={() => setAppView('home')}
+            onOpenUserDashboard={() => setAppView('user_dashboard')}
+            onCatalogUpdated={() => void refreshCatalog()}
+          />
+        </Suspense>
+      </ErrorBoundary>
+    );
+  }
+
+  // AI CHAT PLAYGROUND
+  if (appView === 'playground') {
+    return (
+      <>
+        <ErrorBoundary scope="playground">
+          <Suspense fallback={<ViewLoadingFallback label="Memuat Playground AI..." />}>
+            <PlaygroundView
+              firebaseUser={firebaseUser}
+              userProfile={userProfile}
+              creditBalance={creditBalance}
+              models={models}
+              selectedModelDocId={selectedModelDocId}
+              onSelectModel={setSelectedModelDocId}
+              onBalanceUpdated={setCreditBalance}
+              theme={theme}
+              onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+              onSignIn={() => void handleSignIn()}
+              onBackHome={() => setAppView('home')}
+              onOpenUserDashboard={() => {
+                if (!userProfile) {
+                  void handleSignIn();
+                  return;
+                }
+                setAppView('user_dashboard');
+              }}
+              onBuildFromIdea={(ideaPrompt) => handleStartFromPrompt(ideaPrompt, null)}
+              initialPrompt={playgroundInitialPrompt}
+              onConsumeInitialPrompt={() => setPlaygroundInitialPrompt('')}
+              onToast={showToast}
+            />
+          </Suspense>
+        </ErrorBoundary>
+        {toast && (
+          <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg bg-[#111110] dark:bg-slate-800 text-white text-xs font-medium shadow-lg">
+            {toast}
+          </div>
+        )}
+      </>
+    );
+  }
+
+  // LEGAL PAGES
+  if (appView === 'legal') {
+    return (
+      <>
+        <ErrorBoundary scope="legal">
+          <Suspense fallback={<ViewLoadingFallback label="Memuat halaman..." />}>
+            <LegalPage
+              activeSection={legalSection}
+              theme={theme}
+              onSelectSection={setLegalSection}
+              onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+              onBackHome={() => {
+                setAppView('home');
+                window.scrollTo({ top: 0 });
+              }}
+            />
+          </Suspense>
+        </ErrorBoundary>
+        <CustomerSupportWidget
+          whatsappNumber={supportWhatsapp}
+          supportHours={supportHours}
+          isAdmin={userProfile?.role === 'super_admin' || userProfile?.role === 'admin'}
+          onOpenAdmin={() => setAppView('admin_dashboard')}
+        />
+      </>
+    );
+  }
+
+  // USER DASHBOARD
+  if (appView === 'user_dashboard' && userProfile && creditBalance) {
+    return (
+      <>
+        <ErrorBoundary scope="dashboard">
+          <Suspense fallback={<ViewLoadingFallback label="Memuat dasbor..." />}>
+            <UserDashboard
+              firebaseUser={firebaseUser}
+              profile={userProfile}
+              balance={creditBalance}
+              models={models}
+              plans={plans}
+              localProjects={projects}
+              onBackHome={() => setAppView('home')}
+              onOpenBuilder={(proj) => {
+                if (proj) {
+                  handleOpenProject(proj);
+                } else {
+                  setActiveProjectId(null);
+                  setAppView('home');
+                }
+              }}
+              onOpenPlayground={() => setAppView('playground')}
+              onOpenCloudProject={(id, name, desc, slug) =>
+                void handleOpenCloudProject(id, name, desc, slug)
+              }
+              onOpenAdmin={
+                userProfile.role === 'super_admin' || userProfile.role === 'admin'
+                  ? () => setAppView('admin_dashboard')
+                  : undefined
+              }
+              onSignOut={() => void handleSignOut()}
+              onProfileUpdated={(nextName) =>
+                setUserProfile((p) => (p ? { ...p, displayName: nextName } : p))
+              }
+              onAccountRefreshed={() => {
+                if (firebaseUser) {
+                  void ensureUserAccount(firebaseUser).then(({ profile, balance }) => {
+                    setUserProfile(profile);
+                    setCreditBalance(balance);
+                  });
+                }
+              }}
+            />
+          </Suspense>
+        </ErrorBoundary>
+        <CustomerSupportWidget
+          whatsappNumber={supportWhatsapp}
+          supportHours={supportHours}
+          isAdmin={userProfile.role === 'super_admin' || userProfile.role === 'admin'}
+          onOpenAdmin={() => setAppView('admin_dashboard')}
+        />
+      </>
+    );
+  }
+
+  // HOME VIEW
+  if (appView !== 'builder' || !activeProject) {
+    return (
+      <>
+        <HomeView
+          projects={projects}
+          theme={theme}
+          userProfile={userProfile}
+          creditBalance={creditBalance}
+          supportWhatsapp={supportWhatsapp}
+          supportHours={supportHours}
+          onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+          onSignIn={() => void handleSignIn()}
+          onOpenUserDashboard={() => setAppView('user_dashboard')}
+          onOpenAdminDashboard={() => setAppView('admin_dashboard')}
+          onOpenPlayground={(initialPrompt) => {
+            setPlaygroundInitialPrompt(initialPrompt || '');
+            setAppView('playground');
+          }}
+          onOpenLegal={(section) => {
+            setLegalSection(section);
+            setAppView('legal');
+            window.scrollTo({ top: 0 });
+          }}
+          onStartFromPrompt={handleStartFromPrompt}
+          onOpenTemplate={handleOpenTemplate}
+          onOpenProject={handleOpenProject}
+          onDeleteProject={handleDeleteProject}
+        />
+        <CustomerSupportWidget
+          whatsappNumber={supportWhatsapp}
+          supportHours={supportHours}
+          isAdmin={userProfile?.role === 'super_admin' || userProfile?.role === 'admin'}
+          onOpenAdmin={() => setAppView('admin_dashboard')}
+        />
+        {toast && (
+          <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg bg-[#111110] dark:bg-slate-800 text-white text-xs font-medium shadow-lg">
+            {toast}
+          </div>
+        )}
+      </>
+    );
+  }
+
+  const hasProjectFiles = Object.keys(activeProject.files).length > 0;
+  const isAdmin = userProfile?.role === 'super_admin' || userProfile?.role === 'admin';
 
   return (
-    <div className="flex flex-col h-[100dvh] w-full overflow-hidden bg-slate-950 font-sans text-slate-100">
-      {/* Studio Navigation (hidden on HomeView & LegalPage since they have their own NgeeVibe header) */}
-      {showStudioNavbar && (
-        <Navbar
-          activeTab={activeTab}
-          setActiveTab={setActiveTab}
-          currentUser={currentUser}
-          onOpenAuth={() => setShowAuthModal(true)}
-          onLogout={handleLogout}
-        />
-      )}
+    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#fafafb] dark:bg-[#0b0d11] text-slate-900 dark:text-slate-100">
+      {/* Workspace Header */}
+      <header className="h-14 px-3 sm:px-4 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] flex items-center justify-between gap-3 shrink-0 z-30">
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => {
+              if (isGenerating) abortRef.current?.abort();
+              setAppView('home');
+              setActiveProjectId(null);
+            }}
+            className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+            title="Kembali ke beranda"
+            aria-label="Kembali ke beranda"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+          <input
+            type="text"
+            value={activeProject.name}
+            onChange={(e) =>
+              updateProjectById(activeProject.id, (proj) => ({
+                ...proj,
+                name: e.target.value,
+                updatedAt: Date.now(),
+              }))
+            }
+            aria-label="Nama proyek"
+            className="text-sm font-semibold text-slate-900 dark:text-white bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 rounded-md px-2 py-1 focus:outline-none min-w-0 w-36 sm:w-52 truncate"
+          />
+        </div>
 
-      {/* Main View Area */}
-      <main className="flex-1 w-full overflow-hidden relative">
-        <div key={viewKey} className={`h-full w-full ${transitionClass}`}>
-          {legalSection ? (
-            <div className="h-full w-full overflow-y-auto">
-              <LegalPage
-                activeSection={legalSection}
-                theme={theme}
-                onSelectSection={(sec) => setLegalSection(sec)}
-                onToggleTheme={handleToggleTheme}
-                onBackHome={() => {
-                  setTabDirection('left');
-                  setLegalSection(null);
-                  setActiveTabState('home');
-                }}
-              />
+        <div className="hidden md:flex items-center gap-2">
+          <div className="flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/90 border border-slate-200/70 dark:border-slate-700/80">
+            <button
+              type="button"
+              onClick={() => setWorkspaceTab('preview')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium cursor-pointer ${
+                workspaceTab === 'preview'
+                  ? 'bg-white dark:bg-slate-900 text-slate-950 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span>Pratinjau</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setWorkspaceTab('code');
+                setInspectEnabled(false);
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium cursor-pointer ${
+                workspaceTab === 'code'
+                  ? 'bg-white dark:bg-slate-900 text-slate-950 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              <Code2 className="w-3.5 h-3.5" />
+              <span>Kode</span>
+            </button>
+          </div>
+
+          {workspaceTab === 'preview' && (
+            <div className="flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/90 border border-slate-200/70 dark:border-slate-700/80">
+              {(
+                [
+                  { mode: 'desktop', icon: Monitor, label: 'Pratinjau desktop' },
+                  { mode: 'tablet', icon: Tablet, label: 'Pratinjau tablet' },
+                  { mode: 'mobile', icon: Smartphone, label: 'Pratinjau ponsel' },
+                ] as const
+              ).map(({ mode, icon: Icon, label }) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setViewport(mode)}
+                  className={`p-1.5 rounded-md cursor-pointer ${
+                    viewport === mode
+                      ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                  title={label}
+                  aria-label={label}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                </button>
+              ))}
             </div>
-          ) : (
-            <>
-              {/* TAB 1: PREVIOUS NGEEVIBE LANDING PAGE */}
-              {activeTab === 'home' && (
-                <div className="h-full w-full overflow-y-auto">
-                  <HomeView
-                    projects={projects}
-                    theme={theme}
-                    userProfile={isGuest ? null : currentUser}
-                    creditBalance={isGuest ? null : { balance: currentUser.credits }}
-                    onToggleTheme={handleToggleTheme}
-                    onSignIn={() => setShowAuthModal(true)}
-                    onOpenUserDashboard={() => setActiveTab('studio')}
-                    onOpenAdminDashboard={() => setActiveTab('admin')}
-                    onOpenPlayground={handleOpenPlayground}
-                    onOpenLegal={(section) => {
-                      setTabDirection('right');
-                      setLegalSection(section);
-                    }}
-                    onStartFromPrompt={handleStartFromPrompt}
-                    onOpenTemplate={handleOpenTemplate}
-                    onOpenGameTemplate={handleOpenGameTemplate}
-                    onOpenProject={handleOpenProject}
-                    onDeleteProject={handleDeleteProject}
-                  />
-                </div>
-              )}
-
-              {/* TAB 2: FULLSCREEN WORKSPACE / STUDIO DUAL-PANE */}
-              {activeTab === 'studio' && (
-                <PlaygroundChat
-                  userCredits={currentUser.credits}
-                  onDeductCredits={handleDeductCredits}
-                  onOpenAssetLibrary={() => setActiveTab('assets')}
-                  initialPrompt={studioPrompt}
-                  initialMode={studioMode}
-                  initialCode={studioCode}
-                />
-              )}
-
-              {/* TAB 3: Sandboxes Gallery & Runner */}
-              {activeTab === 'sandboxes' && (
-                <SandboxesView
-                  onRunInPlayground={(code) => {
-                    setStudioCode(code || '');
-                    setStudioPrompt('');
-                    setActiveTab('studio');
-                  }}
-                />
-              )}
-
-              {/* TAB 4: 3D Asset Library */}
-              {activeTab === 'assets' && (
-                <AssetLibraryView onSelectForPrompt={handleSelectAssetForPrompt} />
-              )}
-
-              {/* TAB 5: Super Admin Suite */}
-              {activeTab === 'admin' && <AdminDashboard currentUser={currentUser} />}
-            </>
           )}
         </div>
-      </main>
 
-      {/* Authentication Modal */}
-      {showAuthModal && (
-        <AuthModal
-          onClose={() => setShowAuthModal(false)}
-          onSetUser={(profile) => {
-            setCurrentUser(profile);
-            setActiveTab('home');
-          }}
-        />
+        <div className="flex items-center gap-1.5 shrink-0">
+          {userProfile && (
+            <button
+              type="button"
+              onClick={() => setAppView('user_dashboard')}
+              className="hidden sm:inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              title="Dasbor pengguna"
+            >
+              <LayoutDashboard className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setAppView('admin_dashboard')}
+              className="hidden sm:inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              title="Panel Super Admin"
+            >
+              <Shield className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          {workspaceTab === 'preview' && (
+            <button
+              type="button"
+              onClick={() => setInspectEnabled((v) => !v)}
+              disabled={!hasProjectFiles}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border cursor-pointer disabled:opacity-40 ${
+                inspectEnabled
+                  ? 'bg-blue-600 border-blue-600 text-white'
+                  : 'bg-white dark:bg-[#11141b] border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+              }`}
+              title="Inspeksi elemen"
+            >
+              <Crosshair className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">Inspeksi</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setHistoryOpen(true)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#11141b] text-slate-700 dark:text-slate-200 cursor-pointer"
+            title="Riwayat versi"
+          >
+            <History className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+            title="Ganti tema"
+          >
+            {theme === 'light' ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
+          </button>
+
+          <button
+            type="button"
+            disabled={!hasProjectFiles || isGenerating}
+            onClick={() => setPublishOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white cursor-pointer disabled:opacity-40 whitespace-nowrap"
+            title={activeProject.publishedSlug ? `Tayang di /sites/${activeProject.publishedSlug}` : 'Publikasikan hasil build'}
+          >
+            <Globe className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">
+              {activeProject.publishedSlug ? 'Tayang' : 'Publikasikan'}
+            </span>
+          </button>
+
+          <div ref={exportMenuRef} className="relative">
+            <button
+              type="button"
+              disabled={!hasProjectFiles}
+              onClick={() => setExportOpen((o) => !o)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 dark:bg-slate-800 border border-transparent dark:border-slate-700 text-white cursor-pointer disabled:opacity-40"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Ekspor</span>
+              <ChevronDown className="w-3 h-3 opacity-80" />
+            </button>
+
+            {exportOpen && (
+              <div className="absolute right-0 mt-1.5 w-52 bg-white dark:bg-[#171b24] border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg py-1 z-40">
+                <button
+                  type="button"
+                  onClick={handleExportZip}
+                  className="w-full px-3.5 py-2 text-left text-xs hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-slate-500" />
+                  <div>
+                    <div className="font-semibold">Unduh ZIP</div>
+                    <div className="text-[11px] text-slate-500">Semua file sumber + README</div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportHtml}
+                  className="w-full px-3.5 py-2 text-left text-xs hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
+                >
+                  <FileCode2 className="w-3.5 h-3.5 text-slate-500" />
+                  <div>
+                    <div className="font-semibold">HTML Tunggal</div>
+                    <div className="text-[11px] text-slate-500">Satu file siap pakai</div>
+                  </div>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* Mobile Pane Switcher */}
+      <div className="md:hidden grid grid-cols-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141b] shrink-0">
+        {(
+          [
+            { id: 'chat', label: 'Chat' },
+            { id: 'preview', label: 'Pratinjau' },
+            { id: 'code', label: 'Kode' },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => {
+              setMobilePane(tab.id);
+              if (tab.id === 'preview') setWorkspaceTab('preview');
+              if (tab.id === 'code') {
+                setWorkspaceTab('code');
+                setInspectEnabled(false);
+              }
+            }}
+            className={`py-2.5 text-xs font-semibold border-b-2 cursor-pointer ${
+              mobilePane === tab.id
+                ? 'border-blue-600 text-blue-600 dark:text-blue-400'
+                : 'border-transparent text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Main Split Workspace */}
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        <div
+          className={`${
+            mobilePane === 'chat' ? 'block' : 'hidden'
+          } md:block w-full md:w-[370px] lg:w-[400px] shrink-0 h-full`}
+        >
+          <ErrorBoundary scope="chat" compact>
+            <ChatPanel
+              messages={activeProject.messages}
+              models={models}
+              selectedModelId={activeModel?.id || ''}
+              onSelectModel={setSelectedModelDocId}
+              userRole={userProfile?.role || 'free'}
+              creditBalance={creditBalance ? creditBalance.balance : null}
+              isGenerating={isGenerating}
+              statusMessage={statusMessage}
+              activeStreamFile={activeStreamFile}
+              streamCharCount={streamCharCount}
+              elapsedSeconds={elapsedSeconds}
+              selectedElement={selectedElement}
+              onClearSelectedElement={() => setSelectedElement(null)}
+              onToggleInspect={() => {
+                setWorkspaceTab('preview');
+                setMobilePane('preview');
+                setInspectEnabled((v) => !v);
+              }}
+              inspectEnabled={inspectEnabled}
+              latestError={latestError}
+              onFixError={handleFixError}
+              onDismissError={() => latestError && setDismissedErrorId(latestError.id)}
+              onSendMessage={handleSendMessage}
+              onStopGeneration={handleStopGeneration}
+              onRestoreVersion={handleRestoreVersion}
+              onPublish={hasProjectFiles ? () => setPublishOpen(true) : undefined}
+              reviewBeforeBuild={reviewBeforeBuild}
+              onToggleReviewBeforeBuild={() => setReviewBeforeBuild((v) => !v)}
+              onApproveReview={handleApproveReview}
+              onReviseReview={handleReviseReview}
+              onCancelReview={handleCancelReview}
+              hasProjectFiles={hasProjectFiles}
+              suggestions={(() => {
+                if (!hasProjectFiles) return [];
+                const mapped = projectSuggestionsMap[activeProject.id];
+                if (mapped && mapped.length > 0) return mapped;
+                const latestWithSug = [...activeProject.messages]
+                  .reverse()
+                  .find((m) => m.role === 'assistant' && m.status !== 'error' && (m.suggestions?.length ?? 0) > 0);
+                if (latestWithSug?.suggestions?.length) return latestWithSug.suggestions;
+                return buildFallbackSuggestions(activeProject.files, activeProject.name);
+              })()}
+              isRefreshingSuggestions={isRefreshingSuggestions}
+              onRefreshSuggestions={() => void handleRefreshSuggestions()}
+              activeSpecialists={activeSpecialists}
+              activeStack={activeAutoStack}
+              activeStackReason={activeStackReason}
+            />
+          </ErrorBoundary>
+        </div>
+
+        <main
+          className={`${
+            mobilePane !== 'chat' ? 'flex' : 'hidden'
+          } md:flex flex-1 flex-col min-w-0 h-full`}
+        >
+          {workspaceTab === 'preview' ? (
+            <ErrorBoundary scope="preview" compact>
+              <PreviewPane
+                files={activeProject.files}
+                viewport={viewport}
+                inspectEnabled={inspectEnabled}
+                onInspectChange={setInspectEnabled}
+                onElementSelected={(el) => {
+                  setSelectedElement(el);
+                  setMobilePane('chat');
+                }}
+                logs={logs}
+                onLog={handleLog}
+                onClearLogs={() => {
+                  setLogs([]);
+                  setDismissedErrorId(null);
+                }}
+                onFixError={handleFixError}
+                isGenerating={isGenerating}
+              />
+            </ErrorBoundary>
+          ) : (
+            <ErrorBoundary scope="editor" compact>
+              <CodeEditorPane
+                files={activeProject.files}
+                onUpdateFile={handleUpdateFile}
+                onCreateFile={handleCreateFile}
+                onDeleteFile={handleDeleteFile}
+              />
+            </ErrorBoundary>
+          )}
+        </main>
+      </div>
+
+      <VersionDrawer
+        open={historyOpen}
+        versions={activeProject.versions}
+        activeVersionId={activeProject.activeVersionId}
+        onClose={() => setHistoryOpen(false)}
+        onRestore={handleRestoreVersion}
+      />
+
+      {publishOpen && (
+        <Suspense fallback={null}>
+          <PublishModal
+            open={publishOpen}
+            project={activeProject}
+            ownerId={userProfile?.uid || null}
+            firebaseUser={firebaseUser}
+            onClose={() => setPublishOpen(false)}
+            onSignIn={() => void handleSignIn()}
+            onPublished={(site) => {
+              updateProjectById(activeProject.id, (proj) => ({
+                ...proj,
+                ownerId: site.ownerId,
+                publishedSlug: site.slug,
+                updatedAt: Date.now(),
+              }));
+              showToast(`Situs tayang di /sites/${site.slug}`);
+            }}
+            onUnpublished={() => {
+              updateProjectById(activeProject.id, (proj) => ({
+                ...proj,
+                publishedSlug: undefined,
+                customDomain: undefined,
+                updatedAt: Date.now(),
+              }));
+              showToast('Publikasi situs dihapus');
+            }}
+            onCustomDomainChanged={(domain) => {
+              updateProjectById(activeProject.id, (proj) => ({
+                ...proj,
+                customDomain: domain,
+                updatedAt: Date.now(),
+              }));
+              showToast(domain ? `Domain ${domain} disimpan` : 'Domain kustom dilepas');
+            }}
+          />
+        </Suspense>
+      )}
+
+      {toast && (
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg bg-slate-900 dark:bg-slate-800 text-white text-xs font-medium shadow-lg border border-slate-700/50">
+          {toast}
+        </div>
       )}
     </div>
   );
 }
-

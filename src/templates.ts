@@ -6,16 +6,14 @@ export interface StarterTemplate {
   category: string;
   summary: string;
   prompt: string;
-  gameGenre?: string;
-  astraRef?: string;
   files: ProjectFileMap;
 }
 
 export const PROMPT_SUGGESTIONS = [
-  'Bikin game neon snake arcade yang seru buat main di HP, ada skor tertinggi',
-  'Bikin app catet jajan Rupiah biar nggak boncos lengkap sama grafik simpel',
-  'Bikin web portofolio estetik mode gelap ada galeri karya & form kontak',
-  'Bikin timer fokus pomodoro ada list tugas & streak harian biar makin produktif',
+  'Bikin game neon snake arcade dengan skor tertinggi, mode cepat, dan kontrol swipe HP',
+  'Bikin aplikasi catat jajan Rupiah dengan limit bulanan, kategori, dan grafik interaktif',
+  'Bikin website portofolio kreatif mode gelap dengan galeri proyek dan form kontak',
+  'Bikin aplikasi timer fokus pomodoro dengan list tugas, streak harian, dan shortcut keyboard',
 ];
 
 export const STARTER_TEMPLATES: StarterTemplate[] = [
@@ -1131,9 +1129,7 @@ body {
   .no-print { display: none !important; }
   .sheet { border: 0; padding: 0; }
 }`,
-      'app.js': `const STORAGE_KEY = 'nv_invoice_studio_v1';
-
-const defaultItems = [
+      'app.js': `let items = [
   { id: 1, desc: 'Arsitektur produk & desain UX', qty: 18, rate: 250000 },
   { id: 2, desc: 'Implementasi frontend interaktif', qty: 24, rate: 300000 },
   { id: 3, desc: 'Pengujian QA & serah terima peluncuran', qty: 6, rate: 200000 }
@@ -1146,48 +1142,6 @@ const subtotalEl = document.getElementById('subtotal');
 const taxLabelEl = document.getElementById('tax-label');
 const taxAmountEl = document.getElementById('tax-amount');
 const grandTotalEl = document.getElementById('grand-total');
-const titleEl = document.querySelector('.inline-title');
-const invNumEl = document.querySelector('.inline-num');
-const clientEl = document.querySelector('.inline-client');
-const clientSubEl = document.querySelector('.inline-sub');
-
-function loadState() {
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return defaultItems;
-    const saved = JSON.parse(raw);
-    if (saved && typeof saved === 'object') {
-      if (typeof saved.currency === 'string') currencyEl.value = saved.currency;
-      if (saved.taxRate !== undefined) taxRateEl.value = String(saved.taxRate);
-      if (typeof saved.title === 'string' && titleEl) titleEl.value = saved.title;
-      if (typeof saved.invNum === 'string' && invNumEl) invNumEl.value = saved.invNum;
-      if (typeof saved.client === 'string' && clientEl) clientEl.value = saved.client;
-      if (typeof saved.clientSub === 'string' && clientSubEl) clientSubEl.value = saved.clientSub;
-      if (Array.isArray(saved.items) && saved.items.length > 0) return saved.items;
-    }
-  } catch {
-    // ignore localStorage restrictions
-  }
-  return defaultItems;
-}
-
-function saveState() {
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({
-      currency: currencyEl.value,
-      taxRate: Number(taxRateEl.value) || 0,
-      title: titleEl ? titleEl.value : '',
-      invNum: invNumEl ? invNumEl.value : '',
-      client: clientEl ? clientEl.value : '',
-      clientSub: clientSubEl ? clientSubEl.value : '',
-      items
-    }));
-  } catch {
-    // ignore localStorage restrictions
-  }
-}
-
-let items = loadState();
 
 function money(val) {
   const isIdr = currencyEl.value.trim() === 'Rp';
@@ -1215,7 +1169,7 @@ function render() {
     const descTd = document.createElement('td');
     const descIn = document.createElement('input');
     descIn.value = row.desc;
-    descIn.addEventListener('input', () => { row.desc = descIn.value; saveState(); });
+    descIn.addEventListener('input', () => { row.desc = descIn.value; });
     descTd.appendChild(descIn);
 
     const qtyTd = document.createElement('td');
@@ -1243,7 +1197,6 @@ function render() {
       row.rate = Number(rateIn.value) || 0;
       amtTd.textContent = money(row.qty * row.rate);
       updateTotals();
-      saveState();
     };
     qtyIn.addEventListener('input', recalc);
     rateIn.addEventListener('input', recalc);
@@ -1257,7 +1210,6 @@ function render() {
     delBtn.textContent = '×';
     delBtn.addEventListener('click', () => {
       items = items.filter((item) => item.id !== row.id);
-      saveState();
       render();
     });
     delTd.appendChild(delBtn);
@@ -1270,15 +1222,11 @@ function render() {
 
 document.getElementById('add-item').addEventListener('click', () => {
   items.push({ id: Date.now(), desc: 'New deliverable', qty: 1, rate: 100 });
-  saveState();
   render();
 });
 document.getElementById('print-btn').addEventListener('click', () => window.print());
-currencyEl.addEventListener('change', () => { saveState(); render(); });
-taxRateEl.addEventListener('input', () => { updateTotals(); saveState(); });
-[titleEl, invNumEl, clientEl, clientSubEl].forEach((el) => {
-  if (el) el.addEventListener('input', saveState);
-});
+currencyEl.addEventListener('change', render);
+taxRateEl.addEventListener('input', updateTotals);
 
 render();`,
     },
